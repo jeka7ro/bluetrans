@@ -89,7 +89,7 @@ export const AnalysisAndScenariosView: React.FC = () => {
               <strong className="text-white">• Trimiterea manuală de e-mailuri de disponibilitate și negocierea prețului:</strong> Compunerea mesajelor către clienți și așteptarea răspunsurilor nesistematizate.
             </li>
             <li>
-              <strong className="text-white">• Căutarea manuală pe burse (TimoCom / Trans.eu) pentru fiecare segment gol:</strong> Necesită filtre repetate pe fiecare oraș de tranzit.
+              <strong className="text-white">• Căutarea manuală pe burse (TimoCom / 123Cargo) pentru fiecare segment gol:</strong> Necesită filtre repetate pe fiecare oraș de tranzit.
             </li>
           </ul>
         </div>

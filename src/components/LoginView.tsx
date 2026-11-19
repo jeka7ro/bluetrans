@@ -256,11 +256,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
       <div className="relative z-10 flex-1 flex items-end md:items-center justify-center md:justify-end pt-36 pb-1 sm:py-6 md:pr-3 lg:pr-5 xl:pr-14">
         <div className="login-auth-glass w-full max-w-[390px] md:max-w-[366px] xl:max-w-[390px] tahoe-glass-elevated rounded-[26px] sm:rounded-[28px] p-5 sm:p-7 xl:p-8 border border-white/20">
           {/* Brand Logo */}
-          <div className="flex flex-col items-center mb-4 sm:mb-6">
-            <DynamicBrandLogo height={60} />
+          <div className="flex flex-col items-center mb-4 sm:mb-5">
+            <DynamicBrandLogo height={94} variant="badge" />
             <h1
               id="auth-card-heading"
-              className="mt-2.5 sm:mt-4 text-lg sm:text-xl font-extrabold text-white tracking-tight"
+              className="mt-2 sm:mt-3 text-lg sm:text-xl font-extrabold text-white tracking-tight"
             >
               {inviteToken ? 'Activare cont' : 'Autentificare'}
             </h1>

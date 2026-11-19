@@ -214,6 +214,40 @@ export function getDefaultPlanningWeekOffset(
   return Math.max(0, Math.floor(diffDays / 7));
 }
 
+function formatPlanningSpanLabels(
+  startDate: Temporal.PlainDate,
+  endDate: Temporal.PlainDate
+): { rangeLabel: string; monthYearTitle: string } {
+  const monShort = RO_MONTH_SHORT[startDate.month] || 'Noi';
+  const sunShort = RO_MONTH_SHORT[endDate.month] || 'Noi';
+  const rangeLabel =
+    startDate.month === endDate.month && startDate.year === endDate.year
+      ? `${startDate.day} – ${endDate.day} ${sunShort} ${endDate.year}`
+      : `${startDate.day} ${monShort} – ${endDate.day} ${sunShort} ${endDate.year}`;
+
+  const monthYearTitle =
+    startDate.month === endDate.month && startDate.year === endDate.year
+      ? `${RO_MONTH_FULL_UPPER[startDate.month]} ${startDate.year}`
+      : startDate.year === endDate.year
+        ? `${RO_MONTH_FULL_UPPER[startDate.month]} – ${RO_MONTH_FULL_UPPER[endDate.month]} ${endDate.year}`
+        : `${RO_MONTH_FULL_UPPER[startDate.month]} ${startDate.year} – ${RO_MONTH_FULL_UPPER[endDate.month]} ${endDate.year}`;
+
+  return { rangeLabel, monthYearTitle };
+}
+
+/**
+ * Formats a multi-week planning horizon (`weekCount` consecutive weeks starting at `startWeekOffset`).
+ */
+export function getPlanningHorizonMeta(
+  startWeekOffset = 0,
+  weekCount = 1
+): { rangeLabel: string; monthYearTitle: string } {
+  const safeWeeks = Math.max(1, Math.floor(weekCount));
+  const monday = BASE_PLANNING_MONDAY.add({ days: startWeekOffset * 7 });
+  const endDate = monday.add({ days: safeWeeks * 7 - 1 });
+  return formatPlanningSpanLabels(monday, endDate);
+}
+
 /**
  * Builds the 7-day metadata (`LUN..DUM`) for a given `weekOffset` (0 = 9–15 Nov 2026),
  * annotating `isPastDay`, `isToday`, and `hasFutureSlots` against Romania's live clock.
@@ -250,17 +284,7 @@ export function getPlanningWeekMeta(
     };
   });
 
-  const monShort = RO_MONTH_SHORT[monday.month] || 'Noi';
-  const sunShort = RO_MONTH_SHORT[sunday.month] || 'Noi';
-  const rangeLabel =
-    monday.month === sunday.month
-      ? `${monday.day} – ${sunday.day} ${sunShort} ${sunday.year}`
-      : `${monday.day} ${monShort} – ${sunday.day} ${sunShort} ${sunday.year}`;
-
-  const monthYearTitle =
-    monday.month === sunday.month
-      ? `${RO_MONTH_FULL_UPPER[monday.month]} ${monday.year}`
-      : `${RO_MONTH_FULL_UPPER[monday.month]} – ${RO_MONTH_FULL_UPPER[sunday.month]} ${sunday.year}`;
+  const { rangeLabel, monthYearTitle } = formatPlanningSpanLabels(monday, sunday);
 
   return {
     weekOffset,

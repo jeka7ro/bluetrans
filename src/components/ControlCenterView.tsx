@@ -32,6 +32,7 @@ interface ControlCenterViewProps {
   swapScenarios?: TrailerSwapScenario[];
   lastCargoTrackSyncAt?: string;
   isSyncingCargoTrack?: boolean;
+  tempSensorTrailerPlate?: string;
   onSyncCargoTrack?: () => void;
   onNavigate: (tab: string, trailerId?: string) => void;
 }
@@ -44,9 +45,15 @@ export const ControlCenterView: React.FC<ControlCenterViewProps> = ({
   swapScenarios = [],
   lastCargoTrackSyncAt,
   isSyncingCargoTrack = false,
+  tempSensorTrailerPlate = 'BH 67 STS',
   onSyncCargoTrack,
   onNavigate,
 }) => {
+  const normalizedTempPlate = tempSensorTrailerPlate
+    .replace(/[\s-]+/g, '')
+    .toUpperCase();
+  const hasLiveCargoTrackTemp = (plate: string) =>
+    plate.replace(/[\s-]+/g, '').toUpperCase() === normalizedTempPlate;
   const [roNow, setRoNow] = useState(() => getRomaniaZonedNow());
   const [tripScopeFilter, setTripScopeFilter] = useState<'active' | 'past'>('active');
 
@@ -219,7 +226,8 @@ export const ControlCenterView: React.FC<ControlCenterViewProps> = ({
               Telemetrie GPS &amp; Tahograf G2V2{' '}
               {lastCargoTrackSyncAt
                 ? `· Ultim sync: ${new Date(lastCargoTrackSyncAt).toLocaleTimeString('ro-RO', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
-                : '· Flux live pregătit'}
+                : '· Flux live pregătit'}{' '}
+              · Senzor Temp Live: <strong className="text-emerald-400">{tempSensorTrailerPlate}</strong> (1 remorcă)
             </span>
           </div>
           <button
@@ -234,26 +242,28 @@ export const ControlCenterView: React.FC<ControlCenterViewProps> = ({
         </div>
       )}
 
-      <EuropeLiveMap
-        trailers={trailers}
-        liveFleetPositions={trailers.map((t) => ({
-          plate: t.tractorId.split(' (')[0],
-          place: `${t.currentLocation.city} (${t.currentLocation.country})`,
-          coords: [t.currentLocation.lat, t.currentLocation.lng] as [number, number],
-        }))}
-        activeTrips={activeTrips}
-        pastTrips={pastTrips}
-        tripScopeFilter={tripScopeFilter}
-        onTripScopeFilterChange={setTripScopeFilter}
-        onSelectTrailer={(trailerId) => onNavigate('planning', trailerId)}
-        onNavigateSwap={() => onNavigate('swap')}
-        heightClass="h-[340px] sm:h-[400px]"
-      />
+      <div className="tps-cc-ultrawide-cockpit space-y-6">
+        <EuropeLiveMap
+          trailers={trailers}
+          liveFleetPositions={trailers.map((t) => ({
+            plate: t.tractorId.split(' (')[0],
+            place: `${t.currentLocation.city} (${t.currentLocation.country})`,
+            coords: [t.currentLocation.lat, t.currentLocation.lng] as [number, number],
+          }))}
+          activeTrips={activeTrips}
+          pastTrips={pastTrips}
+          tripScopeFilter={tripScopeFilter}
+          onTripScopeFilterChange={setTripScopeFilter}
+          onSelectTrailer={(trailerId) => onNavigate('planning', trailerId)}
+          onNavigateSwap={() => onNavigate('swap')}
+          tempSensorTrailerPlate={tempSensorTrailerPlate}
+          heightClass="h-[340px] sm:h-[400px]"
+        />
 
-      {/* Main Split Grid: Left = Smart Planning Cards (Active vs Trecute) | Right = Live Proposal + Top Groupage */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 sm:gap-6">
-        {/* Left Column (7 cols) */}
-        <div className="xl:col-span-7 tahoe-glass rounded-[26px] p-4 sm:p-6 space-y-4">
+        {/* Main Split Grid: Left = Smart Planning Cards (Active vs Trecute) | Right = Live Proposal + Top Groupage */}
+        <div className="tps-cc-lower-split grid grid-cols-1 xl:grid-cols-12 gap-5 sm:gap-6">
+          {/* Left Column (7 cols) */}
+          <div className="tps-cc-smart-planning xl:col-span-7 tahoe-glass rounded-[26px] p-4 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3.5">
             <div>
               <div className="text-[11px] font-bold uppercase tracking-wider text-[#64D2FF]">
@@ -311,7 +321,7 @@ export const ControlCenterView: React.FC<ControlCenterViewProps> = ({
             </div>
           </div>
 
-          <div className="space-y-3.5">
+          <div className="tps-cc-smart-list space-y-3.5">
             {displayedListTrips.length === 0 ? (
               <div className="tahoe-card-inner rounded-[22px] p-6 text-center text-sm text-white/65">
                 Nu există curse în această categorie.
@@ -438,10 +448,26 @@ export const ControlCenterView: React.FC<ControlCenterViewProps> = ({
                             {trailer.occupiedLdm.toFixed(1)} / {trailer.totalLdm.toFixed(1)} LDM
                           </strong>
                         </span>
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#64D2FF]/15 text-[#64D2FF] text-[11px] font-medium tabular-nums">
-                          <ThermometerSnowflake className="w-3 h-3" aria-hidden="true" />
-                          {trailer.zone1Temp}°C / +{trailer.zone2Temp}°C
-                        </span>
+                        {hasLiveCargoTrackTemp(trailer.id) ? (
+                          <span
+                            data-temp-sensor="live"
+                            title={`Senzor temperatură live activ CargoTrack pe ${trailer.id} (singura semiremorcă cu monitorizare termică live)`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 text-[11px] font-bold tabular-nums"
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                            <ThermometerSnowflake className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            <span>Live {trailer.zone1Temp}°C / +{trailer.zone2Temp}°C</span>
+                          </span>
+                        ) : (
+                          <span
+                            data-temp-sensor="setpoint"
+                            title={`Regim termic planificat (fără senzor temperatură live CargoTrack — activ doar pe ${tempSensorTrailerPlate})`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/10 text-white/65 text-[11px] font-medium tabular-nums"
+                          >
+                            <ThermometerSnowflake className="w-3 h-3 opacity-75 shrink-0" aria-hidden="true" />
+                            <span>Setpoint {trailer.zone1Temp}°C / +{trailer.zone2Temp}°C</span>
+                          </span>
+                        )}
                       </div>
 
                       <span
@@ -486,7 +512,7 @@ export const ControlCenterView: React.FC<ControlCenterViewProps> = ({
         </div>
 
         {/* Right Column (5 cols): Dispatcher Proposal Card + Top Groupage */}
-        <div className="xl:col-span-5 space-y-5">
+        <div className="tps-cc-lower-right xl:col-span-5 space-y-5">
           <div className="tahoe-glass-elevated rounded-[26px] p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div>
@@ -605,6 +631,7 @@ export const ControlCenterView: React.FC<ControlCenterViewProps> = ({
               ))}
             </div>
           </div>
+        </div>
         </div>
       </div>
     </div>

@@ -22,6 +22,7 @@ export interface SavedClientRecord {
 }
 
 const CLIENTS_STORAGE_KEY = 'bluetrans_tms_saved_clients_v1';
+export const CLIENTS_DB_SYNC_EVENT = 'bluetrans:clients-updated';
 
 export const DEFAULT_SAVED_CLIENTS: SavedClientRecord[] = [
   {
@@ -187,7 +188,7 @@ export function loadSavedClients(): SavedClientRecord[] {
     const raw = localStorage.getItem(CLIENTS_STORAGE_KEY);
     if (!raw) return DEFAULT_SAVED_CLIENTS;
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
+    if (Array.isArray(parsed)) {
       return parsed;
     }
   } catch {
@@ -204,17 +205,22 @@ export function saveClientToDb(newClient: SavedClientRecord): SavedClientRecord[
       (c) => c.name.toLowerCase() !== newClient.name.toLowerCase()
     ),
   ];
-  try {
-    localStorage.setItem(CLIENTS_STORAGE_KEY, JSON.stringify(updated));
-  } catch {
-    // ignore storage errors
-  }
-  return updated;
+  return saveAllClientsToDb(updated);
 }
 
-export function saveAllClientsToDb(list: SavedClientRecord[]): SavedClientRecord[] {
+export function saveAllClientsToDb(
+  list: SavedClientRecord[],
+  options?: { silent?: boolean }
+): SavedClientRecord[] {
   try {
     localStorage.setItem(CLIENTS_STORAGE_KEY, JSON.stringify(list));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent(CLIENTS_DB_SYNC_EVENT, {
+          detail: { silent: Boolean(options?.silent) },
+        })
+      );
+    }
   } catch {
     // ignore storage errors
   }
@@ -243,6 +249,16 @@ export const ClientDropdownSelect: React.FC<ClientDropdownSelectProps> = ({
   const [newClientName, setNewClientName] = useState('');
   const [newClientCountry, setNewClientCountry] = useState('RO');
   const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const syncClients = () => {
+      setClients(loadSavedClients());
+    };
+    window.addEventListener(CLIENTS_DB_SYNC_EVENT, syncClients);
+    return () => {
+      window.removeEventListener(CLIENTS_DB_SYNC_EVENT, syncClients);
+    };
+  }, []);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {

@@ -31,6 +31,7 @@ import {
   getCachedLiveEuropeanWeather,
   LiveEuropeanWeatherSnapshot,
   resolveLiveCheckpointWeather,
+  startLiveWeatherCanvasAnimation,
   subscribeLiveEuropeanWeather,
 } from '../utils/accuWeatherCanvas';
 import {
@@ -67,6 +68,7 @@ interface EuropeLiveMapProps {
   hideRouteDetailsBelow?: boolean;
   embeddedInCard?: boolean;
   cleanCompactHud?: boolean;
+  tempSensorTrailerPlate?: string;
 }
 
 // Restul capetelor tractor reale din evidența flotei (Google Sheet).
@@ -152,12 +154,14 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
   hideRouteDetailsBelow = false,
   embeddedInCard = false,
   cleanCompactHud = false,
+  tempSensorTrailerPlate = 'BH 67 STS',
 }) => {
   const mapHostWrapperRef = useRef<HTMLDivElement | null>(null);
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
   const weatherLayerGroupRef = useRef<L.LayerGroup | null>(null);
+  const weatherCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [internalScope, setInternalScope] = useState<'active' | 'past'>('active');
   const effectiveScope = tripScopeFilter ?? internalScope;
@@ -249,6 +253,10 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
     useState<LiveEuropeanWeatherSnapshot | null>(() =>
       getCachedLiveEuropeanWeather()
     );
+  const liveWeatherSnapRef = useRef<LiveEuropeanWeatherSnapshot | null>(
+    liveWeatherSnap
+  );
+  liveWeatherSnapRef.current = liveWeatherSnap;
   const [weatherHudCollapsed, setWeatherHudCollapsed] = useState<boolean>(false);
   const [mapViewMeta, setMapViewMeta] = useState<{
     zoom: number;
@@ -450,8 +458,8 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
       ],
       maxBoundsViscosity: 0.85,
       zoomControl: false,
-      scrollWheelZoom: isFullScreen,
-      doubleClickZoom: isFullScreen,
+      scrollWheelZoom: true,
+      doubleClickZoom: true,
       boxZoom: false,
       attributionControl: true,
     });
@@ -551,9 +559,19 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
       fitCurrentScopeBounds();
     }, 120);
 
-    const resizeObs = new ResizeObserver(() => {
+    let lastBoxW = mapContainerRef.current?.clientWidth || 0;
+    let lastBoxH = mapContainerRef.current?.clientHeight || 0;
+    const resizeObs = new ResizeObserver((entries) => {
       if (!mapInstanceRef.current || !mapContainerRef.current?.isConnected) return;
       map.invalidateSize({ animate: false });
+      const rect = entries[0]?.contentRect;
+      if (rect && (Math.abs(rect.width - lastBoxW) > 180 || Math.abs(rect.height - lastBoxH) > 100)) {
+        lastBoxW = rect.width;
+        lastBoxH = rect.height;
+        if (map.getZoom() > 3) {
+          fitCurrentScopeBounds();
+        }
+      }
     });
     if (mapContainerRef.current) {
       resizeObs.observe(mapContainerRef.current);
@@ -586,14 +604,25 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
     };
   }, [showDayNight, isFullScreen]);
 
-  // 100% Real Live RainViewer Doppler Radar ONLY (zero synthetic canvas lines or fake rain streaks)
+  // Real Live RainViewer Doppler Radar (10 min cache, 1 layer, ZERO request loop) + Zero-Cost Open-Meteo Canvas Wind/Precip Animation
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map || !showWeatherRadar) return;
 
     const detachRadarTiles = attachLiveRainViewerRadar(map);
+    const detachWeatherCanvas =
+      weatherCanvasRef.current && mapHostWrapperRef.current
+        ? startLiveWeatherCanvasAnimation(
+            map,
+            weatherCanvasRef.current,
+            mapHostWrapperRef.current,
+            () => liveWeatherSnapRef.current
+          )
+        : () => {};
+
     return () => {
       detachRadarTiles();
+      detachWeatherCanvas();
     };
   }, [showWeatherRadar, isFullScreen]);
 
@@ -1876,6 +1905,14 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
               className="relative flex-1 w-full h-full overflow-hidden"
             >
               <div ref={mapContainerRef} className="w-full h-full z-0" />
+              <canvas
+                ref={weatherCanvasRef}
+                aria-hidden="true"
+                data-testid="weather-animation-canvas"
+                className={`absolute inset-0 w-full h-full pointer-events-none z-[350] transition-opacity duration-300 ${
+                  showWeatherRadar ? 'opacity-100' : 'opacity-0'
+                }`}
+              />
               {renderMapControlsBar()}
               {renderWeatherCitiesHud()}
             </div>
@@ -1893,14 +1930,24 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
           ? 'w-full'
           : singleTripMode
             ? 'space-y-3'
-            : 'tahoe-glass rounded-[28px] p-4 sm:p-5 space-y-4'
+            : 'tps-europe-map-shell tahoe-glass rounded-[28px] p-4 sm:p-5 space-y-4'
       }
     >
-      <div className="flex flex-col gap-3.5">
+      <div
+        className={`flex flex-col gap-3.5 ${
+          !embeddedInCard && !singleTripMode && !hideRouteDetailsBelow
+            ? 'tps-cockpit-map-layout'
+            : ''
+        }`}
+      >
         {/* ROW 1: Full-Width Interactive Leaflet Map Container */}
         <div
           ref={mapHostWrapperRef}
           className={`w-full shrink-0 min-w-0 relative overflow-hidden ${
+            !embeddedInCard && !singleTripMode && !hideRouteDetailsBelow
+              ? 'tps-cockpit-map-box'
+              : ''
+          } ${
             embeddedInCard
               ? `${heightClass}`
               : `rounded-[22px] border border-white/15 shadow-2xl ${
@@ -1921,6 +1968,14 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
               height: '100%',
               minHeight: embeddedInCard ? '210px' : singleTripMode ? '300px' : '370px',
             }}
+          />
+          <canvas
+            ref={weatherCanvasRef}
+            aria-hidden="true"
+            data-testid="weather-animation-canvas"
+            className={`absolute inset-0 w-full h-full pointer-events-none z-[350] transition-opacity duration-300 ${
+              showWeatherRadar ? 'opacity-100' : 'opacity-0'
+            }`}
           />
 
           {renderMapControlsBar()}
@@ -1960,7 +2015,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
           className={
             singleTripMode
               ? 'w-full'
-              : 'grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch'
+              : 'tps-cockpit-side-panels grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch'
           }
         >
         {/* Trips Selector with Explicit Active / Trecute Separation */}
@@ -2315,10 +2370,27 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
                     ? `Plecare ${activeItem?.shortTimeBadge || ''}`
                     : `${activeTrailerObj.currentLocation.speedKmh} km/h`}
               </span>
-              <span className="text-[#64D2FF] tabular-nums text-xs flex items-center gap-1">
-                <ThermometerSnowflake className="w-3.5 h-3.5" aria-hidden="true" />
-                {activeTrailerObj.zone1Temp}°C / +{activeTrailerObj.zone2Temp}°C
-              </span>
+              {activeTrailerObj.id.replace(/[\s-]+/g, '').toUpperCase() ===
+              tempSensorTrailerPlate.replace(/[\s-]+/g, '').toUpperCase() ? (
+                <span
+                  data-map-temp-sensor="live"
+                  title={`Senzor temperatură live CargoTrack activ pe ${activeTrailerObj.id}`}
+                  className="text-emerald-300 font-bold tabular-nums text-xs inline-flex items-center gap-1"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                  <ThermometerSnowflake className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>CargoTrack Live {activeTrailerObj.zone1Temp}°C / +{activeTrailerObj.zone2Temp}°C</span>
+                </span>
+              ) : (
+                <span
+                  data-map-temp-sensor="setpoint"
+                  title={`Setpoint planificat (senzorul live CargoTrack este montat doar pe ${tempSensorTrailerPlate})`}
+                  className="text-white/65 tabular-nums text-xs inline-flex items-center gap-1"
+                >
+                  <ThermometerSnowflake className="w-3.5 h-3.5 opacity-75" aria-hidden="true" />
+                  <span>Setpoint {activeTrailerObj.zone1Temp}°C / +{activeTrailerObj.zone2Temp}°C</span>
+                </span>
+              )}
             </div>
 
             {(onSelectTrailer || onNavigateSwap) && (

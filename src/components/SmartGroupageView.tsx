@@ -79,10 +79,18 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
     return out;
   }, [matches, exchangeMatches]);
 
+  const isExchangeSource = (src: string) =>
+    src === 'Bursă (TimoCom / 123Cargo)' || src === 'Bursă (TimoCom / Trans.eu)';
+
+  const formatSourceLabel = (src: string) =>
+    src === 'Bursă (TimoCom / Trans.eu)' ? 'Bursă (TimoCom / 123Cargo)' : src;
+
   const filteredMatches =
     sourceFilter === 'ALL'
       ? combinedMatches
-      : combinedMatches.filter((m) => m.sourceType === sourceFilter);
+      : sourceFilter === 'Bursă (TimoCom / 123Cargo)'
+        ? combinedMatches.filter((m) => isExchangeSource(m.sourceType))
+        : combinedMatches.filter((m) => m.sourceType === sourceFilter);
 
   const trailersWithUnusedSpace = trailers.filter((t) => t.freeLdm > 0);
 
@@ -261,7 +269,7 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
         </div>
 
         {/* Variants Comparison Grid */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
+        <div className="tps-uw-match-cards-grid grid grid-cols-1 lg:grid-cols-3 gap-3.5">
           {currentVariants.map((v, idx) => {
             const isRecommended = idx === 0;
             const isConfirmed = confirmedVariantId === v.id;
@@ -396,7 +404,7 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+        <div className="tps-uw-match-cards-grid grid grid-cols-1 lg:grid-cols-2 gap-3.5">
           {transfers.map((xfer) => {
             const isApproved = xfer.status === 'Aprobat în Planning';
 
@@ -491,7 +499,7 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
                 { id: 'ALL', label: `Toate (${combinedMatches.length})`, mobileLabel: `Toate (${combinedMatches.length})` },
                 { id: 'Comandă Internă', label: 'Interne', mobileLabel: 'Interne' },
                 { id: 'Client Recurent', label: 'Clienți Recurenți', mobileLabel: 'Recurenți' },
-                { id: 'Bursă (TimoCom / Trans.eu)', label: 'Burse', mobileLabel: 'Burse' },
+                { id: 'Bursă (TimoCom / 123Cargo)', label: 'TimoCom / 123Cargo', mobileLabel: 'Burse' },
               ].map((tab) => (
                 <button
                   key={tab.id}
@@ -512,7 +520,7 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+        <div className="tps-uw-match-cards-grid grid grid-cols-1 lg:grid-cols-2 gap-3.5">
           {filteredMatches.map((m) => {
             const isAccepted = acceptedMatchIds.includes(m.id);
 
@@ -535,7 +543,7 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
                         ) : (
                           <Globe className="w-3 h-3 text-[#FF9F0A]" />
                         )}
-                        {m.sourceType}
+                        {formatSourceLabel(m.sourceType)}
                       </span>
                     </div>
                     <span className="text-xs tabular-nums font-bold text-[#30D158]">
@@ -631,7 +639,7 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+        <div className="tps-uw-auto-cards-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
           {visibleSlots.length === 0 && (
             <div className="col-span-full text-sm text-white/65 py-4">
               Nicio remorcă nu se eliberează în {availHorizon === 1 ? 'următoarea zi' : `următoarele ${availHorizon} zile`}.

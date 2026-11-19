@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Bell,
   CheckCheck,
   ChevronRight,
@@ -17,7 +18,8 @@ export type HeaderNotificationKind =
   | 'driver_expense'
   | 'proposal'
   | 'order'
-  | 'trip_assigned';
+  | 'trip_assigned'
+  | 'doc_expiry';
 
 export interface HeaderNotificationItem {
   id: string;
@@ -70,6 +72,11 @@ const KIND_META: Record<
     label: 'Cursă alocată',
     icon: Navigation,
     toneClass: 'tps-notif-tone-emerald',
+  },
+  doc_expiry: {
+    label: 'Expirare act',
+    icon: AlertTriangle,
+    toneClass: 'tps-notif-tone-rose',
   },
 };
 

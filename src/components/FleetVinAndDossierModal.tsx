@@ -30,6 +30,7 @@ import {
   BulkDeleteConfirmModal,
   CheckboxTh,
   ExportExcelButton,
+  ImportSpreadsheetButton,
   ListPaginationBar,
   SortableTh,
   TAHOE_CELL_BORDER_STYLE,
@@ -47,6 +48,7 @@ import {
 } from './ListViewControls';
 import { TruckShowroom3D, ShowroomVehicleKind } from './TruckShowroom3D';
 import { exportRowsToExcel } from '../utils/exportExcel';
+import { SpreadsheetImportModal } from './SpreadsheetImportModal';
 import { VehiclePdfViewerModal } from './VehiclePdfViewerModal';
 import {
   ExpiryCalendarField,
@@ -4960,7 +4962,7 @@ export interface MasinileMeleItem {
   fleetStatus?: 'ACTIV' | 'VANDUTA' | 'ARHIVA';
 }
 
-const INITIAL_MASINILE_MELE: MasinileMeleItem[] = [
+export const INITIAL_MASINILE_MELE: MasinileMeleItem[] = [
   // === PRIMELE 7 VEHICULE DIN SCREENSHOT-UL UTILIZATORULUI (CU VIN-URILE & POLIȚELE REALE DIN GOOGLE SHEET) ===
   {
     id: 'mm-1',
@@ -6336,11 +6338,12 @@ const INITIAL_MASINILE_MELE: MasinileMeleItem[] = [
 ];
 
 /** Flota reală activă (fără vehiculele vândute sau din arhiva istorică CIV), din evidența flotei — folosită și în Planning. */
-export const getRealFleet = (): {
+export const getRealFleet = (sourceItems?: readonly MasinileMeleItem[]): {
   tractors: { plate: string; brand: string; company: string }[];
   trailers: { plate: string; brand: string; company: string }[];
 } => {
-  const active = INITIAL_MASINILE_MELE.filter(
+  const base = sourceItems ?? loadPersistedFleetItems();
+  const active = base.filter(
     (v) => v.fleetStatus !== 'VANDUTA' && v.fleetStatus !== 'ARHIVA'
   );
   const map = (v: MasinileMeleItem) => ({
@@ -6361,7 +6364,23 @@ type FleetDocType = 'RCA' | 'CASCO' | 'CMR' | 'LEASING';
 
 const MASINILE_MELE_STORAGE_KEY = 'bluetrans_masinile_mele_v6';
 const MASINILE_MELE_DELETED_STORAGE_KEY = 'bluetrans_masinile_mele_deleted_v1';
-const FLEET_ITEMS_SYNC_EVENT = 'bluetrans:fleet-items-updated';
+export const FLEET_ITEMS_SYNC_EVENT = 'bluetrans:fleet-items-updated';
+
+export function loadDeletedFleetPlatesList(): string[] {
+  return Array.from(loadDeletedFleetPlates());
+}
+
+export function saveDeletedFleetPlatesList(plates: readonly string[]): void {
+  try {
+    if (typeof window === 'undefined') return;
+    const normalized = Array.from(
+      new Set(plates.map((p) => normalizeVehiclePlate(String(p))).filter(Boolean))
+    );
+    localStorage.setItem(MASINILE_MELE_DELETED_STORAGE_KEY, JSON.stringify(normalized));
+  } catch {
+    // ignore
+  }
+}
 
 function loadDeletedFleetPlates(): Set<string> {
   try {
@@ -6381,9 +6400,9 @@ function loadDeletedFleetPlates(): Set<string> {
   return new Set();
 }
 
-function updateDeletedFleetPlates(plates: string[], mode: 'add' | 'remove'): void {
+export function updateDeletedFleetPlates(plates: string[], mode: 'add' | 'remove'): string[] {
   try {
-    if (typeof window === 'undefined' || plates.length === 0) return;
+    if (typeof window === 'undefined') return [];
     const next = loadDeletedFleetPlates();
     for (const plate of plates) {
       const norm = normalizeVehiclePlate(plate);
@@ -6391,10 +6410,13 @@ function updateDeletedFleetPlates(plates: string[], mode: 'add' | 'remove'): voi
       if (mode === 'add') next.add(norm);
       else next.delete(norm);
     }
-    localStorage.setItem(MASINILE_MELE_DELETED_STORAGE_KEY, JSON.stringify(Array.from(next)));
+    const list = Array.from(next);
+    localStorage.setItem(MASINILE_MELE_DELETED_STORAGE_KEY, JSON.stringify(list));
+    return list;
   } catch {
     // ignore
   }
+  return [];
 }
 
 export function loadPersistedFleetItems(): MasinileMeleItem[] {
@@ -6444,11 +6466,18 @@ export function loadPersistedFleetItems(): MasinileMeleItem[] {
   return INITIAL_MASINILE_MELE;
 }
 
-export function savePersistedFleetItems(nextItems: MasinileMeleItem[]): void {
+export function savePersistedFleetItems(
+  nextItems: MasinileMeleItem[],
+  options?: { silent?: boolean }
+): void {
   try {
     if (typeof window !== 'undefined') {
       localStorage.setItem(MASINILE_MELE_STORAGE_KEY, JSON.stringify(nextItems));
-      window.dispatchEvent(new CustomEvent(FLEET_ITEMS_SYNC_EVENT));
+      window.dispatchEvent(
+        new CustomEvent(FLEET_ITEMS_SYNC_EVENT, {
+          detail: { silent: Boolean(options?.silent), items: nextItems },
+        })
+      );
     }
   } catch {
     // ignore
@@ -6725,7 +6754,18 @@ export const MasinileMeleFleetBoard: React.FC<{
     customItem?: MasinileMeleItem
   ) => void;
   externalFilter?: FleetBoardExternalFilter | null;
-}> = ({ onOpenVehicleDossier, externalFilter }) => {
+  fleetItems?: MasinileMeleItem[];
+  onFleetItemsChange?: (
+    nextItems: MasinileMeleItem[],
+    auditReason?: string,
+    plateDelta?: { removed?: string[]; restored?: string[] }
+  ) => void;
+}> = ({
+  onOpenVehicleDossier,
+  externalFilter,
+  fleetItems: controlledFleetItems,
+  onFleetItemsChange,
+}) => {
   const pdfCatalog = useFleetPdfCatalog();
   const [pdfModalTarget, setPdfModalTarget] = useState<{
     plate: string;
@@ -6735,29 +6775,46 @@ export const MasinileMeleFleetBoard: React.FC<{
     initialMode?: 'view' | 'add' | 'edit';
     initialUploadKind?: FleetPdfDocKind;
   } | null>(null);
+  const [showImportModal, setShowImportModal] = useState(false);
 
-  const [items, setItems] = useState<MasinileMeleItem[]>(() =>
-    loadPersistedFleetItems()
+  const [localItems, setLocalItems] = useState<MasinileMeleItem[]>(() =>
+    controlledFleetItems && controlledFleetItems.length > 0
+      ? controlledFleetItems
+      : loadPersistedFleetItems()
   );
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(MASINILE_MELE_STORAGE_KEY, JSON.stringify(items));
-    } catch {
-      // ignore
+  const items = controlledFleetItems ?? localItems;
+
+  const commitFleetItems = (
+    nextItems: MasinileMeleItem[],
+    auditReason?: string,
+    plateDelta?: { removed?: string[]; restored?: string[] }
+  ) => {
+    if (plateDelta?.removed?.length) {
+      updateDeletedFleetPlates(plateDelta.removed, 'add');
     }
-  }, [items]);
+    if (plateDelta?.restored?.length) {
+      updateDeletedFleetPlates(plateDelta.restored, 'remove');
+    }
+    if (!controlledFleetItems) {
+      setLocalItems(nextItems);
+    }
+    savePersistedFleetItems(nextItems, { silent: Boolean(onFleetItemsChange) });
+    onFleetItemsChange?.(nextItems, auditReason, plateDelta);
+  };
 
   // Listen for date/policy updates saved from VehicleDossierModal
   useEffect(() => {
     const onExternalSync = () => {
-      setItems(loadPersistedFleetItems());
+      if (!controlledFleetItems) {
+        setLocalItems(loadPersistedFleetItems());
+      }
     };
     window.addEventListener(FLEET_ITEMS_SYNC_EVENT, onExternalSync);
     return () => {
       window.removeEventListener(FLEET_ITEMS_SYNC_EVENT, onExternalSync);
     };
-  }, []);
+  }, [controlledFleetItems]);
 
   const [searchQuery, setSearchQuery] = useState(
     () => externalFilter?.searchQuery ?? ''
@@ -6838,8 +6895,10 @@ export const MasinileMeleFleetBoard: React.FC<{
         ? updatedItem
         : v
     );
-    setItems(nextItems);
-    savePersistedFleetItems(nextItems);
+    commitFleetItems(
+      nextItems,
+      `Actualizat ${FLEET_DOC_TITLES[docType]} pentru ${item.plate}`
+    );
     const daysLeft = calendarDaysUntilIso(docModalDraftIso);
     setAddFeedback(
       docModalDraftIso
@@ -6889,8 +6948,11 @@ export const MasinileMeleFleetBoard: React.FC<{
         : '10.11.2027',
     };
 
-    updateDeletedFleetPlates([cleanPlate], 'remove');
-    setItems((prev) => [newItem, ...prev]);
+    commitFleetItems(
+      [newItem, ...items],
+      `Vehicul adăugat în flotă: ${cleanPlate} (${newItem.brand})`,
+      { restored: [cleanPlate] }
+    );
     setNewPlateInput('');
     setNewVinInput('');
     setAddFeedback(`Vehiculul ${cleanPlate} (${newItem.brand}) a fost verificat în baza RAR/ARR și adăugat în Mașinile mele!`);
@@ -6915,7 +6977,10 @@ export const MasinileMeleFleetBoard: React.FC<{
           const daysLeft = getFleetCellInfo(item, doc).days;
           return daysLeft !== null && daysLeft <= 14;
         });
-        if (!hasExpiringDoc) return false;
+        const itpIso = extractIsoDateFromText(item.itpExpiryDate);
+        const itpDays = calendarDaysUntilIso(itpIso);
+        const hasExpiringItp = itpDays !== null && itpDays <= 14;
+        if (!hasExpiringDoc && !hasExpiringItp) return false;
       }
       if (!searchQuery.trim()) return true;
       const q = searchQuery.toLowerCase();
@@ -7151,8 +7216,10 @@ export const MasinileMeleFleetBoard: React.FC<{
       }
       return updated;
     });
-    setItems(nextItems);
-    savePersistedFleetItems(nextItems);
+    commitFleetItems(
+      nextItems,
+      `Editare în masă flotă (${fleetSelection.selectedCount} vehicule)`
+    );
     setAddFeedback(
       `${fleetSelection.selectedCount} vehicule au fost actualizate în masă!`
     );
@@ -7166,9 +7233,11 @@ export const MasinileMeleFleetBoard: React.FC<{
     const selectedSet = fleetSelection.selectedIds;
     const removedPlates = items.filter((v) => selectedSet.has(v.id)).map((v) => v.plate);
     const nextItems = items.filter((v) => !selectedSet.has(v.id));
-    updateDeletedFleetPlates(removedPlates, 'add');
-    setItems(nextItems);
-    savePersistedFleetItems(nextItems);
+    commitFleetItems(
+      nextItems,
+      `Ștergere în masă flotă (${count} vehicule)`,
+      { removed: removedPlates }
+    );
     fleetSelection.clearSelection();
     setShowBulkDeleteModal(false);
     setAddFeedback(`${count} vehicule au fost eliminate din evidența flotei.`);
@@ -7535,6 +7604,12 @@ export const MasinileMeleFleetBoard: React.FC<{
               ariaLabel="Mod afișare flotă"
             />
 
+            <ImportSpreadsheetButton
+              onClick={() => setShowImportModal(true)}
+              title="Importă camioane/remorci din Excel (.xlsx) sau CSV"
+              className="sm:py-2"
+            />
+
             <ExportExcelButton
               onClick={() => handleExportFleetExcel(exportFleetRows)}
               count={exportFleetRows.length}
@@ -7579,9 +7654,9 @@ export const MasinileMeleFleetBoard: React.FC<{
         {viewMode === 'list' ? (
           renderListView()
         ) : (
-        <div className="space-y-3">
+        <div className="tps-uw-fleet-cards-grid space-y-3">
           {visibleFleetRows.length === 0 && (
-            <div className="tahoe-card-inner rounded-2xl p-8 border border-white/15 text-center text-sm text-white/60">
+            <div className="tps-uw-grid-span-full tahoe-card-inner rounded-2xl p-8 border border-white/15 text-center text-sm text-white/60">
               Niciun vehicul nu corespunde filtrelor curente.
             </div>
           )}
@@ -7770,7 +7845,7 @@ export const MasinileMeleFleetBoard: React.FC<{
               </div>
             );
           })}
-          <div className="tahoe-card-inner rounded-2xl border border-white/15 overflow-hidden">
+          <div className="tps-uw-grid-span-full tahoe-card-inner rounded-2xl border border-white/15 overflow-hidden">
             <ListPaginationBar
               total={fleetTotal}
               startIdx={fleetStartIdx}
@@ -8149,6 +8224,23 @@ export const MasinileMeleFleetBoard: React.FC<{
         previewLabels={selectedFleetItems.map((v) => `${v.plate} · ${v.brand} (${v.vin})`)}
         onCancel={() => setShowBulkDeleteModal(false)}
         onConfirm={handleConfirmBulkDeleteFleet}
+      />
+
+      <SpreadsheetImportModal<MasinileMeleItem>
+        open={showImportModal}
+        entityType="fleet"
+        existingRecords={items}
+        onClose={() => setShowImportModal(false)}
+        onApplyImport={({ mergedRecords, addedCount, updatedCount, fileName, importedPlatesToRestore }) => {
+          commitFleetItems(
+            mergedRecords,
+            `Import flotă din ${fileName}: +${addedCount} noi, ${updatedCount} actualizate`,
+            importedPlatesToRestore?.length ? { restored: importedPlatesToRestore } : undefined
+          );
+          setAddFeedback(
+            `Import finalizat din ${fileName}: ${addedCount} vehicule adăugate, ${updatedCount} actualizate!`
+          );
+        }}
       />
     </div>
   );

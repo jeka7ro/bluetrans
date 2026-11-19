@@ -372,7 +372,7 @@ const RAW_DICTIONARY: TranslationTuple[] = [
   ['Consolidare grupaje în puncte permise și fezabile', 'Consolidate groupage shipments at authorized cross-dock hubs', 'Consolider les groupages aux points autorisés et réalisables', 'Sammelgut an zulässigen und machbaren Hubs konsolidieren'],
   ['Comandă Internă', 'Internal Order', 'Commande Interne', 'Interner Auftrag'],
   ['Clienți Recurenți', 'Contract Clients', 'Clients Récurrents', 'Stammkunden'],
-  ['Bursă (TimoCom / Trans.eu)', 'Freight Exchange (TimoCom / Trans.eu)', 'Bourse de Fret (TimoCom / Trans.eu)', 'Frachtenbörse (TimoCom / Trans.eu)'],
+  ['Bursă (TimoCom / 123Cargo)', 'Freight Exchange (TimoCom / 123Cargo)', 'Bourse de Fret (TimoCom / 123Cargo)', 'Frachtenbörse (TimoCom / 123Cargo)'],
   ['1. Traseu:', '1. Corridor:', '1. Itinéraire :', '1. Korridor:'],
   ['2. LDM Segment:', '2. Segment LDM:', '2. LDM Segment :', '2. Segment-LDM:'],
   ['3. Temperatură:', '3. Temperature:', '3. Température :', '3. Temperatur:'],
@@ -717,10 +717,10 @@ const RAW_DICTIONARY: TranslationTuple[] = [
     '• Synchronisierung für den Aufliegertausch (Trailer Swap):',
   ],
   [
-    '• Căutarea manuală pe burse (TimoCom / Trans.eu) pentru fiecare segment gol:',
-    '• Manual searching on freight exchanges (TimoCom / Trans.eu) for every empty leg:',
-    '• Recherche manuelle sur les bourses de fret (TimoCom / Trans.eu) pour chaque segment vide :',
-    '• Manuelle Suche in Frachtenbörsen (TimoCom / Trans.eu) für jeden Leersegment:',
+    '• Căutarea manuală pe burse (TimoCom / 123Cargo) pentru fiecare segment gol:',
+    '• Manual searching on freight exchanges (TimoCom / 123Cargo) for every empty leg:',
+    '• Recherche manuelle sur les bourses de fret (TimoCom / 123Cargo) pour chaque segment vide :',
+    '• Manuelle Suche in Frachtenbörsen (TimoCom / 123Cargo) für jeden Leersegment:',
   ],
   [
     '• Trimiterea manuală de e-mailuri de disponibilitate și negocierea prețului:',

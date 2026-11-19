@@ -209,15 +209,27 @@
 
 .planning-card-route {
   color: #f8fafc;
+  text-shadow: 0 1px 4px rgba(10, 18, 36, 0.9);
 }
 
 .planning-card-km {
-  color: #cbd5e1;
+  background: rgba(11, 20, 38, 0.78);
+  backdrop-filter: blur(4px);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  color: #e2e8f0;
+  border-radius: 0.375rem;
+  padding: 1.5px 5px;
+  line-height: 1.15;
 }
 
 .planning-card-temp {
-  color: #7dd3fc;
-  text-shadow: 0 1px 4px rgba(6, 12, 24, 0.9);
+  background: rgba(8, 47, 73, 0.84);
+  backdrop-filter: blur(4px);
+  border: 1px solid rgba(56, 189, 248, 0.46);
+  color: #bae6fd;
+  border-radius: 0.375rem;
+  padding: 1.5px 5px;
+  line-height: 1.15;
 }
 
 .planning-card-plus {
@@ -355,11 +367,19 @@
 }
 
 [data-theme="light"] .planning-card-km {
-  color: #475569 !important;
+  background: #f1f5f9 !important;
+  border: 1px solid #cbd5e1 !important;
+  color: #334155 !important;
 }
 
 [data-theme="light"] .planning-card-temp {
+  background: #e0f2fe !important;
+  border: 1px solid #7dd3fc !important;
   color: #0369a1 !important;
+  text-shadow: none !important;
+}
+
+[data-theme="light"] .planning-card-route {
   text-shadow: none !important;
 }
 
@@ -403,6 +423,8 @@
   }
   .planning-pill-ldm,
   .planning-pill-tons,
+  .planning-card-km,
+  .planning-card-temp,
   .planning-driver-chip,
   .planning-status-badge {
     border: 1px solid ButtonText;
@@ -830,6 +852,7 @@ html[data-theme="light"] body,
 
 [data-theme="light"] .text-\[\#FF9F0A\],
 [data-theme="light"] .text-\[\#FFD60A\],
+[data-theme="light"] .text-amber-200,
 [data-theme="light"] .text-amber-300,
 [data-theme="light"] .text-amber-400 {
   color: #b45309 !important;
@@ -1077,12 +1100,36 @@ dialog.fleet-pdf-dialog::backdrop {
 }
 
 .bts-brand-letters {
-  fill: #e2e8f0;
+  fill: #f8fafc;
   transition: fill 200ms ease;
 }
 
-[data-theme="light"] .bts-brand-letters {
-  fill: #004aad;
+.bts-brand-wordmark {
+  color: #f8fafc;
+  transition: color 200ms ease;
+}
+
+.bts-brand-tagline {
+  color: #93c5fd;
+  transition: color 200ms ease;
+}
+
+.bts-brand-tagline-svg {
+  fill: #bfdbfe;
+  transition: fill 200ms ease;
+}
+
+[data-theme="light"] .bts-brand-letters,
+[data-theme="light"] .bts-brand-tagline-svg {
+  fill: #113d97;
+}
+
+[data-theme="light"] .bts-brand-wordmark {
+  color: #113d97;
+}
+
+[data-theme="light"] .bts-brand-tagline {
+  color: #1d4ed8;
 }
 
 [data-theme="light"] .bts-dynamic-logo {
@@ -1595,7 +1642,31 @@ input[type="datetime-local"] {
   }
 }
 
-@media (max-width: 430px) {
+@media (max-width: 480px) {
+  .tps-top-header {
+    padding-inline: 0.5rem;
+    gap: 0.35rem;
+  }
+
+  .tps-top-header .tps-mobile-brand-wrap .bts-dynamic-logo > div {
+    display: none;
+  }
+
+  .tps-header-right-actions {
+    gap: 0.25rem !important;
+  }
+
+  .tps-header-right-actions > button,
+  .tps-top-header .tps-offers-icon-btn {
+    width: 1.95rem;
+    height: 1.95rem;
+  }
+
+  .tps-top-header .tps-lang-trigger {
+    height: 1.95rem;
+    padding-inline: 0.4rem;
+  }
+
   .tps-top-header .tps-lang-label {
     display: none;
   }
@@ -2009,6 +2080,12 @@ dialog.tps-confirm-dialog::backdrop {
   color: #d8b4fe;
 }
 
+.tps-notif-tone-rose {
+  background: rgba(244, 63, 94, 0.16);
+  border-color: rgba(244, 63, 94, 0.38);
+  color: #fda4af;
+}
+
 [data-theme="light"] .tps-notif-popover {
   background: #ffffff;
   border-color: #cbd5e1;
@@ -2075,6 +2152,12 @@ dialog.tps-confirm-dialog::backdrop {
   color: #7c3aed;
 }
 
+[data-theme="light"] .tps-notif-tone-rose {
+  background: #fff1f2;
+  border-color: #fecdd3;
+  color: #e11d48;
+}
+
 .tps-notif-count-pill {
   background: rgba(10, 132, 255, 0.16);
   border: 1px solid rgba(10, 132, 255, 0.35);
@@ -2104,6 +2187,278 @@ dialog.tps-confirm-dialog::backdrop {
 [data-theme="light"] .tps-notif-read-btn:hover {
   background: #dbeafe;
 }
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+
+  aside.tps-navy-sidebar,
+  header.tps-top-header,
+  header.tps-navy-header {
+    display: none !important;
+  }
+
+  /* Când modalul Foaie Trip este deschis, ascunde complet #root și Planificarea din spate */
+  body:has(> .tps-trip-pdf-overlay) > *:not(.tps-trip-pdf-overlay) {
+    display: none !important;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    overflow: visible !important;
+  }
+
+  .tps-trip-pdf-overlay {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    background: #ffffff !important;
+    backdrop-filter: none !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  .tps-trip-pdf-dialog,
+  .tps-trip-pdf-scroller {
+    position: static !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+  }
+}
+
+/* ============================================================================
+   ULTRA-WIDE / SUPER ULTRA-WIDE COCKPIT (100% FULL WIDTH — ZERO SPAȚIU GOL)
+   Pe laptop/desktop normal (< 2050px & raport < 21:10) interfața rămâne 100% neschimbată.
+   ============================================================================ */
+@media (min-width: 2050px), (min-width: 1700px) and (min-aspect-ratio: 21/10) {
+  .tps-main-workspace {
+    max-width: 100%;
+    width: 100%;
+  }
+
+  .tps-cockpit-map-layout {
+    display: grid !important;
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    align-items: stretch;
+    gap: 1rem;
+  }
+
+  .tps-cockpit-map-layout > .tps-cockpit-map-box {
+    height: clamp(500px, 60dvh, 720px) !important;
+    min-height: 500px !important;
+  }
+
+  .tps-cockpit-map-layout > .tps-cockpit-side-panels {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
+    gap: 0.875rem;
+    height: clamp(500px, 60dvh, 720px);
+  }
+
+  .tps-cockpit-map-layout > .tps-cockpit-side-panels > div {
+    grid-column: auto !important;
+    min-width: 0;
+    height: 100% !important;
+    max-height: none !important;
+  }
+}
+
+/* Pe monitoare 32:9 / 5K (>= 2900px sau raport >= 25:10, ex. 5120x1440):
+   Toate cele 5 panouri Control Center umplu 100% lățimea într-un singur rând panoramic */
+@media (min-width: 2900px), (min-width: 2350px) and (min-aspect-ratio: 25/10) {
+  .tps-cc-ultrawide-cockpit {
+    display: grid !important;
+    grid-template-columns:
+      minmax(0, 1.65fr)
+      minmax(0, 0.72fr)
+      minmax(0, 0.82fr)
+      minmax(0, 0.96fr)
+      minmax(0, 0.85fr);
+    gap: 1rem;
+    align-items: stretch;
+  }
+
+  .tps-cc-ultrawide-cockpit > .tps-europe-map-shell,
+  .tps-cc-ultrawide-cockpit .tps-cockpit-map-layout,
+  .tps-cc-ultrawide-cockpit .tps-cockpit-side-panels,
+  .tps-cc-ultrawide-cockpit > .tps-cc-lower-split {
+    display: contents !important;
+  }
+
+  .tps-cc-ultrawide-cockpit .tps-cockpit-map-box {
+    height: clamp(540px, 68dvh, 960px) !important;
+    min-height: 540px !important;
+  }
+
+  .tps-cc-ultrawide-cockpit .tps-cockpit-side-panels > div {
+    height: clamp(540px, 68dvh, 960px) !important;
+    max-height: none !important;
+  }
+
+  .tps-cc-ultrawide-cockpit .tps-cc-smart-planning {
+    grid-column: auto !important;
+    min-width: 0;
+    height: clamp(540px, 68dvh, 960px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .tps-cc-ultrawide-cockpit .tps-cc-smart-list {
+    flex: 1 1 0%;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 0.25rem;
+  }
+
+  .tps-cc-ultrawide-cockpit .tps-cc-lower-right {
+    grid-column: auto !important;
+    min-width: 0;
+    height: clamp(540px, 68dvh, 960px);
+    overflow-y: auto;
+    padding-right: 0.25rem;
+  }
+}
+
+/* Pe monitoare standard (< 2480px) modulele suplimentare Ultra-Wide rămân ascunse (aspect normal 100% neatins) */
+.tps-today-uw-fleet-list,
+.tps-orders-uw-quick-dock {
+  display: none;
+}
+
+[data-theme="light"] .tps-orders-uw-quick-dock {
+  border-top-color: #e2e8f0;
+}
+
+/* Pe monitoare Ultra-Wide / Full-Screen lat (>= 2480px sau >= 2350px & 25:10):
+   Planificare 14 zile, Operațional pe 4 coloane și Comenzi & curse în split-screen cu alocare live */
+@media (min-width: 2480px), (min-width: 2350px) and (min-aspect-ratio: 25/10) {
+  .tps-planning-dock-list {
+    display: grid !important;
+    grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+    gap: 0.625rem;
+    align-items: start;
+  }
+
+  .tps-planning-dock-list > * {
+    margin-top: 0 !important;
+  }
+
+  .tps-planning-dock-list > .tps-planning-dock-span-full {
+    grid-column: 1 / -1;
+  }
+
+  /* Operațional (TodayView): Perete operațional pe 4 coloane egale/echilibrate */
+  .tps-today-ultrawide-grid {
+    display: grid !important;
+    grid-template-columns:
+      minmax(0, 1fr)
+      minmax(0, 1.08fr)
+      minmax(0, 1.05fr)
+      minmax(0, 0.92fr);
+    gap: 1rem;
+    align-items: stretch;
+  }
+
+  .tps-today-ultrawide-grid > section {
+    grid-column: auto !important;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    max-height: clamp(540px, 74dvh, 960px);
+    overflow-y: auto;
+  }
+
+  .tps-today-uw-problems-cols {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 1rem;
+  }
+
+  .tps-today-uw-fleet-list {
+    display: flex !important;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin-top: 0.875rem;
+  }
+
+  /* Comenzi & curse (OrdersAndTripsView): Tabel compact stânga + Dock Alocare Live dreapta */
+  .tps-orders-ultrawide-split {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1.48fr) minmax(0, 1fr);
+    gap: 1.25rem;
+    align-items: start;
+  }
+
+  .tps-orders-ultrawide-split > .tps-orders-table-panel,
+  .tps-orders-ultrawide-split > .tps-orders-wizard-panel {
+    min-width: 0;
+  }
+
+  .tps-orders-ultrawide-split > .tps-orders-wizard-panel {
+    position: sticky;
+    top: 1rem;
+    max-height: calc(100dvh - 110px);
+    overflow-y: auto;
+  }
+
+  .tps-orders-wizard-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
+  .tps-orders-uw-quick-dock {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+    padding-top: 0.875rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  /* Flotă ("Mașinile mele"): Carduri vehicule pe coloane (4 col. pe 5120px, 3 pe 3440px, 2 pe 2560px) */
+  .tps-uw-fleet-cards-grid {
+    display: grid !important;
+    grid-template-columns: repeat(auto-fill, minmax(1020px, 1fr));
+    gap: 0.75rem;
+    align-items: stretch;
+  }
+
+  .tps-uw-fleet-cards-grid > * {
+    margin-top: 0 !important;
+  }
+
+  .tps-uw-fleet-cards-grid > .tps-uw-grid-span-full {
+    grid-column: 1 / -1;
+  }
+
+  /* Toate grilele de carduri (Șoferi, Clienți, Facturi, Utilizatori, Comenzi carduri, Sloturi): coloane adaptive fără întindere */
+  .tps-uw-auto-cards-grid {
+    grid-template-columns: repeat(auto-fill, minmax(430px, 1fr)) !important;
+  }
+
+  /* Grile carduri largi (Grupaje Smart, Transferuri, Oferte clienți): coloane echilibrate */
+  .tps-uw-match-cards-grid {
+    display: grid !important;
+    grid-template-columns: repeat(auto-fill, minmax(660px, 1fr)) !important;
+    gap: 0.875rem;
+    align-items: start;
+  }
+
+  .tps-uw-match-cards-grid > * {
+    margin-top: 0 !important;
+  }
+}
+
 
 
 

@@ -8,6 +8,9 @@ import {
   X,
   Sun,
   Moon,
+  RotateCw,
+  Maximize2,
+  Minimize2,
   LogOut,
   Navigation,
   ListChecks,
@@ -16,6 +19,8 @@ import {
   Building2,
   IdCard,
   Receipt,
+  Lock,
+  KeyRound,
 } from 'lucide-react';
 import {
   INITIAL_TRAILERS,
@@ -47,10 +52,17 @@ import {
   apiDeleteDriverExpense,
   apiSyncCargoTrack,
   apiScanExchanges,
+  apiFetchDriverPortalStatus,
+  apiVerifyDriverPortalPin,
+  apiUploadTripDoc,
+  apiDeleteTripDoc,
   subscribeTmsEvents,
   type TenantInfo,
   type IntegrationStatusPayload,
   type PodFileRecord,
+  type TripDocKind,
+  type TripDocRecord,
+  type DriverPortalSecurityConfig,
   type DriverExpenseRecord,
   type SubmitDriverExpenseInput,
   type OfferLinkRecord,
@@ -61,9 +73,11 @@ import { ControlCenterView } from './components/ControlCenterView';
 import { TodayView } from './components/TodayView';
 import { DemoBadge } from './components/DemoBadge';
 import { DynamicBrandLogo } from './components/DynamicBrandLogo';
+import { assignAscendingTripNumbers } from './utils/tripGrouping';
 import {
   Planning7DaysView,
   INITIAL_HOURLY_CARDS,
+  alignLegacySeedCardsToCurrentWeek,
   WEEK_DAYS,
   HOUR_SLOTS,
   buildRoadDistanceWithDetourLabel,
@@ -73,8 +87,40 @@ import {
 import { SmartGroupageView } from './components/SmartGroupageView';
 import { TrailerSwapView } from './components/TrailerSwapView';
 import { ClientOffersView } from './components/ClientOffersView';
-import { TmsOperationsView } from './components/TmsOperationsView';
-import type { FleetBoardExternalFilter } from './components/FleetVinAndDossierModal';
+import {
+  TmsOperationsView,
+  DEFAULT_FLEET_TECH,
+  DRIVERS_DOCS_STORAGE_KEY,
+  FLEET_TECH_STORAGE_KEY,
+  INITIAL_INVOICES,
+  INITIAL_UIT_CODES,
+  buildDefaultDriverRecords,
+  type DriverDocumentRecord,
+  type ExtendedFleetTechRecord,
+  type InvoiceRecord,
+} from './components/TmsOperationsView';
+import {
+  FLEET_ITEMS_SYNC_EVENT,
+  FLEET_VIN_DATABASE,
+  loadDeletedFleetPlatesList,
+  loadPersistedFleetItems,
+  saveDeletedFleetPlatesList,
+  savePersistedFleetItems,
+  type FleetBoardExternalFilter,
+  type FleetVinPair,
+  type MasinileMeleItem,
+} from './components/FleetVinAndDossierModal';
+import {
+  CLIENTS_DB_SYNC_EVENT,
+  loadSavedClients,
+  saveAllClientsToDb,
+  type SavedClientRecord,
+} from './components/ClientDropdownSelect';
+import {
+  buildUnifiedDocExpiryAlerts,
+  formatExpiryRelativeRo,
+  normalizeExpiryPlateKey,
+} from './utils/docExpiryAlerts';
 import {
   OrdersAndTripsView,
   INITIAL_ACTIVE_LOADS,
@@ -346,6 +392,32 @@ export function App() {
     }
   }, [theme]);
 
+  const [isHeaderRefreshing, setIsHeaderRefreshing] = useState(false);
+  const [isAppFullscreen, setIsAppFullscreen] = useState<boolean>(() => {
+    if (typeof document === 'undefined') return false;
+    const fsDoc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+    };
+    return Boolean(document.fullscreenElement || fsDoc.webkitFullscreenElement);
+  });
+
+  useEffect(() => {
+    const syncFsState = () => {
+      const fsDoc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+      };
+      setIsAppFullscreen(
+        Boolean(document.fullscreenElement || fsDoc.webkitFullscreenElement)
+      );
+    };
+    document.addEventListener('fullscreenchange', syncFsState);
+    document.addEventListener('webkitfullscreenchange', syncFsState);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFsState);
+      document.removeEventListener('webkitfullscreenchange', syncFsState);
+    };
+  }, []);
+
   useEffect(() => {
     try {
       localStorage.setItem(UI_TAB_STORAGE_KEY, activeTab);
@@ -451,7 +523,10 @@ export function App() {
   useEffect(() => {
     const seedFlagKey = 'bluetrans_planning_cards_bh67_seed_v2';
     try {
-      if (localStorage.getItem(seedFlagKey)) return;
+      if (localStorage.getItem(seedFlagKey)) {
+        setPlanningCards((prev) => alignLegacySeedCardsToCurrentWeek(prev));
+        return;
+      }
       const seedIds = new Set(['card-16', 'card-17', 'card-18', 'card-19', 'card-20', 'card-21']);
       const extraSeedCards = INITIAL_HOURLY_CARDS.filter((c) => seedIds.has(c.id));
       if (extraSeedCards.length > 0) {
@@ -463,7 +538,9 @@ export function App() {
               ? { ...c, driverName: 'Popa Ioan' }
               : c
           );
-          return toAdd.length > 0 ? [...normalized, ...toAdd] : normalized;
+          return alignLegacySeedCardsToCurrentWeek(
+            toAdd.length > 0 ? [...normalized, ...toAdd] : normalized
+          );
         });
       }
       localStorage.setItem(seedFlagKey, '1');
@@ -504,6 +581,11 @@ export function App() {
     TRAILER_SWAP_SCENARIOS
   );
   const [podFiles, setPodFiles] = useState<PodFileRecord[]>([]);
+  const [tripDocs, setTripDocs] = useState<TripDocRecord[]>([]);
+  const [driverPortalSecurity, setDriverPortalSecurity] = useState<DriverPortalSecurityConfig>({
+    pinRequired: false,
+    pinsByTrailer: {},
+  });
   const [driverExpenses, setDriverExpenses] = usePersistentState<DriverExpenseRecord[]>(
     DRIVER_EXPENSES_STORAGE_KEY,
     [],
@@ -524,16 +606,97 @@ export function App() {
   const [isScanningExchanges, setIsScanningExchanges] = useState(false);
   const [serverConflictBanner, setServerConflictBanner] = useState<string | null>(null);
 
+  // Master Data Synced Per Tenant (Flotă, VIN-uri, Tehnic, Șoferi, Clienți, Facturi, UIT)
+  const [fleetItems, setFleetItems] = useState<MasinileMeleItem[]>(() =>
+    loadPersistedFleetItems()
+  );
+  const [deletedFleetPlates, setDeletedFleetPlates] = useState<string[]>(() =>
+    loadDeletedFleetPlatesList()
+  );
+  const [fleetTechMap, setFleetTechMap] = useState<
+    Record<string, ExtendedFleetTechRecord>
+  >(() => {
+    try {
+      const saved = localStorage.getItem(FLEET_TECH_STORAGE_KEY);
+      if (saved) return { ...DEFAULT_FLEET_TECH, ...JSON.parse(saved) };
+    } catch {
+      // ignore
+    }
+    return DEFAULT_FLEET_TECH;
+  });
+  const [fleetVinsMap, setFleetVinsMap] = useState<Record<string, FleetVinPair>>(() => {
+    try {
+      const saved = localStorage.getItem('bluetrans_tms_fleet_vins_v3');
+      if (saved) return { ...FLEET_VIN_DATABASE, ...JSON.parse(saved) };
+    } catch {
+      // ignore
+    }
+    return FLEET_VIN_DATABASE;
+  });
+  const [driversList, setDriversList] = useState<DriverDocumentRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem(DRIVERS_DOCS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return buildDefaultDriverRecords(INITIAL_TRAILERS);
+  });
+  const [clientsList, setClientsList] = useState<SavedClientRecord[]>(() =>
+    loadSavedClients()
+  );
+  const [invoices, setInvoices] = useState<InvoiceRecord[]>(INITIAL_INVOICES);
+  const [uitCodes, setUitCodes] = useState<Record<string, string>>(INITIAL_UIT_CODES);
+  const masterSeedsRef = useRef<{
+    fleet?: boolean;
+    tech?: boolean;
+    vins?: boolean;
+    drivers?: boolean;
+    clients?: boolean;
+    invoices?: boolean;
+  }>({});
+
+  // Ascultă salvări locale venite din modalul Dossier sau ClientDropdownSelect
+  useEffect(() => {
+    const onFleetEvent = (ev: Event) => {
+      const custom = ev as CustomEvent<{ silent?: boolean; items?: MasinileMeleItem[] }>;
+      if (custom.detail?.silent) return;
+      if (Array.isArray(custom.detail?.items)) {
+        masterSeedsRef.current.fleet = true;
+        setFleetItems(custom.detail.items);
+      }
+    };
+    const onClientsEvent = (ev: Event) => {
+      const custom = ev as CustomEvent<{ silent?: boolean }>;
+      if (custom.detail?.silent) return;
+      masterSeedsRef.current.clients = true;
+      setClientsList(loadSavedClients());
+    };
+    window.addEventListener(FLEET_ITEMS_SYNC_EVENT, onFleetEvent);
+    window.addEventListener(CLIENTS_DB_SYNC_EVENT, onClientsEvent);
+    return () => {
+      window.removeEventListener(FLEET_ITEMS_SYNC_EVENT, onFleetEvent);
+      window.removeEventListener(CLIENTS_DB_SYNC_EVENT, onClientsEvent);
+    };
+  }, []);
+
   const serverRevRef = useRef<number>(0);
   const suppressSyncRef = useRef<boolean>(false);
   const serverHydratedRef = useRef<boolean>(false);
+  const dedicatedEndpointInFlightRef = useRef<Promise<unknown> | null>(null);
+  const unsavedLocalSyncRef = useRef<boolean>(false);
 
   const applyWorkspacePayload = useCallback((ws: TmsWorkspacePayload) => {
     suppressSyncRef.current = true;
     serverRevRef.current = ws.rev || 0;
     if (Array.isArray(ws.trailers) && ws.trailers.length > 0) setTrailers(ws.trailers);
     if (Array.isArray(ws.unassignedOrders)) setUnassignedOrders(ws.unassignedOrders);
-    if (Array.isArray(ws.planningCards)) setPlanningCards(ws.planningCards);
+    if (Array.isArray(ws.planningCards)) {
+      setPlanningCards(alignLegacySeedCardsToCurrentWeek(ws.planningCards));
+    }
     if (Array.isArray(ws.activeLoads) && ws.activeLoads.length > 0) {
       setActiveLoads(ws.activeLoads as unknown as ActiveLoadItem[]);
     }
@@ -542,6 +705,8 @@ export function App() {
       setSwapScenarios(ws.swapScenarios);
     }
     if (Array.isArray(ws.podFiles)) setPodFiles(ws.podFiles);
+    if (Array.isArray(ws.tripDocs)) setTripDocs(ws.tripDocs);
+    if (ws.driverPortalSecurity) setDriverPortalSecurity(ws.driverPortalSecurity);
     if (Array.isArray(ws.driverExpenses)) setDriverExpenses(ws.driverExpenses);
     if (Array.isArray(ws.offerLinks)) setOfferLinks(ws.offerLinks);
     if (Array.isArray(ws.exchangeMatches)) setExchangeMatches(ws.exchangeMatches);
@@ -553,6 +718,81 @@ export function App() {
     if (Array.isArray(ws.auditLog) && ws.auditLog.length > 0) {
       setAuditLog(ws.auditLog);
     }
+
+    const srvSeeds = ws.masterSeeds || {};
+    if (Array.isArray(ws.deletedFleetPlates)) {
+      setDeletedFleetPlates(ws.deletedFleetPlates);
+      saveDeletedFleetPlatesList(ws.deletedFleetPlates);
+    }
+    if (
+      srvSeeds.fleet ||
+      (Array.isArray(ws.fleetItems) &&
+        (ws.fleetItems.length > 0 || (ws.deletedFleetPlates?.length ?? 0) > 0))
+    ) {
+      masterSeedsRef.current.fleet = true;
+      const nextFleet = ws.fleetItems as unknown as MasinileMeleItem[];
+      setFleetItems(nextFleet);
+      savePersistedFleetItems(nextFleet, { silent: true });
+    }
+    if (
+      srvSeeds.tech ||
+      (ws.fleetTechMap && Object.keys(ws.fleetTechMap).length > 0)
+    ) {
+      masterSeedsRef.current.tech = true;
+      const nextTech = ws.fleetTechMap as unknown as Record<string, ExtendedFleetTechRecord>;
+      setFleetTechMap(nextTech);
+      try {
+        localStorage.setItem(FLEET_TECH_STORAGE_KEY, JSON.stringify(nextTech));
+      } catch {
+        // ignore
+      }
+    }
+    if (
+      srvSeeds.vins ||
+      (ws.fleetVinsMap && Object.keys(ws.fleetVinsMap).length > 0)
+    ) {
+      masterSeedsRef.current.vins = true;
+      const nextVins = ws.fleetVinsMap as unknown as Record<string, FleetVinPair>;
+      setFleetVinsMap(nextVins);
+      try {
+        localStorage.setItem('bluetrans_tms_fleet_vins_v3', JSON.stringify(nextVins));
+      } catch {
+        // ignore
+      }
+    }
+    if (
+      srvSeeds.drivers ||
+      (Array.isArray(ws.driversDocs) && ws.driversDocs.length > 0)
+    ) {
+      masterSeedsRef.current.drivers = true;
+      const nextDrivers = ws.driversDocs as unknown as DriverDocumentRecord[];
+      setDriversList(nextDrivers);
+      try {
+        localStorage.setItem(DRIVERS_DOCS_STORAGE_KEY, JSON.stringify(nextDrivers));
+      } catch {
+        // ignore
+      }
+    }
+    if (
+      srvSeeds.clients ||
+      (Array.isArray(ws.clients) && ws.clients.length > 0)
+    ) {
+      masterSeedsRef.current.clients = true;
+      const nextClients = ws.clients as unknown as SavedClientRecord[];
+      setClientsList(nextClients);
+      saveAllClientsToDb(nextClients, { silent: true });
+    }
+    if (
+      srvSeeds.invoices ||
+      (Array.isArray(ws.invoices) && ws.invoices.length > 0)
+    ) {
+      masterSeedsRef.current.invoices = true;
+      setInvoices(ws.invoices as unknown as InvoiceRecord[]);
+    }
+    if (ws.uitCodes && Object.keys(ws.uitCodes).length > 0) {
+      setUitCodes(ws.uitCodes);
+    }
+
     serverHydratedRef.current = true;
     window.setTimeout(() => {
       suppressSyncRef.current = false;
@@ -574,8 +814,67 @@ export function App() {
         if (res.tenants) setTenants(res.tenants);
         if (res.tenant) setActiveTenant(res.tenant);
         if (res.workspace?.initialized) {
-          applyWorkspacePayload(res.workspace);
+          const ws = res.workspace;
+          const needsMasterBackfill =
+            userRole !== 'SOFER' &&
+            (!ws.masterSeeds?.fleet ||
+              !ws.masterSeeds?.drivers ||
+              !ws.masterSeeds?.clients ||
+              !ws.masterSeeds?.invoices);
+          if (needsMasterBackfill) {
+            masterSeedsRef.current = {
+              fleet: true,
+              tech: true,
+              vins: true,
+              drivers: true,
+              clients: true,
+              invoices: true,
+            };
+            const saved = await apiSaveTmsState(
+              authToken,
+              activeTenantId,
+              {
+                fleetItems: ws.fleetItems?.length ? ws.fleetItems : fleetItems,
+                deletedFleetPlates: ws.deletedFleetPlates?.length
+                  ? ws.deletedFleetPlates
+                  : deletedFleetPlates,
+                fleetTechMap:
+                  ws.fleetTechMap && Object.keys(ws.fleetTechMap).length
+                    ? ws.fleetTechMap
+                    : fleetTechMap,
+                fleetVinsMap:
+                  ws.fleetVinsMap && Object.keys(ws.fleetVinsMap).length
+                    ? ws.fleetVinsMap
+                    : fleetVinsMap,
+                driversDocs: ws.driversDocs?.length ? ws.driversDocs : driversList,
+                clients: ws.clients?.length ? ws.clients : clientsList,
+                invoices: ws.invoices?.length ? ws.invoices : invoices,
+                uitCodes:
+                  ws.uitCodes && Object.keys(ws.uitCodes).length
+                    ? ws.uitCodes
+                    : uitCodes,
+                masterSeeds: masterSeedsRef.current,
+              },
+              ws.rev,
+              'backfill-master-data'
+            );
+            if (!cancelled && saved.workspace) {
+              applyWorkspacePayload(saved.workspace);
+            } else if (!cancelled) {
+              applyWorkspacePayload(ws);
+            }
+          } else {
+            applyWorkspacePayload(ws);
+          }
         } else {
+          masterSeedsRef.current = {
+            fleet: true,
+            tech: true,
+            vins: true,
+            drivers: true,
+            clients: true,
+            invoices: true,
+          };
           const boot = await apiBootstrapTmsState(authToken, activeTenantId, {
             trailers: activeTenantId === 'blue-trans' ? trailers : INITIAL_TRAILERS.slice(0, 4),
             unassignedOrders: activeTenantId === 'blue-trans' ? unassignedOrders : UNASSIGNED_ORDERS.slice(0, 2),
@@ -583,6 +882,15 @@ export function App() {
             activeLoads,
             proposals: activeTenantId === 'blue-trans' ? proposals : INITIAL_PROPOSALS.slice(0, 2),
             swapScenarios: TRAILER_SWAP_SCENARIOS,
+            fleetItems,
+            deletedFleetPlates,
+            fleetTechMap,
+            fleetVinsMap,
+            driversDocs: driversList,
+            clients: clientsList,
+            invoices,
+            uitCodes,
+            masterSeeds: masterSeedsRef.current,
             auditLog,
           });
           if (!cancelled && boot.ok && boot.workspace) {
@@ -599,12 +907,26 @@ export function App() {
 
     const unsubscribe = subscribeTmsEvents(authToken, activeTenantId, (ev) => {
       if (cancelled) return;
-      if (typeof ev.rev === 'number' && ev.rev <= serverRevRef.current) return;
-      void apiGetTmsState(authToken, activeTenantId).then((fresh) => {
-        if (!cancelled && fresh.ok && fresh.workspace?.initialized) {
-          applyWorkspacePayload(fresh.workspace);
-        }
-      });
+      const syncFromEvent = () => {
+        if (cancelled) return;
+        if (typeof ev.rev === 'number' && ev.rev <= serverRevRef.current) return;
+        if (unsavedLocalSyncRef.current) return;
+        void apiGetTmsState(authToken, activeTenantId).then((fresh) => {
+          if (
+            !cancelled &&
+            !unsavedLocalSyncRef.current &&
+            fresh.ok &&
+            fresh.workspace?.initialized
+          ) {
+            applyWorkspacePayload(fresh.workspace);
+          }
+        });
+      };
+      if (dedicatedEndpointInFlightRef.current) {
+        void dedicatedEndpointInFlightRef.current.finally(syncFromEvent);
+      } else {
+        syncFromEvent();
+      }
     });
 
     return () => {
@@ -615,36 +937,79 @@ export function App() {
 
   useEffect(() => {
     if (!authToken || !serverHydratedRef.current || suppressSyncRef.current) return;
-    const timer = window.setTimeout(() => {
-      if (suppressSyncRef.current) return;
+    if (userRole === 'SOFER') return;
+    unsavedLocalSyncRef.current = true;
+    const timer = window.setTimeout(async () => {
+      if (suppressSyncRef.current) {
+        unsavedLocalSyncRef.current = false;
+        return;
+      }
+      if (dedicatedEndpointInFlightRef.current) {
+        try {
+          await dedicatedEndpointInFlightRef.current;
+        } catch {
+          // ignore
+        }
+      }
+      const patchPayload = {
+        trailers,
+        unassignedOrders,
+        planningCards,
+        activeLoads,
+        proposals,
+        swapScenarios,
+        fleetItems,
+        deletedFleetPlates,
+        fleetTechMap,
+        fleetVinsMap,
+        driversDocs: driversList,
+        clients: clientsList,
+        invoices,
+        uitCodes,
+        masterSeeds: masterSeedsRef.current,
+        auditLog,
+      };
       void apiSaveTmsState(
         authToken,
         activeTenantId,
-        {
-          trailers,
-          unassignedOrders,
-          planningCards,
-          activeLoads,
-          proposals,
-          swapScenarios,
-          auditLog,
-        },
+        patchPayload,
         serverRevRef.current,
         'sync-ui'
       ).then((res) => {
         if (res.ok && res.workspace) {
           serverRevRef.current = res.workspace.rev;
+          unsavedLocalSyncRef.current = false;
         } else if (res.conflict && res.workspace) {
-          applyWorkspacePayload(res.workspace);
-          setServerConflictBanner(
-            'Date actualizate de alt dispecer în paralel — planul a fost sincronizat automat cu ultima versiune.'
-          );
+          if (res.workspace.updatedBy === loggedUserName) {
+            serverRevRef.current = res.workspace.rev;
+            void apiSaveTmsState(
+              authToken,
+              activeTenantId,
+              patchPayload,
+              res.workspace.rev,
+              'sync-ui-merge'
+            ).then((retryRes) => {
+              if (retryRes.ok && retryRes.workspace) {
+                serverRevRef.current = retryRes.workspace.rev;
+              }
+              unsavedLocalSyncRef.current = false;
+            });
+          } else {
+            unsavedLocalSyncRef.current = false;
+            applyWorkspacePayload(res.workspace);
+            setServerConflictBanner(
+              'Date actualizate de alt dispecer în paralel — planul a fost sincronizat automat cu ultima versiune.'
+            );
+          }
+        } else {
+          unsavedLocalSyncRef.current = false;
         }
       });
     }, 650);
     return () => window.clearTimeout(timer);
   }, [
     authToken,
+    userRole,
     activeTenantId,
     trailers,
     unassignedOrders,
@@ -652,6 +1017,14 @@ export function App() {
     activeLoads,
     proposals,
     swapScenarios,
+    fleetItems,
+    deletedFleetPlates,
+    fleetTechMap,
+    fleetVinsMap,
+    driversList,
+    clientsList,
+    invoices,
+    uitCodes,
     auditLog,
     applyWorkspacePayload,
   ]);
@@ -752,6 +1125,70 @@ export function App() {
       left: 0,
       behavior: sameTab ? 'smooth' : ('instant' as ScrollBehavior),
     });
+  };
+
+  const handleFleetItemsChange = (
+    nextItems: MasinileMeleItem[],
+    auditReason?: string,
+    plateDelta?: { removed?: string[]; restored?: string[] }
+  ) => {
+    masterSeedsRef.current.fleet = true;
+    setFleetItems(nextItems);
+    if (plateDelta?.removed?.length || plateDelta?.restored?.length) {
+      setDeletedFleetPlates(loadDeletedFleetPlatesList());
+    }
+    if (auditReason) logAudit(auditReason);
+  };
+
+  const handleFleetTechMapChange = (
+    next: Record<string, ExtendedFleetTechRecord>,
+    auditReason?: string
+  ) => {
+    masterSeedsRef.current.tech = true;
+    setFleetTechMap(next);
+    if (auditReason) logAudit(auditReason);
+  };
+
+  const handleFleetVinsMapChange = (next: Record<string, FleetVinPair>) => {
+    masterSeedsRef.current.vins = true;
+    setFleetVinsMap(next);
+  };
+
+  const handleDriversListChange = (
+    next: DriverDocumentRecord[],
+    auditReason?: string
+  ) => {
+    masterSeedsRef.current.drivers = true;
+    setDriversList(next);
+    if (auditReason) logAudit(auditReason);
+  };
+
+  const handleClientsListChange = (
+    next: SavedClientRecord[],
+    auditReason?: string
+  ) => {
+    masterSeedsRef.current.clients = true;
+    setClientsList(next);
+    if (auditReason) logAudit(auditReason);
+  };
+
+  const handleInvoicesChange = (
+    next: InvoiceRecord[],
+    auditReason?: string
+  ) => {
+    masterSeedsRef.current.invoices = true;
+    setInvoices(next);
+    if (auditReason) logAudit(auditReason);
+  };
+
+  const handleImportOrders = (
+    nextOrders: CargoOrder[],
+    meta: { fileName: string; addedCount: number; updatedCount: number }
+  ) => {
+    setUnassignedOrders(nextOrders);
+    logAudit(
+      `Import comenzi din ${meta.fileName}: +${meta.addedCount} noi, ${meta.updatedCount} actualizate`
+    );
   };
 
   const handleCreateDirectTrip = (payload: DirectTripPayload) => {
@@ -1069,7 +1506,7 @@ export function App() {
         revenueEur: order.revenueEur,
         linkedLoadId: order.id,
       };
-      return [...prev, newCard];
+      return assignAscendingTripNumbers([...prev, newCard]);
     });
 
     setUnassignedOrders((prev) => prev.filter((o) => o.id !== orderId));
@@ -1705,6 +2142,77 @@ export function App() {
     }
   };
 
+  const handleUploadTripDoc = async (payload: {
+    trailerId: string;
+    tripRef?: string;
+    docKind: TripDocKind;
+    title: string;
+    fileName: string;
+    base64: string;
+    dispatchOnly?: boolean;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    if (authToken) {
+      const p = apiUploadTripDoc(authToken, activeTenantId, payload);
+      dedicatedEndpointInFlightRef.current = p;
+      try {
+        const resp = await p;
+        if (!resp.ok) {
+          return { ok: false, error: resp.error || 'Eroare la încărcarea documentului.' };
+        }
+        if (resp.workspace) {
+          serverRevRef.current = resp.workspace.rev || serverRevRef.current;
+          if (Array.isArray(resp.workspace.tripDocs)) {
+            setTripDocs(resp.workspace.tripDocs);
+          }
+          if (Array.isArray(resp.workspace.auditLog)) {
+            setAuditLog(resp.workspace.auditLog);
+          }
+        } else if (resp.doc) {
+          setTripDocs((prev) => [resp.doc!, ...prev]);
+        }
+        return { ok: true };
+      } finally {
+        if (dedicatedEndpointInFlightRef.current === p) {
+          dedicatedEndpointInFlightRef.current = null;
+        }
+      }
+    }
+    const localDoc: TripDocRecord = {
+      id: `tdoc-${Date.now()}`,
+      trailerId: payload.trailerId,
+      tripRef: payload.tripRef,
+      docKind: payload.docKind,
+      title: payload.title,
+      fileName: payload.fileName,
+      displayName: payload.fileName,
+      mimeType: 'application/pdf',
+      sizeBytes: payload.base64.length,
+      dispatchOnly:
+        payload.dispatchOnly !== undefined
+          ? payload.dispatchOnly
+          : payload.docKind === 'COMANDA_CLIENT',
+      uploadedBy: loggedUserName || 'Dispecerat',
+      uploadedAt: new Date().toISOString(),
+      localDataUrl: payload.base64,
+    };
+    setTripDocs((prev) => [localDoc, ...prev]);
+    logAudit(`Document cursă către șofer (${payload.trailerId}): ${payload.title}`);
+    return { ok: true };
+  };
+
+  const handleDeleteTripDoc = async (id: string) => {
+    setTripDocs((prev) => prev.filter((d) => d.id !== id));
+    if (authToken) {
+      const resp = await apiDeleteTripDoc(authToken, activeTenantId, id);
+      if (resp.ok && resp.workspace) {
+        serverRevRef.current = resp.workspace.rev || serverRevRef.current;
+        if (Array.isArray(resp.workspace.tripDocs)) {
+          setTripDocs(resp.workspace.tripDocs);
+        }
+      }
+    }
+  };
+
   const handleSyncCargoTrack = () => {
     setIsSyncingCargoTrack(true);
     if (!authToken) {
@@ -1736,12 +2244,143 @@ export function App() {
         if (res.ok && res.workspace) {
           applyWorkspacePayload(res.workspace);
           setServerConflictBanner(
-            `Scanare TimoCom / Trans.eu finalizată: ${res.matches?.length || 0} potriviri pe coridoarele cu spațiu liber.`
+            `Scanare TimoCom / 123Cargo (BursaTransport) finalizată: ${res.matches?.length || 0} potriviri pe coridoarele cu spațiu liber.`
           );
         }
       })
       .finally(() => setIsScanningExchanges(false));
   };
+
+  const handleHeaderRefresh = async () => {
+    if (isHeaderRefreshing) return;
+    setIsHeaderRefreshing(true);
+    const minSpinPromise = new Promise<void>((resolve) =>
+      window.setTimeout(resolve, 420)
+    );
+    try {
+      if (authToken) {
+        if (dedicatedEndpointInFlightRef.current) {
+          try {
+            await dedicatedEndpointInFlightRef.current;
+          } catch {
+            // ignore
+          }
+        }
+        const fresh = await apiGetTmsState(authToken, activeTenantId);
+        if (fresh.ok && fresh.workspace?.initialized) {
+          if (!unsavedLocalSyncRef.current) {
+            applyWorkspacePayload(fresh.workspace);
+          }
+          await minSpinPromise;
+          return;
+        }
+      }
+      await minSpinPromise;
+      window.location.reload();
+    } catch {
+      await minSpinPromise;
+      window.location.reload();
+    } finally {
+      setIsHeaderRefreshing(false);
+    }
+  };
+
+  const handleToggleFullscreen = async () => {
+    const fsDoc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const rootEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    const activeEl = document.fullscreenElement || fsDoc.webkitFullscreenElement;
+    try {
+      if (activeEl) {
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (fsDoc.webkitExitFullscreen) {
+          await fsDoc.webkitExitFullscreen();
+        }
+      } else if (rootEl.requestFullscreen) {
+        await rootEl.requestFullscreen();
+      } else if (rootEl.webkitRequestFullscreen) {
+        await rootEl.webkitRequestFullscreen();
+      }
+    } catch {
+      // Fullscreen indisponibil sau blocat de browser
+    }
+  };
+
+  const renderHeaderUtilityControls = () => (
+    <>
+      {/* Icon-Only Theme Toggle Button */}
+      <button
+        type="button"
+        data-testid="header-theme-btn"
+        onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        className="w-9 h-9 rounded-full tahoe-btn-secondary flex items-center justify-center transition cursor-pointer shrink-0"
+        title={
+          theme === 'dark'
+            ? 'Comută pe Modul Luminos'
+            : 'Comută pe Modul Întunecat'
+        }
+        aria-label="Schimbă tema"
+      >
+        {theme === 'dark' ? (
+          <Sun className="w-4 h-4 text-[#FF9F0A]" aria-hidden="true" />
+        ) : (
+          <Moon className="w-4 h-4 text-[#0A84FF]" aria-hidden="true" />
+        )}
+      </button>
+
+      {/* Icon-Only Live Refresh Button */}
+      <button
+        type="button"
+        data-testid="header-refresh-btn"
+        disabled={isHeaderRefreshing}
+        onClick={() => {
+          void handleHeaderRefresh();
+        }}
+        className="w-9 h-9 rounded-full tahoe-btn-secondary text-white/85 hover:text-white flex items-center justify-center transition cursor-pointer shrink-0 disabled:opacity-60"
+        title="Reîmprospătează datele live"
+        aria-label="Reîmprospătează datele live"
+      >
+        <RotateCw
+          className={`w-4 h-4 ${isHeaderRefreshing ? 'animate-spin' : ''}`}
+          aria-hidden="true"
+        />
+      </button>
+
+      {/* Icon-Only Full Screen Toggle Button */}
+      <button
+        type="button"
+        data-testid="header-fullscreen-btn"
+        aria-pressed={isAppFullscreen}
+        onClick={() => {
+          void handleToggleFullscreen();
+        }}
+        className={`w-9 h-9 rounded-full flex items-center justify-center transition cursor-pointer shrink-0 ${
+          isAppFullscreen
+            ? 'bg-[#0A84FF] border border-[#0A84FF] text-white shadow-md shadow-[#0A84FF]/25'
+            : 'tahoe-btn-secondary text-white/85 hover:text-white'
+        }`}
+        title={
+          isAppFullscreen
+            ? 'Ieși din modul Ecran complet (Esc)'
+            : 'Activează modul Ecran complet'
+        }
+        aria-label={
+          isAppFullscreen ? 'Ieși din ecran complet' : 'Ecran complet'
+        }
+      >
+        {isAppFullscreen ? (
+          <Minimize2 className="w-4 h-4" aria-hidden="true" />
+        ) : (
+          <Maximize2 className="w-4 h-4" aria-hidden="true" />
+        )}
+      </button>
+    </>
+  );
 
   const pendingProposalsCount = proposals.filter(
     (p) => p.status === 'Pending review'
@@ -1946,6 +2585,36 @@ export function App() {
           effectiveCabTrailerId.replace(/[\s-]+/g, '').toUpperCase()
     ) || activeDriverUnit;
 
+  const [driverPinRequired, setDriverPinRequired] = useState(false);
+  const [driverPinUnlockedPlate, setDriverPinUnlockedPlate] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem('bluetrans_driver_pin_unlock_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [driverPinInput, setDriverPinInput] = useState('');
+  const [driverPinError, setDriverPinError] = useState<string | null>(null);
+  const [driverPinVerifying, setDriverPinVerifying] = useState(false);
+
+  useEffect(() => {
+    if (!isStandaloneDriverPortal) return;
+    let cancelled = false;
+    void apiFetchDriverPortalStatus(
+      activeTenantId,
+      driverPortalRoute.lockedTrailerId || ''
+    )
+      .then((res) => {
+        if (!cancelled && res.ok) {
+          setDriverPinRequired(Boolean(res.pinRequired));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isStandaloneDriverPortal, activeTenantId, driverPortalRoute.lockedTrailerId]);
+
   const notifScopeId = isStandaloneDriverPortal
     ? `cab:${effectiveDriverUnit.id}`
     : loggedUserId || userRole;
@@ -2004,8 +2673,18 @@ export function App() {
       return m ? Number(m[1]) : fallbackIdx;
     };
 
+    const docExpiryAlerts = buildUnifiedDocExpiryAlerts({
+      fleetItems,
+      fleetTechMap,
+      driversList,
+      withinDays: 14,
+    });
+
     if (effectiveNotificationRole === 'SOFER') {
       const unitNorm = normalizePlate(effectiveDriverUnit.id);
+      const tractorKey = normalizePlate(
+        String(effectiveDriverUnit.tractorId || '').split(' (')[0]
+      );
       const cabMsgs: HeaderNotificationItem[] = Object.entries(driverMessages)
         .filter(([tId]) => normalizePlate(tId) === unitNorm)
         .flatMap(([tId, list]) =>
@@ -2036,12 +2715,61 @@ export function App() {
           trailerId: effectiveDriverUnit.id,
         }));
 
-      return [...cabMsgs, ...assignedTrips];
+      const cabDocAlerts: HeaderNotificationItem[] = docExpiryAlerts
+        .filter((a) => {
+          const entKey = normalizeExpiryPlateKey(a.entityLabel);
+          const subKey = normalizeExpiryPlateKey(a.subEntityLabel || '');
+          const trKey = normalizeExpiryPlateKey(a.trailerId || '');
+          return (
+            entKey === unitNorm ||
+            (tractorKey && entKey === tractorKey) ||
+            trKey === unitNorm ||
+            subKey.includes(unitNorm) ||
+            (tractorKey && subKey.includes(tractorKey))
+          );
+        })
+        .map((a) => ({
+          id: a.id,
+          kind: 'doc_expiry' as const,
+          title: `${a.entityLabel} · ${a.docLabel}`,
+          subtitle: `${formatExpiryRelativeRo(a.days)} (${a.roDate})`,
+          timeLabel: a.roDate,
+          targetTab: 'driver',
+          trailerId: effectiveDriverUnit.id,
+        }));
+
+      const cabTripDocNotifs: HeaderNotificationItem[] = tripDocs
+        .filter((d) => {
+          const dKey = normalizeExpiryPlateKey(d.trailerId);
+          return dKey === unitNorm || (tractorKey && dKey === tractorKey);
+        })
+        .map((d) => ({
+          id: `trip-doc:${d.id}`,
+          kind: 'trip_assigned' as const,
+          title: `Document cursă (${d.docKind}): ${d.title}`,
+          subtitle: `Trimis de ${d.uploadedBy}`,
+          targetTab: 'driver',
+          trailerId: effectiveDriverUnit.id,
+        }));
+
+      return [...cabDocAlerts, ...cabTripDocNotifs, ...cabMsgs, ...assignedTrips];
     }
 
     const canOpenDriverCab =
       effectiveNotificationRole === 'ADMIN' ||
       effectiveNotificationRole === 'DISPECER';
+
+    const fleetDocNotifs: HeaderNotificationItem[] = canOpenDriverCab
+      ? docExpiryAlerts.map((a) => ({
+          id: a.id,
+          kind: 'doc_expiry' as const,
+          title: `${a.entityLabel} · ${a.docLabel}`,
+          subtitle: `${formatExpiryRelativeRo(a.days)} (${a.roDate})${a.detail ? ` · ${a.detail}` : ''}`,
+          timeLabel: a.roDate,
+          targetTab: a.targetTab,
+          trailerId: a.trailerId,
+        }))
+      : [];
 
     const driverChatNotifs: HeaderNotificationItem[] = canOpenDriverCab
       ? Object.entries(driverMessages)
@@ -2099,17 +2827,23 @@ export function App() {
     return [
       ...driverChatNotifs,
       ...expenseNotifs,
+      ...fleetDocNotifs,
       ...proposalNotifs,
       ...orderNotifs,
     ];
   }, [
     effectiveNotificationRole,
     effectiveDriverUnit.id,
+    effectiveDriverUnit.tractorId,
     driverMessages,
     planningCards,
     driverExpenses,
     proposals,
     unassignedOrders,
+    fleetItems,
+    fleetTechMap,
+    driversList,
+    tripDocs,
   ]);
 
   useEffect(() => {
@@ -2132,6 +2866,22 @@ export function App() {
       handleMarkNotificationsSeen(
         headerNotifications
           .filter((n) => n.kind === 'order')
+          .map((n) => n.id)
+      );
+    } else if (activeTab === 'fleet') {
+      handleMarkNotificationsSeen(
+        headerNotifications
+          .filter(
+            (n) =>
+              n.kind === 'doc_expiry' &&
+              (n.targetTab === 'fleet' || n.targetTab === 'fleet-expiring')
+          )
+          .map((n) => n.id)
+      );
+    } else if (activeTab === 'tacho') {
+      handleMarkNotificationsSeen(
+        headerNotifications
+          .filter((n) => n.kind === 'doc_expiry' && n.targetTab === 'tacho')
           .map((n) => n.id)
       );
     } else if (activeTab === 'driver') {
@@ -2167,79 +2917,159 @@ export function App() {
     );
   }
 
-  // Link separat Portal Șofer (/sofer sau /sofer/BH-67-STS) — momentan fără parolă pentru testare
+  // Link separat Portal Șofer (/sofer sau /sofer/BH-67-STS) — cu PIN opțional configurabil din Utilizatori
   if (driverPortalRoute.isDriverPortalLink) {
+    const cabKey = normalizeExpiryPlateKey(effectiveCabTrailerId);
+    const isCabPinUnlocked =
+      !driverPinRequired ||
+      (Boolean(driverPinUnlockedPlate) &&
+        (!driverPortalRoute.lockedTrailerId ||
+          normalizeExpiryPlateKey(driverPinUnlockedPlate) === cabKey));
+
     return (
       <I18nProvider>
         <div
           data-theme={theme}
           className="min-h-screen tahoe-wallpaper text-[#f5f5f7] flex flex-col transition-colors duration-200"
         >
-          <header className="tps-navy-header sticky top-0 z-40 w-full h-[76px] px-4 sm:px-6 backdrop-blur-xl border-b border-white/10 flex items-center justify-between gap-2.5 shrink-0">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <DynamicBrandLogo height={38} className="shrink-0" />
+          <header className="tps-top-header tps-navy-header sticky top-0 z-40 w-full h-[76px] px-4 sm:px-6 backdrop-blur-xl border-b border-white/10 flex items-center justify-between gap-2.5 shrink-0">
+            <div className="tps-mobile-brand-wrap flex items-center gap-2.5 min-w-0">
+              <DynamicBrandLogo height={36} compactMobileWordmark className="shrink-0" />
               <span className="hidden sm:inline-flex px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#0A84FF]/20 text-[#64D2FF] border border-[#0A84FF]/35 whitespace-nowrap">
                 Portal Șoferi
               </span>
             </div>
 
-            <div className="ms-auto flex items-center justify-end gap-1.5 sm:gap-3 shrink-0">
+            <div className="tps-header-right-actions ms-auto flex items-center justify-end gap-1.5 sm:gap-3 shrink-0">
               <RomaniaLiveClock />
               <span
                 aria-hidden="true"
                 className="ro-clock-divider hidden sm:block h-4 w-px bg-white/15 shrink-0"
               />
-              <HeaderNotificationsMenu
-                items={headerNotifications}
-                seenIds={seenNotificationIds}
-                onMarkSeen={handleMarkNotificationsSeen}
-              />
+              {isCabPinUnlocked && (
+                <HeaderNotificationsMenu
+                  items={headerNotifications}
+                  seenIds={seenNotificationIds}
+                  onMarkSeen={handleMarkNotificationsSeen}
+                />
+              )}
               <LanguageToggleBar />
-              <button
-                type="button"
-                onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-                className="w-9 h-9 rounded-full tahoe-btn-secondary flex items-center justify-center transition cursor-pointer"
-                title={
-                  theme === 'dark'
-                    ? 'Comută pe Modul Luminos'
-                    : 'Comută pe Modul Întunecat'
-                }
-                aria-label="Schimbă tema"
-              >
-                {theme === 'dark' ? (
-                  <Sun className="w-4 h-4 text-[#FF9F0A]" />
-                ) : (
-                  <Moon className="w-4 h-4 text-[#0A84FF]" />
-                )}
-              </button>
+              {renderHeaderUtilityControls()}
             </div>
           </header>
 
-          <main className="p-3 sm:p-5 max-w-7xl w-full mx-auto flex-1">
-            <DriverPortalView
-              trailers={trailers}
-              selectedDriverTrailerId={effectiveCabTrailerId}
-              onSelectDriverTrailerId={setDriverTrailerId}
-              isStrictDriverRole={Boolean(driverPortalRoute.lockedTrailerId)}
-              showMobileBottomDock
-              swapScenarios={swapScenarios}
-              onConfirmDriverSwap={handleConfirmDriverSwap}
-              authToken={authToken}
-              tenantId={activeTenantId}
-              podFiles={podFiles}
-              planningCards={planningCards}
-              activeLoads={activeLoads}
-              driverExpenses={driverExpenses}
-              serverCheckins={driverCheckins}
-              serverMessages={driverMessages}
-              onDriverRampCheckin={handleDriverRampCheckin}
-              onDriverTachoUpdate={handleDriverTachoUpdate}
-              onDriverChatSend={handleDriverChatSend}
-              onPodUploaded={(pod) => setPodFiles((prev) => [pod, ...prev])}
-              onSubmitDriverExpense={handleSubmitDriverExpense}
-              onDeleteDriverExpense={handleDeleteDriverExpense}
-              onUpdateDriverExpenseStatus={handleUpdateDriverExpenseStatus}
-            />
+          <main className="p-3 sm:p-5 max-w-7xl w-full mx-auto flex-1 flex flex-col">
+            {!isCabPinUnlocked ? (
+              <div className="my-auto mx-auto w-full max-w-md tahoe-glass rounded-[28px] p-6 border border-white/15 shadow-2xl space-y-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-[#0A84FF]/20 border border-[#0A84FF]/40 text-[#64D2FF] flex items-center justify-center shrink-0">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="text-[10.5px] font-extrabold uppercase tracking-wider text-[#64D2FF]">
+                      Acces Securizat Cabină
+                    </div>
+                    <h2 className="text-lg font-extrabold text-white">
+                      {driverPortalRoute.lockedTrailerId
+                        ? `Camion ${driverPortalRoute.lockedTrailerId}`
+                        : 'Portal Șoferi'}
+                    </h2>
+                  </div>
+                </div>
+                <p className="text-xs text-white/70">
+                  Introdu codul PIN de cabină primit de la Dispecerat pentru a accesa cursele, harta HGV și documentele.
+                </p>
+                {driverPinError && (
+                  <div className="px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/35 text-xs font-bold text-rose-300">
+                    {driverPinError}
+                  </div>
+                )}
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!driverPinInput.trim() || driverPinVerifying) return;
+                    setDriverPinVerifying(true);
+                    setDriverPinError(null);
+                    try {
+                      const resp = await apiVerifyDriverPortalPin(
+                        activeTenantId,
+                        driverPortalRoute.lockedTrailerId || '',
+                        driverPinInput.trim()
+                      );
+                      if (resp.ok && resp.unlocked) {
+                        const resolvedPlate =
+                          resp.plate || effectiveCabTrailerId || 'BH 67 STS';
+                        setDriverPinUnlockedPlate(resolvedPlate);
+                        if (resp.plate) setDriverTrailerId(resp.plate);
+                        try {
+                          sessionStorage.setItem(
+                            'bluetrans_driver_pin_unlock_v1',
+                            resolvedPlate
+                          );
+                        } catch {
+                          // ignore
+                        }
+                      } else {
+                        setDriverPinError(resp.error || 'Cod PIN incorect.');
+                      }
+                    } finally {
+                      setDriverPinVerifying(false);
+                    }
+                  }}
+                  className="space-y-3"
+                >
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-[#FF9F0A] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={8}
+                      required
+                      value={driverPinInput}
+                      onChange={(e) => setDriverPinInput(e.target.value)}
+                      placeholder="Introdu cod PIN cabină (ex: 4667)"
+                      data-testid="driver-pin-input"
+                      className="w-full rounded-2xl pl-10 pr-4 py-3 text-sm font-bold tracking-widest bg-black/35 border border-white/20 text-white"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={driverPinVerifying}
+                    data-testid="driver-pin-submit-btn"
+                    className="w-full py-3 rounded-full bg-[#0A84FF] hover:bg-[#0071E3] text-white text-sm font-extrabold cursor-pointer disabled:opacity-50 shadow-md"
+                  >
+                    {driverPinVerifying ? 'Se verifică...' : 'Deblochează Cabină'}
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <DriverPortalView
+                trailers={trailers}
+                selectedDriverTrailerId={effectiveCabTrailerId}
+                onSelectDriverTrailerId={setDriverTrailerId}
+                isStrictDriverRole={Boolean(driverPortalRoute.lockedTrailerId)}
+                showMobileBottomDock
+                swapScenarios={swapScenarios}
+                onConfirmDriverSwap={handleConfirmDriverSwap}
+                authToken={authToken}
+                tenantId={activeTenantId}
+                podFiles={podFiles}
+                tripDocs={tripDocs}
+                planningCards={planningCards}
+                activeLoads={activeLoads}
+                driverExpenses={driverExpenses}
+                serverCheckins={driverCheckins}
+                serverMessages={driverMessages}
+                onDriverRampCheckin={handleDriverRampCheckin}
+                onDriverTachoUpdate={handleDriverTachoUpdate}
+                onDriverChatSend={handleDriverChatSend}
+                onPodUploaded={(pod) => setPodFiles((prev) => [pod, ...prev])}
+                onSubmitDriverExpense={handleSubmitDriverExpense}
+                onDeleteDriverExpense={handleDeleteDriverExpense}
+                onUpdateDriverExpenseStatus={handleUpdateDriverExpenseStatus}
+              />
+            )}
           </main>
         </div>
       </I18nProvider>
@@ -2269,9 +3099,10 @@ export function App() {
       ====================================================================== */}
       <aside className="tps-navy-sidebar hidden lg:flex lg:w-64 backdrop-blur-2xl border-r border-white/10 shrink-0 flex-col sticky top-0 h-screen overflow-hidden">
         {/* Brand Header: Dynamic Blue Trans Spedition Logo — Exact Same 76px Height as Top Header */}
-        <div className="tps-brand-bar h-[76px] px-4 border-b border-white/10 flex items-center justify-center shrink-0">
+        <div className="tps-brand-bar h-[76px] px-3.5 border-b border-white/10 flex items-center justify-center shrink-0">
           <DynamicBrandLogo
-            height={56}
+            height={42}
+            variant="horizontal"
             onClick={() =>
               handleNavigate(
                 userRole === 'SOFER'
@@ -2386,7 +3217,8 @@ export function App() {
           {/* Left Group: Mobile Brand Only (Hidden on Desktop to avoid duplicating sidebar brand) */}
           <div className="tps-mobile-brand-wrap flex lg:hidden items-center gap-2 min-w-0 shrink">
             <DynamicBrandLogo
-              height={34}
+              height={32}
+              compactMobileWordmark
               className="shrink-0"
               onClick={() =>
                 handleNavigate(userRole === 'SOFER' ? 'driver' : 'control')
@@ -2415,23 +3247,8 @@ export function App() {
             {/* Top Flag Language Switcher (RO | EN | FR | DE) */}
             <LanguageToggleBar />
 
-            {/* Icon-Only Theme Toggle Button */}
-            <button
-              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-              className="w-9 h-9 rounded-full tahoe-btn-secondary flex items-center justify-center transition cursor-pointer"
-              title={
-                theme === 'dark'
-                  ? 'Comută pe Modul Luminos'
-                  : 'Comută pe Modul Întunecat'
-              }
-              aria-label="Schimbă tema"
-            >
-              {theme === 'dark' ? (
-                <Sun className="w-4 h-4 text-[#FF9F0A]" />
-              ) : (
-                <Moon className="w-4 h-4 text-[#0A84FF]" />
-              )}
-            </button>
+            {/* Theme + Refresh + Full Screen Toggle Controls */}
+            {renderHeaderUtilityControls()}
 
             {/* Icon-Only Logout Button */}
             <button
@@ -2445,8 +3262,8 @@ export function App() {
           </div>
         </header>
 
-        {/* Main View Container — Full Width with Safe Area for Floating Dock */}
-        <main className="p-3 sm:p-4 lg:px-4 lg:py-4 pb-28 lg:pb-8 flex-1 max-w-full w-full mx-auto">
+        {/* Main View Container — Full Width normally, Balanced Cockpit Container on Ultra-Wide */}
+        <main className="tps-main-workspace p-3 sm:p-4 lg:px-4 lg:py-4 pb-28 lg:pb-8 flex-1 max-w-full w-full mx-auto">
           {(tabBar.length > 1 || (userRole !== 'SOFER' && DEMO_PAGES[activeTab])) && (
             <div
               className={`${
@@ -2518,6 +3335,9 @@ export function App() {
               trailers={trailers}
               unassignedOrders={unassignedOrders}
               proposals={proposals}
+              fleetItems={fleetItems}
+              fleetTechMap={fleetTechMap}
+              driversList={driversList}
               onNavigate={handleNavigate}
               onAssignOrderToTrailer={handleAssignOrderToTrailer}
               onAcceptProposal={handleAcceptProposal}
@@ -2535,6 +3355,9 @@ export function App() {
               swapScenarios={swapScenarios}
               lastCargoTrackSyncAt={lastCargoTrackSyncAt}
               isSyncingCargoTrack={isSyncingCargoTrack}
+              tempSensorTrailerPlate={
+                integrationStatus?.cargoTrack?.tempSensorTrailerPlate || 'BH 67 STS'
+              }
               onSyncCargoTrack={handleSyncCargoTrack}
               onNavigate={handleNavigate}
             />
@@ -2548,6 +3371,11 @@ export function App() {
               cards={planningCards}
               setCards={setPlanningCards}
               initialSelectedTrailerId={selectedTrailerId}
+              tripDocs={tripDocs}
+              authToken={authToken}
+              tenantId={activeTenantId}
+              onUploadTripDoc={handleUploadTripDoc}
+              onDeleteTripDoc={handleDeleteTripDoc}
               onAssignOrderToTrailer={handleAssignOrderToTrailer}
               onCreateDirectTrip={handleCreateDirectTrip}
               onDeletePlanningCard={handleDeletePlanningCard}
@@ -2563,8 +3391,14 @@ export function App() {
               activeLoads={activeLoads}
               setActiveLoads={setActiveLoads}
               onCreateOrder={handleCreateOrder}
+              onImportOrders={handleImportOrders}
               onAssignOrderToTrailer={handleAssignOrderToTrailer}
               focusAllocationNonce={ordersFocusNonce}
+              tripDocs={tripDocs}
+              authToken={authToken}
+              tenantId={activeTenantId}
+              onUploadTripDoc={handleUploadTripDoc}
+              onDeleteTripDoc={handleDeleteTripDoc}
             />
           )}
 
@@ -2643,6 +3477,20 @@ export function App() {
               onIntegrationUpdated={setIntegrationStatus}
               onSyncCargoTrack={handleSyncCargoTrack}
               onScanExchanges={handleScanExchanges}
+              fleetItems={fleetItems}
+              onFleetItemsChange={handleFleetItemsChange}
+              fleetTechMap={fleetTechMap}
+              onFleetTechMapChange={handleFleetTechMapChange}
+              fleetVinsMap={fleetVinsMap}
+              onFleetVinsMapChange={handleFleetVinsMapChange}
+              driversList={driversList}
+              onDriversListChange={handleDriversListChange}
+              clientsList={clientsList}
+              onClientsListChange={handleClientsListChange}
+              invoices={invoices}
+              onInvoicesChange={handleInvoicesChange}
+              uitCodes={uitCodes}
+              onUitCodesChange={setUitCodes}
               onUpdateDriverExpenseStatus={handleUpdateDriverExpenseStatus}
               onDeleteDriverExpense={handleDeleteDriverExpense}
             />
@@ -2653,6 +3501,9 @@ export function App() {
               authToken={authToken}
               currentUserId={loggedUserId}
               trailers={trailers}
+              tenantId={activeTenantId}
+              driverPortalSecurity={driverPortalSecurity}
+              onDriverPortalSecurityChange={setDriverPortalSecurity}
               onUsersChanged={setPendingInvitesCount}
             />
           )}
@@ -2669,6 +3520,7 @@ export function App() {
               authToken={authToken}
               tenantId={activeTenantId}
               podFiles={podFiles}
+              tripDocs={tripDocs}
               planningCards={planningCards}
               activeLoads={activeLoads}
               driverExpenses={driverExpenses}

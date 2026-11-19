@@ -14,6 +14,10 @@ import {
   AlertCircle,
   Clock,
   Radio,
+  Upload,
+  FileText,
+  Trash2,
+  ClipboardList,
   X,
   Eye,
 } from 'lucide-react';
@@ -23,6 +27,7 @@ import {
   BulkDeleteConfirmModal,
   CheckboxTh,
   ExportExcelButton,
+  ImportSpreadsheetButton,
   ListPaginationBar,
   SortableTh,
   TAHOE_CELL_BORDER_STYLE,
@@ -39,7 +44,14 @@ import {
   type SortState,
 } from './ListViewControls';
 import { CargoOrder, TrailerUnit, formatCountryBadge } from '../data/mockData';
+import { evaluateAllocation } from '../data/ldmEngine';
 import { exportRowsToExcel } from '../utils/exportExcel';
+import { SpreadsheetImportModal } from './SpreadsheetImportModal';
+import {
+  buildTripDocFileUrl,
+  type TripDocKind,
+  type TripDocRecord,
+} from '../data/tmsSyncClient';
 import {
   GoogleMapsAddressInput,
   detectCurrentUserGpsPlace,
@@ -104,6 +116,10 @@ interface OrdersAndTripsViewProps {
     newOrder: CargoOrder,
     directAllocation?: DirectOrderAllocation
   ) => void;
+  onImportOrders?: (
+    nextOrders: CargoOrder[],
+    meta: { fileName: string; addedCount: number; updatedCount: number }
+  ) => void;
   onAssignOrderToTrailer: (
     orderId: string,
     trailerId: string,
@@ -112,6 +128,19 @@ interface OrdersAndTripsViewProps {
     targetWeekOffset?: number
   ) => void;
   focusAllocationNonce?: number;
+  tripDocs?: TripDocRecord[];
+  authToken?: string;
+  tenantId?: string;
+  onUploadTripDoc?: (payload: {
+    trailerId: string;
+    tripRef?: string;
+    docKind: TripDocKind;
+    title: string;
+    fileName: string;
+    base64: string;
+    dispatchOnly?: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteTripDoc?: (id: string) => Promise<void>;
 }
 
 export const INITIAL_ACTIVE_LOADS: ActiveLoadItem[] = [
@@ -175,9 +204,20 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
   activeLoads,
   setActiveLoads,
   onCreateOrder,
+  onImportOrders,
   onAssignOrderToTrailer,
   focusAllocationNonce,
+  tripDocs = [],
+  authToken = '',
+  tenantId = 'blue-trans',
+  onUploadTripDoc,
+  onDeleteTripDoc,
 }) => {
+  const [showImportOrdersModal, setShowImportOrdersModal] = useState(false);
+  const [tripDocKindDraft, setTripDocKindDraft] = useState<TripDocKind>('COMANDA');
+  const [tripDocTitleDraft, setTripDocTitleDraft] = useState('');
+  const [isUploadingTripDoc, setIsUploadingTripDoc] = useState(false);
+  const tripDocFileRef = useRef<HTMLInputElement | null>(null);
   const formUid = useId();
   const allocationPanelRef = useRef<HTMLDivElement>(null);
   const allocationHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -277,7 +317,8 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
       viewingOrder ||
       printableDoc ||
       showBulkEditOrders ||
-      showBulkDeleteOrders
+      showBulkDeleteOrders ||
+      showImportOrdersModal
     ) {
       document.body.classList.add('modal-scroll-locked');
       document.body.style.overflow = 'hidden';
@@ -295,6 +336,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
     printableDoc,
     showBulkEditOrders,
     showBulkDeleteOrders,
+    showImportOrdersModal,
   ]);
 
   // 3-Step Trip Creation Wizard State (matching Image 4 bottom panel: 1 Detalii -> 2 Alocare -> 3 Confirmare)
@@ -752,8 +794,10 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
         </div>
       )}
 
-      {/* Active & Planned Orders Table (Matching Image 4 "Comenzi" panel) */}
-      <div className="tahoe-glass rounded-[24px] sm:rounded-[28px] p-3.5 sm:p-5 space-y-3 sm:space-y-4">
+      {/* Main Workspace: Stacked normally, 2-Pane Split Cockpit (Tabel stânga + Dock Alocare Live dreapta) pe Ultra-Wide */}
+      <div className="tps-orders-ultrawide-split flex flex-col gap-3 sm:gap-6">
+        {/* Active & Planned Orders Table (Matching Image 4 "Comenzi" panel) */}
+        <div className="tps-orders-table-panel tahoe-glass rounded-[24px] sm:rounded-[28px] p-3.5 sm:p-5 space-y-3 sm:space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3 border-b border-white/10 pb-3 sm:pb-4">
           <div className="tps-subtab-scroller grid grid-cols-3 gap-1.5 w-full sm:w-auto sm:flex sm:items-center sm:gap-2 sm:flex-nowrap sm:overflow-x-auto no-scrollbar">
             {[
@@ -802,6 +846,13 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
               ariaLabel="Mod afișare comenzi"
             />
 
+            {onImportOrders && (
+              <ImportSpreadsheetButton
+                onClick={() => setShowImportOrdersModal(true)}
+                title="Importă comenzi de transport din Excel (.xlsx) sau CSV"
+              />
+            )}
+
             <ExportExcelButton
               onClick={() => handleExportOrdersExcel(sortedLoads)}
               count={sortedLoads.length}
@@ -838,7 +889,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
         />
 
         {ordersViewMode === 'cards' ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+          <div className="tps-uw-auto-cards-grid grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
             {visibleLoads.length === 0 && (
               <div className="col-span-full py-10 text-center text-sm text-white/60">
                 Nicio comandă nu corespunde filtrelor curente.
@@ -1270,14 +1321,14 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
         />
       </div>
 
-      {/* Bottom Panel from Image 4: "Cursă nouă" (1 Detalii -> 2 Alocare -> 3 Confirmare) */}
-      <div
-        id="orders-allocation-wizard"
-        ref={allocationPanelRef}
-        className={`tahoe-glass rounded-[24px] sm:rounded-[28px] p-3.5 sm:p-5 space-y-3 sm:space-y-5 shadow-xl scroll-mt-24 transition-shadow duration-300 ${
-          highlightAllocation ? 'ring-2 ring-[#0A84FF] shadow-[#0A84FF]/25' : ''
-        }`}
-      >
+        {/* Bottom / Right Panel: "Cursă nouă" (1 Detalii -> 2 Alocare -> 3 Confirmare) */}
+        <div
+          id="orders-allocation-wizard"
+          ref={allocationPanelRef}
+          className={`tps-orders-wizard-panel tahoe-glass rounded-[24px] sm:rounded-[28px] p-3.5 sm:p-5 space-y-3 sm:space-y-5 shadow-xl scroll-mt-24 transition-shadow duration-300 ${
+            highlightAllocation ? 'ring-2 ring-[#0A84FF] shadow-[#0A84FF]/25' : ''
+          }`}
+        >
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3 border-b border-white/10 pb-3 sm:pb-4">
           <div>
             <span className="hidden sm:block text-xs font-bold uppercase tracking-wider text-indigo-400">
@@ -1332,7 +1383,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
           </div>
         ) : (
           <div className="space-y-3 sm:space-y-4">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 text-xs">
+            <div className="tps-orders-wizard-fields grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 text-xs">
               <div>
                 <label
                   htmlFor={`${formUid}-wiz-order`}
@@ -1484,8 +1535,105 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                 </div>
               </div>
             )}
+
+            {/* Ultra-Wide Quick Picker Dock: Selectie directa din coada de comenzi + capacitate remorci cu verificare LDM live */}
+            <div className="tps-orders-uw-quick-dock">
+              <div className="space-y-2 min-w-0">
+                <div className="text-[11px] font-extrabold uppercase tracking-wider text-white/60">
+                  Coadă nealocate ({unassignedOrders.length}) · click pentru selectare
+                </div>
+                <div className="space-y-1.5 max-h-[340px] overflow-y-auto pr-1">
+                  {unassignedOrders.map((o) => {
+                    const isSelected = wizardOrder?.id === o.id;
+                    return (
+                      <button
+                        key={o.id}
+                        type="button"
+                        onClick={() => setSelectedOrderForTrip(o.id)}
+                        className={`w-full text-left p-2.5 rounded-2xl border transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#0A84FF]/15 border-[#0A84FF] ring-1 ring-[#0A84FF]/50'
+                            : 'tahoe-card-inner border-white/10 hover:bg-white/10'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-white truncate">
+                            {o.fromCity} → {o.toCity}
+                          </span>
+                          <span className="text-[11px] font-extrabold text-[#FF9F0A] tabular-nums shrink-0">
+                            {o.ldm.toFixed(1)} LDM · +{o.tempReq}°C
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-white/60 mt-0.5">
+                          <span className="truncate">
+                            {o.id} · {o.client}
+                          </span>
+                          <span className="font-bold text-emerald-300 tabular-nums shrink-0">
+                            {o.revenueEur} €
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2 min-w-0">
+                <div className="text-[11px] font-extrabold uppercase tracking-wider text-white/60">
+                  Potrivire remorci ({trailers.length}) · click pentru alocare
+                </div>
+                <div className="space-y-1.5 max-h-[340px] overflow-y-auto pr-1">
+                  {trailers.map((t) => {
+                    const isSelected = wizardTrailer?.id === t.id;
+                    const ev = wizardOrder ? evaluateAllocation(t, wizardOrder) : null;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setSelectedTrailerForTrip(t.id)}
+                        className={`w-full text-left p-2.5 rounded-2xl border transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#0A84FF]/15 border-[#0A84FF] ring-1 ring-[#0A84FF]/50'
+                            : 'tahoe-card-inner border-white/10 hover:bg-white/10'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-white truncate">
+                            {t.id}{' '}
+                            <span className="font-semibold text-white/55">
+                              · {t.driver1.name}
+                            </span>
+                          </span>
+                          <span className="text-[11px] font-extrabold text-[#30D158] tabular-nums shrink-0">
+                            {t.freeLdm.toFixed(1)}m liberi
+                          </span>
+                        </div>
+                        {ev && (
+                          <div
+                            className={`text-[10.5px] font-bold mt-0.5 truncate ${
+                              ev.verdict === 'ok'
+                                ? 'text-emerald-300'
+                                : ev.verdict === 'tight'
+                                  ? 'text-amber-300'
+                                  : 'text-rose-300'
+                            }`}
+                          >
+                            {ev.verdict === 'ok'
+                              ? `✓ Încape curat · câștig +${ev.contributionEur} €`
+                              : ev.verdict === 'tight'
+                                ? `! Strâmt · câștig +${ev.contributionEur} €`
+                                : `✕ Blocat: ${ev.reasons[0] || 'Capacitate / Temp'}`}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           </div>
         )}
+        </div>
       </div>
 
       {/* Modal: Create New Order / Direct Trip */}
@@ -2084,7 +2232,175 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                 </div>
               </div>
 
+              {onUploadTripDoc && (
+                <div className="tahoe-card-inner rounded-2xl p-3.5 border border-white/15 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#64D2FF] flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5 shrink-0" />
+                      <span>Documente Cursă către Șofer ({viewingOrder.trailerId})</span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-[auto_1fr_auto] gap-2 items-center text-xs">
+                    <select
+                      aria-label="Tip document pentru șofer"
+                      value={tripDocKindDraft}
+                      onChange={(e) => setTripDocKindDraft(e.target.value as TripDocKind)}
+                      className="rounded-xl px-2.5 py-1.5 bg-black/35 border border-white/15 text-white font-semibold"
+                    >
+                      <option value="COMANDA">Comandă cursă (Șofer)</option>
+                      <option value="COMANDA_CLIENT">Comandă PDF Client (doar Dispecerat)</option>
+                      <option value="AVIZ">Aviz marfă /CMR</option>
+                      <option value="RAMPA">Instrucțiune Rampă / Cod</option>
+                      <option value="AUTORIZATIE">Autorizație / Vamă</option>
+                      <option value="ALTUL">Alt document</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={tripDocTitleDraft}
+                      onChange={(e) => setTripDocTitleDraft(e.target.value)}
+                      placeholder="Ex: Comandă Lidl + Cod rampă R12..."
+                      className="rounded-xl px-3 py-1.5 bg-black/35 border border-white/15 text-white text-xs"
+                    />
+                    <input
+                      ref={tripDocFileRef}
+                      type="file"
+                      accept=".pdf,image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      data-testid="dispatch-tripdoc-file-input"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file || !viewingOrder) return;
+                        setIsUploadingTripDoc(true);
+                        const reader = new FileReader();
+                        reader.onload = async () => {
+                          try {
+                            const base64 = String(reader.result || '');
+                            const resp = await onUploadTripDoc({
+                              trailerId: viewingOrder.trailerId,
+                              tripRef: viewingOrder.id,
+                              docKind: tripDocKindDraft,
+                              title:
+                                tripDocTitleDraft.trim() ||
+                                `${tripDocKindDraft} · ${file.name}`,
+                              fileName: file.name,
+                              base64,
+                              dispatchOnly: tripDocKindDraft === 'COMANDA_CLIENT',
+                            });
+                            if (resp.ok) {
+                              setTripDocTitleDraft('');
+                              setToast(
+                                tripDocKindDraft === 'COMANDA_CLIENT'
+                                  ? `PDF Client atașat comenzii (exclusiv Dispecerat): ${file.name}`
+                                  : `Document trimis în Portal Șofer (${viewingOrder.trailerId}): ${file.name}`
+                              );
+                            } else {
+                              setToast(resp.error || 'Eroare la încărcarea documentului.');
+                            }
+                          } finally {
+                            setIsUploadingTripDoc(false);
+                          }
+                        };
+                        reader.readAsDataURL(file);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={isUploadingTripDoc}
+                      data-testid="dispatch-tripdoc-upload-btn"
+                      onClick={() => tripDocFileRef.current?.click()}
+                      className="px-3.5 py-1.5 rounded-full bg-[#0A84FF] hover:bg-[#0071E3] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {isUploadingTripDoc ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="w-3.5 h-3.5" />
+                      )}
+                      <span>Trimite Șoferului</span>
+                    </button>
+                  </div>
+
+                  {(() => {
+                    const orderDocs = tripDocs.filter(
+                      (d) =>
+                        d.trailerId === viewingOrder.trailerId &&
+                        (!d.tripRef || d.tripRef === viewingOrder.id)
+                    );
+                    if (orderDocs.length === 0) {
+                      return (
+                        <div className="text-[11px] text-white/50">
+                          Niciun document atașat încă pentru {viewingOrder.trailerId}.
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {orderDocs.map((doc) => (
+                          <div
+                            key={doc.id}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 border border-white/15 text-[11px]"
+                          >
+                            <span className="px-1.5 py-0.5 rounded bg-[#0A84FF]/25 text-[#64D2FF] text-[9px] font-extrabold">
+                              {doc.docKind}
+                            </span>
+                            <a
+                              href={
+                                authToken
+                                  ? buildTripDocFileUrl(doc.fileName, tenantId, authToken)
+                                  : doc.localDataUrl || '#'
+                              }
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="font-semibold text-white hover:text-[#64D2FF] truncate max-w-[190px]"
+                            >
+                              {doc.title}
+                            </a>
+                            {onDeleteTripDoc && (
+                              <button
+                                type="button"
+                                onClick={() => void onDeleteTripDoc(doc.id)}
+                                aria-label={`Șterge ${doc.title}`}
+                                className="text-rose-400 hover:text-rose-300 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+
               <div className="pt-2 flex flex-wrap items-center justify-end gap-2 border-t border-white/15">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ord = viewingOrder;
+                    setViewingOrder(null);
+                    setPrintableDoc({
+                      docType: 'ORDER_CONFIRMATION',
+                      referenceNo: ord.id,
+                      clientName: ord.client,
+                      fromCity: fromPart || 'Oradea',
+                      toCity: toPart || 'Rotterdam',
+                      cargoDesc: ord.cargoDesc,
+                      ldm: ord.ldm,
+                      weightTons: ord.weightTons,
+                      tempRegime: ord.temp,
+                      tractorPlate: trPlate,
+                      trailerPlate: trObj.id,
+                      driverName: trObj.driver1.name,
+                      revenueEur: ord.revenueEur,
+                    });
+                  }}
+                  className="px-3.5 py-2 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ClipboardList className="w-3.5 h-3.5" />
+                  <span>Comandă PDF</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -2289,6 +2605,21 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
         onCancel={() => setShowBulkDeleteOrders(false)}
         onConfirm={handleConfirmBulkDeleteOrders}
       />
+
+      {onImportOrders && (
+        <SpreadsheetImportModal<CargoOrder>
+          open={showImportOrdersModal}
+          entityType="orders"
+          existingRecords={unassignedOrders}
+          onClose={() => setShowImportOrdersModal(false)}
+          onApplyImport={({ mergedRecords, addedCount, updatedCount, fileName }) => {
+            onImportOrders(mergedRecords, { fileName, addedCount, updatedCount });
+            setToast(
+              `Import finalizat din ${fileName}: ${addedCount} comenzi noi, ${updatedCount} actualizate!`
+            );
+          }}
+        />
+      )}
     </div>
   );
 };

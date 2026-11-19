@@ -1,7 +1,7 @@
 /**
  * Shared Node.js logistics core for SFERLE TMS PRO backend (`tmsServer.mjs`).
  * Handles European city coordinates, HGV Maut toll estimates, corridor detour math,
- * Cargo Track telemetry normalization, and TimoCom / Trans.eu exchange offer scanning.
+ * Cargo Track telemetry normalization, and TimoCom / 123Cargo exchange offer scanning.
  */
 
 export const EU_HUB_COORDS = {
@@ -351,13 +351,13 @@ export function buildRealisticCargoTrackTick(trailer) {
 }
 
 /**
- * Generates live freight exchange matches (TimoCom / Trans.eu) tailored to trailers
+ * Generates live freight exchange matches (TimoCom / 123Cargo) tailored to trailers
  * that currently have free LDM or empty return capacity.
  */
 export function scanExchangeOpportunitiesForFleet(trailers = []) {
   const catalogPool = [
     {
-      sourceType: 'Bursă (TimoCom / Trans.eu)',
+      sourceType: 'Bursă (TimoCom / 123Cargo)',
       exchangeRef: 'TC-99412',
       clientName: 'Vion Food Group (TimoCom Live)',
       pickupCity: 'Regensburg',
@@ -371,9 +371,9 @@ export function scanExchangeOpportunitiesForFleet(trailers = []) {
       loadingWindow: 'Astăzi 16:00 – 19:00',
     },
     {
-      sourceType: 'Bursă (TimoCom / Trans.eu)',
-      exchangeRef: 'TEU-55108',
-      clientName: 'Bakkavor Benelux (Trans.eu Live)',
+      sourceType: 'Bursă (TimoCom / 123Cargo)',
+      exchangeRef: '123C-55108',
+      clientName: 'Bakkavor Benelux (123Cargo Live)',
       pickupCity: 'Venlo',
       pickupCountry: 'NL',
       deliveryCity: 'Wels',
@@ -385,7 +385,7 @@ export function scanExchangeOpportunitiesForFleet(trailers = []) {
       loadingWindow: 'Mâine 08:00 – 11:30',
     },
     {
-      sourceType: 'Bursă (TimoCom / Trans.eu)',
+      sourceType: 'Bursă (TimoCom / 123Cargo)',
       exchangeRef: 'TC-99504',
       clientName: 'Salzburg Milch AG (TimoCom Live)',
       pickupCity: 'Salzburg',
@@ -399,9 +399,9 @@ export function scanExchangeOpportunitiesForFleet(trailers = []) {
       loadingWindow: 'Astăzi 17:30 – 20:00',
     },
     {
-      sourceType: 'Bursă (TimoCom / Trans.eu)',
-      exchangeRef: 'TEU-55219',
-      clientName: 'Nordic Berry AB (Trans.eu Live)',
+      sourceType: 'Bursă (TimoCom / 123Cargo)',
+      exchangeRef: '123C-55219',
+      clientName: 'Nordic Berry AB (123Cargo Live)',
       pickupCity: 'Malmö',
       pickupCountry: 'SE',
       deliveryCity: 'Hamburg',
@@ -413,7 +413,7 @@ export function scanExchangeOpportunitiesForFleet(trailers = []) {
       loadingWindow: 'Mâine 10:00 – 13:00',
     },
     {
-      sourceType: 'Bursă (TimoCom / Trans.eu)',
+      sourceType: 'Bursă (TimoCom / 123Cargo)',
       exchangeRef: 'TC-99631',
       clientName: 'Dr. Oetker Frozen (TimoCom Live)',
       pickupCity: 'Köln',

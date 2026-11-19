@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ShieldCheck,
   Navigation,
@@ -34,9 +34,11 @@ import { getVehiclePdfDocs, useFleetPdfCatalog } from '../data/fleetDocuments';
 import { buildDriverPortalUrl } from '../data/authClient';
 import {
   apiUploadDriverPod,
+  buildTripDocFileUrl,
   type DriverExpenseRecord,
   type PodFileRecord,
   type SubmitDriverExpenseInput,
+  type TripDocRecord,
 } from '../data/tmsSyncClient';
 import {
   Planning7DaysView,
@@ -57,6 +59,7 @@ import {
   resolveHgvVehicleProfile,
 } from '../utils/googleMapsLinks';
 import {
+  getDefaultPlanningWeekOffset,
   getPlanningWeekMeta,
   getRomaniaZonedNow,
 } from '../utils/romaniaTime';
@@ -81,6 +84,7 @@ interface DriverPortalViewProps {
   authToken?: string;
   tenantId?: string;
   podFiles?: PodFileRecord[];
+  tripDocs?: TripDocRecord[];
   planningCards?: HourlyPlanningCard[];
   activeLoads?: ActiveLoadItem[];
   driverExpenses?: DriverExpenseRecord[];
@@ -277,6 +281,7 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
   authToken = '',
   tenantId = 'blue-trans',
   podFiles = [],
+  tripDocs = [],
   planningCards = [],
   activeLoads = [],
   driverExpenses = [],
@@ -333,6 +338,36 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
   const [driverSectionTab, setDriverSectionTab] = useState<
     'PLANNING' | 'ROUTE' | 'EXPENSES' | 'ADMIN'
   >('PLANNING');
+  const [deferredPwaPrompt, setDeferredPwaPrompt] = useState<{
+    prompt: () => Promise<void>;
+    userChoice: Promise<{ outcome: string }>;
+  } | null>(null);
+  const [pwaInstalledHint, setPwaInstalledHint] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setDeferredPwaPrompt(
+        e as unknown as {
+          prompt: () => Promise<void>;
+          userChoice: Promise<{ outcome: string }>;
+        }
+      );
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+    };
+  }, []);
+
+  const activeTripDocs = React.useMemo(() => {
+    const trKey = normalizePlateKey(activeTrailer.id);
+    const tractorKey = normalizePlateKey(activeTractorPlate);
+    return tripDocs.filter((doc) => {
+      const dKey = normalizePlateKey(doc.trailerId);
+      return dKey === trKey || (tractorKey && dKey === tractorKey);
+    });
+  }, [tripDocs, activeTrailer.id, activeTractorPlate]);
 
   const assignedPlanningCards = React.useMemo(() => {
     const trKey = normalizePlateKey(activeTrailer.id);
@@ -355,7 +390,8 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
       matchedCards.map((c) => c.linkedLoadId).filter(Boolean) as string[]
     );
     const roNow = getRomaniaZonedNow();
-    const roWeek = getPlanningWeekMeta(0, roNow);
+    const currentWeekOff = getDefaultPlanningWeekOffset(roNow);
+    const roWeek = getPlanningWeekMeta(currentWeekOff, roNow);
     const todayIso = roNow.toPlainDate().toString();
 
     const normRoute = (raw: string) =>
@@ -386,7 +422,7 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
       const tempNum = tempMatch ? parseFloat(tempMatch[0]) : 4;
       matchedCards.push({
         id: `load-${load.id}`,
-        weekOffset: 0,
+        weekOffset: currentWeekOff,
         isoDate: todayIso,
         dayIndex: Math.max(0, roWeek.days.findIndex((d) => d.isoDate === todayIso)),
         hourSlot: '08:00',
@@ -629,9 +665,10 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
     },
     {
       id: 'ADMIN',
-      label: 'Acte & Admin',
+      label: activeTripDocs.length > 0 ? `Acte & Admin (${activeTripDocs.length})` : 'Acte & Admin',
       mobileLabel: 'Acte',
       icon: ShieldCheck,
+      badge: activeTripDocs.length > 0 ? String(activeTripDocs.length) : undefined,
     },
   ];
 
@@ -888,6 +925,9 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
           cards={assignedPlanningCards}
           driverScopeTrailerId={activeTrailer.id}
           driverTractorPlate={activeTractorPlate}
+          tripDocs={tripDocs}
+          authToken={authToken}
+          tenantId={tenantId}
           cmrStatusLookup={(card) =>
             (card.linkedLoadId
               ? activeLoadById.get(card.linkedLoadId)?.cmrStatus
@@ -1428,6 +1468,75 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
                   {activeTrailer.driver1.name} · {activeTrailer.driver1.phone}
                 </span>
               </div>
+            </div>
+
+            {/* Documente Cursă de la Dispecerat (Comandă Transport · Avize · Cod Rampă) */}
+            <div className="pt-2.5 border-t border-white/10 space-y-2">
+              <div className="text-[10.5px] font-extrabold uppercase tracking-wider text-[#64D2FF] flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5">
+                  <FileText className="w-3.5 h-3.5 shrink-0" />
+                  <span>Documente Cursă de la Dispecerat ({activeTripDocs.length})</span>
+                </span>
+              </div>
+              {activeTripDocs.length === 0 ? (
+                <div className="text-[11px] text-white/55">
+                  Nicio comandă/aviz atașat de dispecerat pentru {activeTrailer.id}.
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {activeTripDocs.map((doc) => (
+                    <a
+                      key={doc.id}
+                      href={
+                        authToken
+                          ? buildTripDocFileUrl(doc.fileName, tenantId, authToken)
+                          : doc.localDataUrl || '#'
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/12 text-xs transition"
+                    >
+                      <div className="min-w-0 flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded-full bg-[#0A84FF]/25 text-[#64D2FF] text-[10px] font-extrabold shrink-0">
+                          {doc.docKind}
+                        </span>
+                        <span className="font-bold text-white truncate">{doc.title}</span>
+                      </div>
+                      <ExternalLink className="w-3.5 h-3.5 text-[#64D2FF] shrink-0" />
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Instalare PWA pe telefon (iOS / Android) */}
+            <div className="pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="text-white/70">
+                <strong className="text-white">Aplicație pe telefon:</strong>{' '}
+                {deferredPwaPrompt
+                  ? 'Instalează Portalul Șofer direct pe ecranul principal.'
+                  : 'Pe iPhone: Share → Add to Home Screen · Pe Android: Meniu Chrome → Instalează aplicația.'}
+              </div>
+              {deferredPwaPrompt && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await deferredPwaPrompt.prompt();
+                    const res = await deferredPwaPrompt.userChoice.catch(() => ({ outcome: 'dismissed' }));
+                    if (res.outcome === 'accepted') {
+                      setPwaInstalledHint('Aplicația a fost instalată pe telefon!');
+                    }
+                    setDeferredPwaPrompt(null);
+                  }}
+                  className="px-3 py-1.5 rounded-full bg-[#30D158] text-white font-extrabold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Instalează pe Telefon</span>
+                </button>
+              )}
+              {pwaInstalledHint && (
+                <span className="text-[#30D158] font-bold">{pwaInstalledHint}</span>
+              )}
             </div>
 
             {/* Acte Oficiale Scanate (CIV, Talon, RCA, CMR, ATP — Cap Tractor + Semiremorcă) */}

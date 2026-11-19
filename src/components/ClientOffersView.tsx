@@ -322,7 +322,7 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         {/* RIGHT/FIRST ON MOBILE: "Ce primește dispecerul" (Image 1 exact design) */}
         <div
-          className={`xl:col-span-7 xl:order-2 space-y-4 ${
+          className={`tps-uw-match-cards-grid xl:col-span-7 xl:order-2 space-y-4 ${
             mobileSection === 'email' ? 'hidden xl:block' : 'block'
           }`}
         >

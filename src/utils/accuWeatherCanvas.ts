@@ -248,7 +248,7 @@ const EUROPEAN_STATION_SEEDS: StationSeed[] = [
 ];
 
 const WEATHER_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const RADAR_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const RADAR_TTL_MS = 10 * 60 * 1000; // 10 minutes (zero request burst)
 
 let liveWeatherSnapshotCache: LiveEuropeanWeatherSnapshot | null = null;
 let liveWeatherInFlight: Promise<LiveEuropeanWeatherSnapshot | null> | null = null;
@@ -676,5 +676,334 @@ export function attachLiveRainViewerRadar(map: L.Map): () => void {
       }
       activeLayer = null;
     }
+  };
+}
+
+interface LiveWindParticle {
+  lat: number;
+  lng: number;
+  ageSec: number;
+  maxAgeSec: number;
+  trail: [number, number][];
+}
+
+interface LivePrecipParticle {
+  stationIdx: number;
+  offsetLat: number;
+  offsetLng: number;
+  phase: number;
+  speed: number;
+  sizePx: number;
+}
+
+const EUROPE_WIND_BOUNDS = {
+  minLat: 42.5,
+  maxLat: 61.5,
+  minLng: -1.5,
+  maxLng: 28.5,
+};
+
+function randomRange(min: number, max: number): number {
+  return min + Math.random() * (max - min);
+}
+
+function spawnLiveWindParticle(randomAge = false): LiveWindParticle {
+  const lat = randomRange(EUROPE_WIND_BOUNDS.minLat, EUROPE_WIND_BOUNDS.maxLat);
+  const lng = randomRange(EUROPE_WIND_BOUNDS.minLng, EUROPE_WIND_BOUNDS.maxLng);
+  const maxAgeSec = randomRange(2.0, 3.6);
+  return {
+    lat,
+    lng,
+    ageSec: randomAge ? randomRange(0, maxAgeSec) : 0,
+    maxAgeSec,
+    trail: [[lat, lng]],
+  };
+}
+
+/**
+ * Inverse-distance weighted interpolation of REAL wind speed & direction
+ * from the already-cached 24 Open-Meteo European stations (0 extra HTTP calls).
+ */
+function sampleRealWindAt(
+  stations: LiveWeatherStation[],
+  lat: number,
+  lng: number
+): { dLatPerSec: number; dLngPerSec: number; speedKmh: number } {
+  if (stations.length === 0) {
+    return { dLatPerSec: 0.04, dLngPerSec: 0.14, speedKmh: 14 };
+  }
+  let sumW = 0;
+  let sumVx = 0;
+  let sumVy = 0;
+  let sumSpeed = 0;
+  const cosLat = Math.max(0.35, Math.cos((lat * Math.PI) / 180));
+
+  for (let i = 0; i < stations.length; i += 1) {
+    const st = stations[i];
+    const dLat = st.lat - lat;
+    const dLng = (st.lng - lng) * cosLat;
+    const distSq = dLat * dLat + dLng * dLng + 1.4;
+    const w = 1 / distSq;
+    // Open-Meteo windDirDeg = direction wind blows FROM -> particle moves +180 deg
+    const moveRad = (((st.windDirDeg ?? 250) + 180) * Math.PI) / 180;
+    const spd = Math.max(6, Math.min(55, st.windSpeedKmh || 12));
+    const scale = 0.011 * spd;
+    sumVy += Math.cos(moveRad) * scale * w;
+    sumVx += (Math.sin(moveRad) * scale * w) / cosLat;
+    sumSpeed += spd * w;
+    sumW += w;
+  }
+
+  return {
+    dLatPerSec: sumVy / sumW,
+    dLngPerSec: sumVx / sumW,
+    speedKmh: sumSpeed / sumW,
+  };
+}
+
+/**
+ * Zero-cost client-side 30fps HTML5 Canvas weather animation driven exclusively
+ * by cached Open-Meteo real telemetry (wind streamlines + rain/snow only at active stations).
+ * Pauses automatically when hidden, scrolled out of view, or reduced-motion is set.
+ */
+export function startLiveWeatherCanvasAnimation(
+  map: L.Map,
+  canvas: HTMLCanvasElement,
+  hostElement: HTMLElement,
+  getSnapshot: () => LiveEuropeanWeatherSnapshot | null
+): () => void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return () => {};
+
+  const WIND_COUNT = 115;
+  const TRAIL_LEN = 16;
+  const particles: LiveWindParticle[] = Array.from({ length: WIND_COUNT }, () =>
+    spawnLiveWindParticle(true)
+  );
+
+  // Pre-allocated pool of precipitation drops reassigned dynamically to active raining/snowing stations
+  const PRECIP_SLOTS = 120;
+  const precipDrops: LivePrecipParticle[] = Array.from({ length: PRECIP_SLOTS }, (_, i) => ({
+    stationIdx: i,
+    offsetLat: randomRange(-0.9, 0.9),
+    offsetLng: randomRange(-1.45, 1.45),
+    phase: Math.random(),
+    speed: randomRange(0.75, 1.45),
+    sizePx: randomRange(8, 15),
+  }));
+
+  let width = 0;
+  let height = 0;
+  let dpr = 1;
+  let isVisible = true;
+  let isDestroyed = false;
+  let rafId: number | null = null;
+  let lastDrawMs = 0;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  const syncCanvasSize = () => {
+    if (!canvas.isConnected) return;
+    const rect = hostElement.getBoundingClientRect();
+    const nextW = Math.max(1, Math.round(rect.width));
+    const nextH = Math.max(1, Math.round(rect.height));
+    const nextDpr = Math.min(2, window.devicePixelRatio || 1);
+    if (nextW !== width || nextH !== height || nextDpr !== dpr) {
+      width = nextW;
+      height = nextH;
+      dpr = nextDpr;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+    }
+  };
+
+  const drawFrame = (nowMs: number, advance: boolean) => {
+    if (isDestroyed || !canvas.isConnected || !map.getContainer()?.isConnected) return;
+    syncCanvasSize();
+    if (width <= 2 || height <= 2) return;
+
+    const dt = lastDrawMs > 0 ? Math.min(0.06, Math.max(0.012, (nowMs - lastDrawMs) / 1000)) : 0.032;
+    lastDrawMs = nowMs;
+
+    const snap = getSnapshot();
+    const stations = snap?.stations || [];
+    const activePrecipStations = stations.filter(
+      (st) => st.weatherType === 'rain' || st.weatherType === 'snow' || st.precipitationMm > 0
+    );
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    // 1. Real interpolated wind streamlines across Europe
+    for (let i = 0; i < particles.length; i += 1) {
+      const p = particles[i];
+      if (advance) {
+        p.ageSec += dt;
+        const vec = sampleRealWindAt(stations, p.lat, p.lng);
+        p.lat += vec.dLatPerSec * dt;
+        p.lng += vec.dLngPerSec * dt;
+        p.trail.push([p.lat, p.lng]);
+        if (p.trail.length > TRAIL_LEN) p.trail.shift();
+
+        const outOfBounds =
+          p.lat < EUROPE_WIND_BOUNDS.minLat - 1 ||
+          p.lat > EUROPE_WIND_BOUNDS.maxLat + 1 ||
+          p.lng < EUROPE_WIND_BOUNDS.minLng - 1 ||
+          p.lng > EUROPE_WIND_BOUNDS.maxLng + 1;
+        if (p.ageSec >= p.maxAgeSec || outOfBounds) {
+          particles[i] = spawnLiveWindParticle(false);
+          continue;
+        }
+      }
+
+      if (p.trail.length < 2) continue;
+      const lifeRatio = Math.sin(Math.min(1, p.ageSec / p.maxAgeSec) * Math.PI);
+      const alphaBase = Math.max(0.06, 0.34 * lifeRatio);
+
+      ctx.beginPath();
+      let started = false;
+      for (let t = 0; t < p.trail.length; t += 1) {
+        const pt = map.latLngToContainerPoint(p.trail[t]);
+        if (!started) {
+          ctx.moveTo(pt.x, pt.y);
+          started = true;
+        } else {
+          ctx.lineTo(pt.x, pt.y);
+        }
+      }
+      ctx.strokeStyle = `rgba(186, 230, 253, ${alphaBase.toFixed(3)})`;
+      ctx.lineWidth = 1.25;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+
+      const head = map.latLngToContainerPoint(p.trail[p.trail.length - 1]);
+      if (head.x >= -10 && head.x <= width + 10 && head.y >= -10 && head.y <= height + 10) {
+        ctx.fillStyle = `rgba(224, 242, 254, ${Math.min(0.65, alphaBase * 1.6).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(head.x, head.y, 1.35, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 2. Real rain streaks / snowflakes ONLY around Open-Meteo stations currently reporting rain/snow
+    if (activePrecipStations.length > 0) {
+      for (let i = 0; i < precipDrops.length; i += 1) {
+        const drop = precipDrops[i];
+        const st = activePrecipStations[drop.stationIdx % activePrecipStations.length];
+        const isSnow = st.weatherType === 'snow';
+
+        if (advance) {
+          drop.phase += dt * (isSnow ? drop.speed * 0.42 : drop.speed);
+          if (drop.phase >= 1) {
+            drop.phase -= 1;
+            drop.offsetLat = randomRange(-0.9, 0.9);
+            drop.offsetLng = randomRange(-1.45, 1.45);
+          }
+        }
+
+        const anchor = map.latLngToContainerPoint([
+          st.lat + drop.offsetLat,
+          st.lng + drop.offsetLng,
+        ]);
+        if (
+          anchor.x < -20 ||
+          anchor.x > width + 20 ||
+          anchor.y < -20 ||
+          anchor.y > height + 20
+        ) {
+          continue;
+        }
+
+        const fallY = anchor.y + (drop.phase - 0.5) * 26;
+        const moveRad = (((st.windDirDeg ?? 250) + 180) * Math.PI) / 180;
+        const windTiltX = Math.sin(moveRad) * Math.min(8, (st.windSpeedKmh || 10) * 0.25);
+
+        if (isSnow) {
+          const driftX = anchor.x + windTiltX * drop.phase + Math.sin(drop.phase * 6.28) * 3;
+          ctx.fillStyle = 'rgba(240, 249, 255, 0.78)';
+          ctx.beginPath();
+          ctx.arc(driftX, fallY, Math.max(1.5, drop.sizePx * 0.16), 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.58)';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(anchor.x, fallY);
+          ctx.lineTo(anchor.x + windTiltX * 0.45, fallY + drop.sizePx * 0.72);
+          ctx.stroke();
+        }
+      }
+    }
+
+    ctx.restore();
+  };
+
+  const step = (nowMs: number) => {
+    if (isDestroyed) return;
+    if (!document.hidden && isVisible && !reducedMotion.matches) {
+      if (nowMs - lastDrawMs >= 32) {
+        drawFrame(nowMs, true);
+      }
+      rafId = window.requestAnimationFrame(step);
+    } else {
+      rafId = null;
+    }
+  };
+
+  const ensureRunning = () => {
+    if (isDestroyed) return;
+    if (reducedMotion.matches) {
+      drawFrame(performance.now(), false);
+      return;
+    }
+    if (!document.hidden && isVisible && rafId === null) {
+      lastDrawMs = performance.now();
+      rafId = window.requestAnimationFrame(step);
+    }
+  };
+
+  const onVisibilityOrMotion = () => {
+    if (document.hidden || !isVisible) {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    } else {
+      ensureRunning();
+    }
+  };
+
+  const observer =
+    typeof IntersectionObserver !== 'undefined'
+      ? new IntersectionObserver(
+          (entries) => {
+            isVisible = Boolean(entries[0]?.isIntersecting ?? true);
+            onVisibilityOrMotion();
+          },
+          { threshold: 0.05 }
+        )
+      : null;
+  if (observer) observer.observe(hostElement);
+
+  const onMapTransform = () => drawFrame(performance.now(), false);
+  map.on('move', onMapTransform);
+  map.on('zoom', onMapTransform);
+  document.addEventListener('visibilitychange', onVisibilityOrMotion);
+  reducedMotion.addEventListener?.('change', onVisibilityOrMotion);
+
+  ensureRunning();
+
+  return () => {
+    isDestroyed = true;
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (observer) observer.disconnect();
+    map.off('move', onMapTransform);
+    map.off('zoom', onMapTransform);
+    document.removeEventListener('visibilitychange', onVisibilityOrMotion);
+    reducedMotion.removeEventListener?.('change', onVisibilityOrMotion);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
   };
 }

@@ -188,11 +188,31 @@ function createEmptyWorkspace(tenantId) {
     swapScenarios: [],
     clients: [],
     invoices: [],
+    uitCodes: {},
+    fleetItems: [],
+    deletedFleetPlates: [],
+    fleetTechMap: {},
+    fleetVinsMap: {},
+    driversDocs: [],
+    masterSeeds: {},
     auditLog: [],
     driverMessages: {},
     driverCheckins: {},
     podFiles: [],
+    tripDocs: [],
     driverExpenses: [],
+    driverPortalSecurity: {
+      pinRequired: false,
+      pinsByTrailer: {
+        'BH 67 STS': '4667',
+        'BH 69 STS': '4669',
+        'BH 75 STS': '9675',
+        'BH 74 STS': '7426',
+        'BH 91 STS': '9116',
+        'BH 23 STS': '2305',
+        'BH 31 STS': '3187',
+      },
+    },
     offerLinks: [],
     exchangeMatches: [],
     outbox: [],
@@ -227,12 +247,21 @@ function loadWorkspace(dataDir, tenantId) {
   if (!raw) {
     return createEmptyWorkspace(safeId)
   }
+  const def = createEmptyWorkspace(safeId)
   return {
-    ...createEmptyWorkspace(safeId),
+    ...def,
     ...raw,
     tenantId: safeId,
+    driverPortalSecurity: {
+      ...def.driverPortalSecurity,
+      ...(raw.driverPortalSecurity || {}),
+      pinsByTrailer: {
+        ...(def.driverPortalSecurity?.pinsByTrailer || {}),
+        ...((raw.driverPortalSecurity && raw.driverPortalSecurity.pinsByTrailer) || {}),
+      },
+    },
     integrationSecrets: {
-      ...createEmptyWorkspace(safeId).integrationSecrets,
+      ...def.integrationSecrets,
       ...(raw.integrationSecrets || {}),
     },
   }
@@ -244,12 +273,15 @@ function buildPublicIntegrationStatus(ws) {
   const envResend = Boolean(process.env.RESEND_API_KEY)
   const envWhatsapp = Boolean(process.env.WHATSAPP_TOKEN)
   const envTimo = Boolean(process.env.TIMOCOM_API_KEY)
+  const envCargo123 = Boolean(process.env.CARGO123_API_KEY)
+  const envSmartBill = Boolean(process.env.SMARTBILL_API_TOKEN)
 
   return {
     cargoTrack: {
       configured: Boolean(s.cargoTrackToken || envCargo),
       url: s.cargoTrackUrl || process.env.CARGO_TRACK_API_URL || '',
       maskedToken: maskSecret(s.cargoTrackToken || process.env.CARGO_TRACK_API_TOKEN || ''),
+      tempSensorTrailerPlate: s.cargoTrackTempTrailer || 'BH 67 STS',
       lastSyncAt: ws.lastCargoTrackSyncAt || '',
       mode: s.cargoTrackToken || envCargo ? 'API Extern Configurat' : 'Corridor Live Simulator',
     },
@@ -261,11 +293,19 @@ function buildPublicIntegrationStatus(ws) {
     },
     burse: {
       timoComConfigured: Boolean(s.timoComApiKey || envTimo),
+      cargo123Configured: Boolean(s.cargo123ApiKey || envCargo123),
       transEuConfigured: Boolean(s.transEuApiKey),
       maskedTimoCom: maskSecret(s.timoComApiKey || process.env.TIMOCOM_API_KEY || ''),
+      masked123Cargo: maskSecret(s.cargo123ApiKey || process.env.CARGO123_API_KEY || ''),
       maskedTransEu: maskSecret(s.transEuApiKey || ''),
       lastScanAt: ws.lastExchangeScanAt || '',
       matchesCount: Array.isArray(ws.exchangeMatches) ? ws.exchangeMatches.length : 0,
+    },
+    smartBill: {
+      configured: Boolean(s.smartBillToken || envSmartBill),
+      email: s.smartBillEmail || '',
+      series: s.smartBillSeries || 'BTS',
+      maskedToken: maskSecret(s.smartBillToken || process.env.SMARTBILL_API_TOKEN || ''),
     },
     notificari: {
       emailConfigured: Boolean(s.resendApiKey || envResend),
@@ -409,16 +449,75 @@ function stripRevenueFromItem(item) {
   return rest
 }
 
-function toClientWorkspacePayload(ws, userRole = 'ADMIN') {
+function toClientWorkspacePayload(ws, userRole = 'ADMIN', driverTrailerId = '') {
   const { integrationSecrets: _hidden, ...rest } = ws
   if (userRole === 'SOFER') {
+    const scopeKey = normalizeTrailerKey(driverTrailerId)
+    const matchedTrailer = (rest.trailers || []).find(
+      (t) => normalizeTrailerKey(t.id) === scopeKey
+    )
+    const tractorKey = matchedTrailer
+      ? normalizeTrailerKey(String(matchedTrailer.tractorId || '').split(' (')[0])
+      : ''
+
+    const scopedFleetItems = (Array.isArray(rest.fleetItems) ? rest.fleetItems : [])
+      .filter((item) => {
+        if (!scopeKey) return false
+        const pKey = normalizeTrailerKey(item.plate)
+        const linkedKey = normalizeTrailerKey(item.linkedTrailerId)
+        return pKey === scopeKey || (tractorKey && pKey === tractorKey) || linkedKey === scopeKey
+      })
+      .map(({ leasingContract: _lc, ...safeItem }) => safeItem)
+
+    const scopedDriversDocs = (Array.isArray(rest.driversDocs) ? rest.driversDocs : []).filter(
+      (drv) => {
+        if (!scopeKey) return false
+        const asmKey = normalizeTrailerKey(drv.assignedAssembly)
+        return asmKey.includes(scopeKey) || (tractorKey && asmKey.includes(tractorKey))
+      }
+    )
+
+    const scopedFleetTech = {}
+    if (rest.fleetTechMap && typeof rest.fleetTechMap === 'object') {
+      for (const [k, v] of Object.entries(rest.fleetTechMap)) {
+        if (!scopeKey || normalizeTrailerKey(k) === scopeKey) {
+          scopedFleetTech[k] = v
+        }
+      }
+    }
+
+    const scopedFleetVins = {}
+    if (rest.fleetVinsMap && typeof rest.fleetVinsMap === 'object') {
+      for (const [k, v] of Object.entries(rest.fleetVinsMap)) {
+        if (!scopeKey || normalizeTrailerKey(k) === scopeKey) {
+          scopedFleetVins[k] = v
+        }
+      }
+    }
+
+    const scopedTripDocs = (Array.isArray(rest.tripDocs) ? rest.tripDocs : []).filter((doc) => {
+      if (!scopeKey || doc.dispatchOnly) return false
+      const dKey = normalizeTrailerKey(doc.trailerId)
+      return dKey === scopeKey
+    })
+
     return {
       ...rest,
       invoices: [],
+      uitCodes: {},
       proposals: [],
       clients: [],
       exchangeMatches: [],
       outbox: [],
+      fleetItems: scopedFleetItems,
+      driversDocs: scopedDriversDocs,
+      fleetTechMap: scopedFleetTech,
+      fleetVinsMap: scopedFleetVins,
+      tripDocs: scopedTripDocs,
+      driverPortalSecurity: {
+        pinRequired: Boolean(rest.driverPortalSecurity?.pinRequired),
+        pinsByTrailer: {},
+      },
       planningCards: Array.isArray(rest.planningCards)
         ? rest.planningCards.map(stripRevenueFromItem)
         : [],
@@ -558,8 +657,9 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
   const [reqPath, rawQuery = ''] = rawUrl.split('?')
 
   const isPublicOfferApi = reqPath.startsWith('/api/public/offer')
+  const isPublicDriverApi = reqPath.startsWith('/api/public/driver-')
   const isTmsApi = reqPath.startsWith('/api/tms/')
-  if (!isPublicOfferApi && !isTmsApi) {
+  if (!isPublicOfferApi && !isPublicDriverApi && !isTmsApi) {
     return false
   }
 
@@ -723,7 +823,71 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
   }
 
   // =========================================================================
-  // B. PROTECTED DRIVER POD & EXPENSE RECEIPT DOWNLOAD
+  // A2. PUBLIC DRIVER PORTAL PIN CHECK (`/api/public/driver-portal-status`, `/api/public/driver-verify-pin`)
+  // =========================================================================
+  if (req.method === 'GET' && reqPath === '/api/public/driver-portal-status') {
+    const tenantId = sanitizeSafeSlug(queryParams.get('tenantId') || 'blue-trans')
+    const plate = String(queryParams.get('plate') || '').trim()
+    const ws = loadWorkspace(dataDir, tenantId)
+    sendJson(res, 200, {
+      ok: true,
+      pinRequired: Boolean(ws.driverPortalSecurity?.pinRequired),
+      plate,
+    })
+    return true
+  }
+
+  if (req.method === 'POST' && reqPath === '/api/public/driver-verify-pin') {
+    void (async () => {
+      try {
+        const body = await readJsonBody(req)
+        const tenantId = sanitizeSafeSlug(body.tenantId || 'blue-trans')
+        const plate = String(body.plate || '').trim()
+        const pin = String(body.pin || '').trim()
+        const ws = loadWorkspace(dataDir, tenantId)
+        const sec = ws.driverPortalSecurity || { pinRequired: false, pinsByTrailer: {} }
+        if (!sec.pinRequired) {
+          sendJson(res, 200, { ok: true, unlocked: true, plate })
+          return
+        }
+        const pinsMap = sec.pinsByTrailer || {}
+        const plateKey = normalizeTrailerKey(plate)
+        if (plateKey) {
+          const entry = Object.entries(pinsMap).find(
+            ([k]) => normalizeTrailerKey(k) === plateKey
+          )
+          const expectedPin = entry ? String(entry[1] || '').trim() : ''
+          if (!expectedPin || pin !== expectedPin) {
+            sendJson(res, 401, {
+              ok: false,
+              error: 'Cod PIN incorect. Solicită codul de cabină de la Dispecerat.',
+            })
+            return
+          }
+          sendJson(res, 200, { ok: true, unlocked: true, plate: entry ? entry[0] : plate })
+          return
+        }
+        const matched = Object.entries(pinsMap).find(([, v]) => String(v || '').trim() === pin)
+        if (!matched) {
+          sendJson(res, 401, {
+            ok: false,
+            error: 'Cod PIN incorect pentru niciun camion.',
+          })
+          return
+        }
+        sendJson(res, 200, { ok: true, unlocked: true, plate: matched[0] })
+      } catch (err) {
+        sendJson(res, err?.statusCode || 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare verificare PIN.',
+        })
+      }
+    })()
+    return true
+  }
+
+  // =========================================================================
+  // B. PROTECTED DRIVER POD, EXPENSE & DISPATCH TRIP DOC DOWNLOAD
   // =========================================================================
   if (
     (req.method === 'GET' || req.method === 'HEAD') &&
@@ -760,6 +924,37 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
       authErrorMsg: 'Autentificare necesară pentru vizualizare bon/document.',
       invalidMsg: 'Nume fișier cheltuială invalid.',
       notFoundMsg: 'Fișierul atașat nu există.',
+    })
+  }
+
+  if (
+    (req.method === 'GET' || req.method === 'HEAD') &&
+    reqPath.startsWith('/api/tms/trip-doc/')
+  ) {
+    const tokenHint = String(queryParams.get('token') || '').trim()
+    const checkSession = authenticateApiRequest(req, authDbPath, tokenHint)
+    if (checkSession?.user?.role === 'SOFER') {
+      const requestedName = decodeURIComponent(reqPath.slice('/api/tms/trip-doc/'.length) || '').trim()
+      const tenantIdHint = sanitizeSafeSlug(queryParams.get('tenantId') || 'blue-trans')
+      const wsCheck = loadWorkspace(dataDir, tenantIdHint)
+      const docMeta = (wsCheck.tripDocs || []).find((d) => d.fileName === requestedName)
+      if (docMeta?.dispatchOnly) {
+        sendJson(res, 403, { ok: false, error: 'Document confidențial destinat exclusiv dispeceratului.' })
+        return true
+      }
+    }
+    return serveDriverUploadedFile({
+      req,
+      res,
+      reqPath,
+      prefix: '/api/tms/trip-doc/',
+      subDir: 'trip-docs',
+      queryParams,
+      dataDir,
+      authDbPath,
+      authErrorMsg: 'Autentificare necesară pentru descărcarea documentului de cursă.',
+      invalidMsg: 'Nume document cursă invalid.',
+      notFoundMsg: 'Documentul de cursă nu există.',
     })
   }
 
@@ -892,7 +1087,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
       ok: true,
       tenant: activeTenant,
       tenants,
-      workspace: toClientWorkspacePayload(ws, session.user.role),
+      workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
     })
     return true
   }
@@ -947,6 +1142,9 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           'swapScenarios',
           'clients',
           'invoices',
+          'fleetItems',
+          'deletedFleetPlates',
+          'driversDocs',
           'auditLog',
         ]
         for (const k of allowedKeys) {
@@ -954,11 +1152,23 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
             ws[k] = patch[k]
           }
         }
-        if (patch.driverMessages && typeof patch.driverMessages === 'object') {
-          ws.driverMessages = patch.driverMessages
+        const allowedObjectMaps = [
+          'driverMessages',
+          'driverCheckins',
+          'uitCodes',
+          'fleetTechMap',
+          'fleetVinsMap',
+        ]
+        for (const mapKey of allowedObjectMaps) {
+          if (patch[mapKey] && typeof patch[mapKey] === 'object' && !Array.isArray(patch[mapKey])) {
+            ws[mapKey] = patch[mapKey]
+          }
         }
-        if (patch.driverCheckins && typeof patch.driverCheckins === 'object') {
-          ws.driverCheckins = patch.driverCheckins
+        if (patch.masterSeeds && typeof patch.masterSeeds === 'object' && !Array.isArray(patch.masterSeeds)) {
+          ws.masterSeeds = {
+            ...(ws.masterSeeds || {}),
+            ...patch.masterSeeds,
+          }
         }
 
         ws.initialized = true
@@ -1182,7 +1392,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
         sendJson(res, 200, {
           ok: true,
           pod: podRecord,
-          workspace: toClientWorkspacePayload(ws, session.user.role),
+          workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
         })
       } catch (err) {
         sendJson(res, err?.statusCode || 500, {
@@ -1304,7 +1514,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
         sendJson(res, 200, {
           ok: true,
           expense: expenseRecord,
-          workspace: toClientWorkspacePayload(ws, session.user.role),
+          workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
         })
       } catch (err) {
         sendJson(res, err?.statusCode || 500, {
@@ -1350,7 +1560,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
         sendJson(res, 200, {
           ok: true,
           expense: updated,
-          workspace: toClientWorkspacePayload(ws, session.user.role),
+          workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
         })
       } catch (err) {
         sendJson(res, 500, {
@@ -1405,12 +1615,196 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
         })
         sendJson(res, 200, {
           ok: true,
-          workspace: toClientWorkspacePayload(ws, session.user.role),
+          workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
         })
       } catch (err) {
         sendJson(res, 500, {
           ok: false,
           error: err instanceof Error ? err.message : 'Eroare ștergere cheltuială.',
+        })
+      }
+    })()
+    return true
+  }
+
+  // 6E. Dispatch -> Driver Operational Documents (`COMANDA`, `AVIZ`, `AUTORIZATIE`, `RAMPA`, `ALTUL`)
+  if (req.method === 'POST' && reqPath === '/api/tms/trip-doc') {
+    if (session.user.role === 'SOFER') {
+      sendJson(res, 403, { ok: false, error: 'Doar dispeceratul poate atașa comenzi / avize către cabină.' })
+      return true
+    }
+    void (async () => {
+      try {
+        const body = await readJsonBody(req, 16 * 1024 * 1024)
+        const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const trailerId = String(body.trailerId || '').trim()
+        const tripRef = String(body.tripRef || '').trim()
+        const title = String(body.title || '').trim() || String(body.fileName || 'Document cursă')
+        const rawKind = String(body.docKind || 'COMANDA').toUpperCase()
+        const validKinds = new Set(['COMANDA', 'COMANDA_CLIENT', 'AVIZ', 'AUTORIZATIE', 'RAMPA', 'ALTUL'])
+        const docKind = validKinds.has(rawKind) ? rawKind : 'COMANDA'
+        const dispatchOnly =
+          body.dispatchOnly !== undefined
+            ? Boolean(body.dispatchOnly)
+            : docKind === 'COMANDA_CLIENT'
+
+        if (!trailerId) {
+          sendJson(res, 400, { ok: false, error: 'Selectează camionul/remorca destinație.' })
+          return
+        }
+
+        const saved = saveValidatedDriverUpload({
+          dataDir,
+          subDir: 'trip-docs',
+          tenantId,
+          rawFileName: body.fileName,
+          fallbackName: 'comanda-transport.pdf',
+          base64: body.base64,
+        })
+
+        const ws = loadWorkspace(dataDir, tenantId)
+        const docRecord = {
+          id: `tdoc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          trailerId,
+          tripRef,
+          docKind,
+          title,
+          fileName: saved.storedName,
+          displayName: saved.safeOriginal,
+          mimeType: saved.mimeType,
+          sizeBytes: saved.sizeBytes,
+          dispatchOnly,
+          uploadedBy: session.user.name,
+          uploadedAt: new Date().toISOString(),
+        }
+        ws.tripDocs = [docRecord, ...(ws.tripDocs || [])].slice(0, 150)
+        ws.auditLog = [
+          {
+            id: `a-${Date.now()}`,
+            at: new Date().toISOString(),
+            who: session.user.name,
+            action: `Document Dispecerat → Șofer (${trailerId} · ${docKind}): ${title}`,
+          },
+          ...(ws.auditLog || []),
+        ].slice(0, 200)
+        ws.rev = Number(ws.rev || 0) + 1
+        ws.updatedBy = session.user.name
+        saveWorkspace(dataDir, ws)
+
+        broadcastTenantUpdate(tenantId, {
+          type: 'trip-doc-uploaded',
+          rev: ws.rev,
+          trailerId,
+          updatedBy: session.user.name,
+        })
+
+        sendJson(res, 201, {
+          ok: true,
+          doc: docRecord,
+          workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+        })
+      } catch (err) {
+        sendJson(res, err?.statusCode || 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare atașare document cursă.',
+        })
+      }
+    })()
+    return true
+  }
+
+  if (req.method === 'POST' && reqPath === '/api/tms/trip-doc-delete') {
+    if (!['ADMIN', 'DISPECER'].includes(session.user.role)) {
+      sendJson(res, 403, { ok: false, error: 'Acces restricționat.' })
+      return true
+    }
+    void (async () => {
+      try {
+        const body = await readJsonBody(req)
+        const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const id = String(body.id || '').trim()
+        const ws = loadWorkspace(dataDir, tenantId)
+        const target = (ws.tripDocs || []).find((d) => d.id === id)
+        if (!target) {
+          sendJson(res, 404, { ok: false, error: 'Documentul nu mai există.' })
+          return
+        }
+        ws.tripDocs = (ws.tripDocs || []).filter((d) => d.id !== id)
+        ws.rev = Number(ws.rev || 0) + 1
+        ws.updatedBy = session.user.name
+        saveWorkspace(dataDir, ws)
+        broadcastTenantUpdate(tenantId, {
+          type: 'trip-doc-deleted',
+          rev: ws.rev,
+          updatedBy: session.user.name,
+        })
+        sendJson(res, 200, {
+          ok: true,
+          workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+        })
+      } catch (err) {
+        sendJson(res, 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare ștergere document.',
+        })
+      }
+    })()
+    return true
+  }
+
+  // 6F. Driver Portal Security (PIN Lock Toggle + Per-Truck PIN Config)
+  if (req.method === 'POST' && reqPath === '/api/tms/driver-portal-security') {
+    if (!['ADMIN', 'DISPECER'].includes(session.user.role)) {
+      sendJson(res, 403, { ok: false, error: 'Acces restricționat pentru configurarea PIN-urilor.' })
+      return true
+    }
+    void (async () => {
+      try {
+        const body = await readJsonBody(req)
+        const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const ws = loadWorkspace(dataDir, tenantId)
+        const curSec = ws.driverPortalSecurity || { pinRequired: false, pinsByTrailer: {} }
+        const nextPinRequired =
+          typeof body.pinRequired === 'boolean' ? body.pinRequired : curSec.pinRequired
+        const nextPins = { ...(curSec.pinsByTrailer || {}) }
+        if (body.pinsByTrailer && typeof body.pinsByTrailer === 'object' && !Array.isArray(body.pinsByTrailer)) {
+          for (const [k, v] of Object.entries(body.pinsByTrailer)) {
+            const cleanPin = String(v || '').replace(/[^0-9A-Za-z]/g, '').slice(0, 8)
+            if (cleanPin.length >= 4) {
+              nextPins[String(k)] = cleanPin
+            }
+          }
+        }
+        ws.driverPortalSecurity = {
+          pinRequired: nextPinRequired,
+          pinsByTrailer: nextPins,
+        }
+        ws.auditLog = [
+          {
+            id: `a-${Date.now()}`,
+            at: new Date().toISOString(),
+            who: session.user.name,
+            action: `Securitate Portal Șofer actualizată (PIN obligatoriu: ${nextPinRequired ? 'DA' : 'NU'})`,
+          },
+          ...(ws.auditLog || []),
+        ].slice(0, 200)
+        ws.rev = Number(ws.rev || 0) + 1
+        ws.updatedBy = session.user.name
+        saveWorkspace(dataDir, ws)
+        broadcastTenantUpdate(tenantId, {
+          type: 'driver-security-updated',
+          rev: ws.rev,
+          updatedBy: session.user.name,
+        })
+        sendJson(res, 200, {
+          ok: true,
+          driverPortalSecurity: ws.driverPortalSecurity,
+          workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+        })
+      } catch (err) {
+        sendJson(res, 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare configurare securitate Portal Șofer.',
         })
       }
     })()
@@ -1516,7 +1910,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
 
         sendJson(res, 200, {
           ok: true,
-          workspace: toClientWorkspacePayload(ws, session.user.role),
+          workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
         })
       } catch (err) {
         sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare acțiune șofer.' })
@@ -1546,10 +1940,15 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
         const editableFields = [
           'cargoTrackUrl',
           'cargoTrackToken',
+          'cargoTrackTempTrailer',
           'tachoApiUrl',
           'tachoToken',
           'timoComApiKey',
+          'cargo123ApiKey',
           'transEuApiKey',
+          'smartBillEmail',
+          'smartBillToken',
+          'smartBillSeries',
           'resendApiKey',
           'senderEmail',
           'whatsappToken',
@@ -1661,7 +2060,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
     return true
   }
 
-  // 10. Freight Exchanges Scanner (TimoCom / Trans.eu Corridor Matching)
+  // 10. Freight Exchanges Scanner (TimoCom / 123Cargo Corridor Matching)
   if (req.method === 'POST' && reqPath === '/api/tms/integrations/scan-exchanges') {
     void (async () => {
       try {
@@ -1673,7 +2072,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
         ws.exchangeMatches = exchangeMatches
         ws.lastExchangeScanAt = new Date().toISOString()
         ws.rev = Number(ws.rev || 0) + 1
-        ws.updatedBy = 'Scanner Burse (TimoCom / Trans.eu)'
+        ws.updatedBy = 'Scanner Burse (TimoCom / 123Cargo)'
         saveWorkspace(dataDir, ws)
 
         broadcastTenantUpdate(tenantId, {

@@ -148,7 +148,11 @@ export interface SmartGroupageMatch {
   id: string;
   targetTrailerId: string;
   targetSegmentLabel: string;
-  sourceType: 'Comandă Internă' | 'Client Recurent' | 'Bursă (TimoCom / Trans.eu)';
+  sourceType:
+    | 'Comandă Internă'
+    | 'Client Recurent'
+    | 'Bursă (TimoCom / 123Cargo)'
+    | 'Bursă (TimoCom / Trans.eu)';
   clientName: string;
   pickupCity: string;
   pickupCountry: string;
@@ -1148,7 +1152,7 @@ export const SMART_GROUPAGE_MATCHES: SmartGroupageMatch[] = [
     id: 'match-3',
     targetTrailerId: 'BH 69 STS',
     targetSegmentLabel: 'München (🇩🇪 DE) → Frankfurt (🇩🇪 DE) → Almere (🇳🇱 NL)',
-    sourceType: 'Bursă (TimoCom / Trans.eu)',
+    sourceType: 'Bursă (TimoCom / 123Cargo)',
     clientName: 'Bayernland Dairy Logistics',
     pickupCity: 'München (Ost)',
     pickupCountry: 'DE',

@@ -64,6 +64,35 @@ export interface DriverExpenseRecord {
   createdBy: string;
 }
 
+export type TripDocKind =
+  | 'COMANDA'
+  | 'COMANDA_CLIENT'
+  | 'AVIZ'
+  | 'AUTORIZATIE'
+  | 'RAMPA'
+  | 'ALTUL';
+
+export interface TripDocRecord {
+  id: string;
+  trailerId: string;
+  tripRef?: string;
+  docKind: TripDocKind;
+  title: string;
+  fileName: string;
+  displayName: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedBy: string;
+  uploadedAt: string;
+  dispatchOnly?: boolean;
+  localDataUrl?: string;
+}
+
+export interface DriverPortalSecurityConfig {
+  pinRequired: boolean;
+  pinsByTrailer: Record<string, string>;
+}
+
 export interface OfferLinkRecord {
   token: string;
   trailerId: string;
@@ -92,6 +121,7 @@ export interface IntegrationStatusPayload {
     configured: boolean;
     url: string;
     maskedToken: string;
+    tempSensorTrailerPlate?: string;
     lastSyncAt: string;
     mode: string;
   };
@@ -103,11 +133,19 @@ export interface IntegrationStatusPayload {
   };
   burse: {
     timoComConfigured: boolean;
+    cargo123Configured?: boolean;
     transEuConfigured: boolean;
     maskedTimoCom: string;
+    masked123Cargo?: string;
     maskedTransEu: string;
     lastScanAt: string;
     matchesCount: number;
+  };
+  smartBill?: {
+    configured: boolean;
+    email: string;
+    series: string;
+    maskedToken: string;
   };
   notificari: {
     emailConfigured: boolean;
@@ -138,11 +176,27 @@ export interface TmsWorkspacePayload {
   swapScenarios: TrailerSwapScenario[];
   clients: Array<Record<string, unknown>>;
   invoices: Array<Record<string, unknown>>;
+  uitCodes?: Record<string, string>;
+  fleetItems?: Array<Record<string, unknown>>;
+  deletedFleetPlates?: string[];
+  fleetTechMap?: Record<string, Record<string, unknown>>;
+  fleetVinsMap?: Record<string, Record<string, unknown>>;
+  driversDocs?: Array<Record<string, unknown>>;
+  masterSeeds?: {
+    fleet?: boolean;
+    tech?: boolean;
+    vins?: boolean;
+    drivers?: boolean;
+    clients?: boolean;
+    invoices?: boolean;
+  };
   auditLog: Array<{ id: string; at: string; who: string; action: string }>;
   driverMessages: Record<string, Array<{ id: string; from: 'driver' | 'admin'; text: string; time: string }>>;
   driverCheckins: Record<string, boolean>;
   podFiles: PodFileRecord[];
+  tripDocs?: TripDocRecord[];
   driverExpenses?: DriverExpenseRecord[];
+  driverPortalSecurity?: DriverPortalSecurityConfig;
   offerLinks: OfferLinkRecord[];
   exchangeMatches: SmartGroupageMatch[];
   outbox: OutboxEntry[];
@@ -493,6 +547,90 @@ export async function apiCreateTenant(
     method: 'POST',
     headers: authHeaders(authToken),
     body: JSON.stringify(payload),
+  });
+  return res.json();
+}
+
+export function buildTripDocFileUrl(
+  fileName?: string,
+  tenantId = 'blue-trans',
+  authToken = ''
+): string {
+  if (!fileName) return '';
+  return `/api/tms/trip-doc/${encodeURIComponent(fileName)}?tenantId=${encodeURIComponent(tenantId)}&token=${encodeURIComponent(authToken)}`;
+}
+
+export async function apiFetchDriverPortalStatus(
+  tenantId: string,
+  plate: string
+): Promise<{ ok: boolean; pinRequired?: boolean; plate?: string }> {
+  const res = await fetch(
+    `/api/public/driver-portal-status?tenantId=${encodeURIComponent(tenantId)}&plate=${encodeURIComponent(plate)}`
+  );
+  return res.json();
+}
+
+export async function apiVerifyDriverPortalPin(
+  tenantId: string,
+  plate: string,
+  pin: string
+): Promise<{ ok: boolean; unlocked?: boolean; plate?: string; error?: string }> {
+  const res = await fetch('/api/public/driver-verify-pin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tenantId, plate, pin }),
+  });
+  return res.json();
+}
+
+export async function apiSaveDriverPortalSecurity(
+  authToken: string,
+  tenantId: string,
+  payload: { pinRequired?: boolean; pinsByTrailer?: Record<string, string> }
+): Promise<{
+  ok: boolean;
+  driverPortalSecurity?: DriverPortalSecurityConfig;
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/driver-portal-security', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiUploadTripDoc(
+  authToken: string,
+  tenantId: string,
+  payload: {
+    trailerId: string;
+    tripRef?: string;
+    docKind: TripDocKind;
+    title: string;
+    fileName: string;
+    base64: string;
+    dispatchOnly?: boolean;
+  }
+): Promise<{ ok: boolean; doc?: TripDocRecord; workspace?: TmsWorkspacePayload; error?: string }> {
+  const res = await fetch('/api/tms/trip-doc', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiDeleteTripDoc(
+  authToken: string,
+  tenantId: string,
+  id: string
+): Promise<{ ok: boolean; workspace?: TmsWorkspacePayload; error?: string }> {
+  const res = await fetch('/api/tms/trip-doc-delete', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, id }),
   });
   return res.json();
 }

@@ -36,6 +36,7 @@ import {
   BulkDeleteConfirmModal,
   CheckboxTh,
   ExportExcelButton,
+  ImportSpreadsheetButton,
   ListPaginationBar,
   SortableTh,
   TAHOE_CELL_BORDER_STYLE,
@@ -85,6 +86,7 @@ import {
   VehicleDossierModal,
   MasinileMeleFleetBoard,
 } from './FleetVinAndDossierModal';
+import { SpreadsheetImportModal } from './SpreadsheetImportModal';
 import {
   ExpiryCalendarField,
   extractIsoDateFromText,
@@ -103,6 +105,24 @@ interface TmsOperationsViewProps {
   podFiles?: PodFileRecord[];
   driverExpenses?: DriverExpenseRecord[];
   outbox?: OutboxEntry[];
+  fleetItems?: MasinileMeleItem[];
+  onFleetItemsChange?: (
+    nextItems: MasinileMeleItem[],
+    auditReason?: string,
+    plateDelta?: { removed?: string[]; restored?: string[] }
+  ) => void;
+  fleetTechMap?: Record<string, ExtendedFleetTechRecord>;
+  onFleetTechMapChange?: (next: Record<string, ExtendedFleetTechRecord>, auditReason?: string) => void;
+  fleetVinsMap?: Record<string, FleetVinPair>;
+  onFleetVinsMapChange?: (next: Record<string, FleetVinPair>) => void;
+  driversList?: DriverDocumentRecord[];
+  onDriversListChange?: (next: DriverDocumentRecord[], auditReason?: string) => void;
+  clientsList?: SavedClientRecord[];
+  onClientsListChange?: (next: SavedClientRecord[], auditReason?: string) => void;
+  invoices?: InvoiceRecord[];
+  onInvoicesChange?: (next: InvoiceRecord[], auditReason?: string) => void;
+  uitCodes?: Record<string, string>;
+  onUitCodesChange?: (next: Record<string, string>) => void;
   onSwitchTenant?: (tenantId: string) => void;
   onTenantsUpdated?: (tenants: TenantInfo[]) => void;
   onIntegrationUpdated?: (status: IntegrationStatusPayload) => void;
@@ -132,9 +152,9 @@ export interface ExtendedFleetTechRecord {
   tachoCalibrationExpiry: string;
 }
 
-const FLEET_TECH_STORAGE_KEY = 'bluetrans_tms_fleet_tech_v3';
+export const FLEET_TECH_STORAGE_KEY = 'bluetrans_tms_fleet_tech_v3';
 
-const DEFAULT_FLEET_TECH: Record<string, ExtendedFleetTechRecord> = {
+export const DEFAULT_FLEET_TECH: Record<string, ExtendedFleetTechRecord> = {
   'BH 67 STS': {
     trailerId: 'BH 67 STS',
     tractorPlate: 'BH 46 STS',
@@ -264,9 +284,33 @@ export interface DriverDocumentRecord {
   remainingWeeklyHours: number;
 }
 
-const DRIVERS_DOCS_STORAGE_KEY = 'bluetrans_tms_drivers_docs_v3';
+export const DRIVERS_DOCS_STORAGE_KEY = 'bluetrans_tms_drivers_docs_v3';
 
-interface InvoiceRecord {
+export function buildDefaultDriverRecords(trailers: readonly TrailerUnit[]): DriverDocumentRecord[] {
+  return trailers.map((t, idx) => {
+    const trPlate = t.tractorId.split(' (')[0];
+    const pair = trPlate !== t.id ? `${trPlate} + ${t.id}` : t.id;
+    return {
+      id: `drv-${t.id}`,
+      name: t.driver2 ? `${t.driver1.name} + ${t.driver2.name}` : t.driver1.name,
+      phone: t.driver1.phone,
+      assignedAssembly: pair,
+      licenseCategories: t.id.includes('EXP') ? 'Cat. B, C, C+E' : 'Cat. B, C, C+E (TIR)',
+      licenseExpiry: `1${(idx % 8) + 1}.05.2029`,
+      cpiCpcCertExpiry: `2${(idx % 7) + 1}.11.2028 (CPI/CPC Marfă)`,
+      tachoCardExpiry: `1${(idx % 6) + 2}.08.2028 (Card G2V2)`,
+      medicalPsychExpiry: `0${(idx % 8) + 1}.04.2027 (Apt Medical/Psiho)`,
+      availabilityStatus:
+        t.driver1.tachoStatus === 'Pauză / Odihnă'
+          ? 'Pauză 45m / Odihnă'
+          : 'În cursă activă',
+      remainingDailyHours: t.driver1.remainingDailyDriveHours,
+      remainingWeeklyHours: t.driver1.remainingWeeklyDriveHours,
+    };
+  });
+}
+
+export interface InvoiceRecord {
   invoiceNo: string;
   client: string;
   tripRef: string;
@@ -280,7 +324,7 @@ interface InvoiceRecord {
   status: 'Achitată' | 'Emisă (Scadentă 30 zile)' | 'Gata de facturare (CMR Semnat)';
 }
 
-const INITIAL_INVOICES: InvoiceRecord[] = [
+export const INITIAL_INVOICES: InvoiceRecord[] = [
   {
     invoiceNo: 'BTS-2026-4418',
     client: 'Unilever + Agrana Fruit (Grupaj Bi-Temp)',
@@ -335,6 +379,11 @@ const INITIAL_INVOICES: InvoiceRecord[] = [
   },
 ];
 
+export const INITIAL_UIT_CODES: Record<string, string> = {
+  'BTS-2026-4418': 'UIT-261109-4821A',
+  'BTS-2026-4420': 'UIT-261110-4818B',
+};
+
 export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
   trailers,
   subTab,
@@ -347,6 +396,20 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
   podFiles = [],
   driverExpenses = [],
   outbox = [],
+  fleetItems: controlledFleetItems,
+  onFleetItemsChange,
+  fleetTechMap: controlledFleetTechMap,
+  onFleetTechMapChange,
+  fleetVinsMap: controlledFleetVinsMap,
+  onFleetVinsMapChange,
+  driversList: controlledDriversList,
+  onDriversListChange,
+  clientsList: controlledClientsList,
+  onClientsListChange,
+  invoices: controlledInvoices,
+  onInvoicesChange,
+  uitCodes: controlledUitCodes,
+  onUitCodesChange,
   onSwitchTenant,
   onTenantsUpdated,
   onIntegrationUpdated,
@@ -368,17 +431,23 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     return 'fleet';
   });
 
-  const [uitCodes, setUitCodes] = useState<Record<string, string>>({
-    'BTS-2026-4418': 'UIT-261109-4821A',
-    'BTS-2026-4420': 'UIT-261110-4818B',
-  });
+  const [localUitCodes, setLocalUitCodes] = useState<Record<string, string>>(INITIAL_UIT_CODES);
+  const uitCodes = controlledUitCodes ?? localUitCodes;
+  const commitUitCodes = (next: Record<string, string>) => {
+    if (!controlledUitCodes) setLocalUitCodes(next);
+    onUitCodesChange?.(next);
+  };
   const [apiCfgForm, setApiCfgForm] = useState({
     cargoTrackUrl: '',
     cargoTrackToken: '',
+    cargoTrackTempTrailer: '',
     tachoUrl: '',
     tachoToken: '',
-    timoComKey: '',
-    transEuKey: '',
+    timoComApiKey: '',
+    cargo123ApiKey: '',
+    smartBillEmail: '',
+    smartBillToken: '',
+    smartBillSeries: '',
     resendApiKey: '',
     senderEmail: '',
     whatsappToken: '',
@@ -422,8 +491,8 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
             ? fleetSubSection
             : 'fleet';
 
-  // 1. Fleet Technical Specs State (persisted in localStorage)
-  const [fleetTechMap, setFleetTechMap] = useState<
+  // 1. Fleet Technical Specs State (persisted on server + localStorage mirror)
+  const [localFleetTechMap, setLocalFleetTechMap] = useState<
     Record<string, ExtendedFleetTechRecord>
   >(() => {
     try {
@@ -434,9 +503,22 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     }
     return DEFAULT_FLEET_TECH;
   });
+  const fleetTechMap = controlledFleetTechMap ?? localFleetTechMap;
+  const commitFleetTech = (
+    next: Record<string, ExtendedFleetTechRecord>,
+    auditReason?: string
+  ) => {
+    if (!controlledFleetTechMap) setLocalFleetTechMap(next);
+    try {
+      localStorage.setItem(FLEET_TECH_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    onFleetTechMapChange?.(next, auditReason);
+  };
 
-  // 1b. Fleet VIN & OEM Color State (persisted in localStorage)
-  const [fleetVinsMap, setFleetVinsMap] = useState<
+  // 1b. Fleet VIN & OEM Color State (persisted on server + localStorage mirror)
+  const [localFleetVinsMap, setLocalFleetVinsMap] = useState<
     Record<string, FleetVinPair>
   >(() => {
     try {
@@ -447,6 +529,16 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     }
     return FLEET_VIN_DATABASE;
   });
+  const fleetVinsMap = controlledFleetVinsMap ?? localFleetVinsMap;
+  const commitFleetVins = (next: Record<string, FleetVinPair>) => {
+    if (!controlledFleetVinsMap) setLocalFleetVinsMap(next);
+    try {
+      localStorage.setItem('bluetrans_tms_fleet_vins_v3', JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    onFleetVinsMapChange?.(next);
+  };
 
   const [selectedDossier, setSelectedDossier] = useState<{
     trailerId: string;
@@ -457,42 +549,29 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
   const [editingTechRecord, setEditingTechRecord] =
     useState<ExtendedFleetTechRecord | null>(null);
 
-  // 2. Drivers & Documents State (persisted in localStorage)
-  const buildDefaultDrivers = (): DriverDocumentRecord[] =>
-    trailers.map((t, idx) => {
-      const trPlate = t.tractorId.split(' (')[0];
-      const pair = trPlate !== t.id ? `${trPlate} + ${t.id}` : t.id;
-      return {
-        id: `drv-${t.id}`,
-        name: t.driver2 ? `${t.driver1.name} + ${t.driver2.name}` : t.driver1.name,
-        phone: t.driver1.phone,
-        assignedAssembly: pair,
-        licenseCategories: t.id.includes('EXP') ? 'Cat. B, C, C+E' : 'Cat. B, C, C+E (TIR)',
-        licenseExpiry: `1${(idx % 8) + 1}.05.2029`,
-        cpiCpcCertExpiry: `2${(idx % 7) + 1}.11.2028 (CPI/CPC Marfă)`,
-        tachoCardExpiry: `1${(idx % 6) + 2}.08.2028 (Card G2V2)`,
-        medicalPsychExpiry: `0${(idx % 8) + 1}.04.2027 (Apt Medical/Psiho)`,
-        availabilityStatus:
-          t.driver1.tachoStatus === 'Pauză / Odihnă'
-            ? 'Pauză 45m / Odihnă'
-            : 'În cursă activă',
-        remainingDailyHours: t.driver1.remainingDailyDriveHours,
-        remainingWeeklyHours: t.driver1.remainingWeeklyDriveHours,
-      };
-    });
-
-  const [driversList, setDriversList] = useState<DriverDocumentRecord[]>(() => {
+  // 2. Drivers & Documents State (persisted on server + localStorage mirror)
+  const [localDriversList, setLocalDriversList] = useState<DriverDocumentRecord[]>(() => {
     try {
       const saved = localStorage.getItem(DRIVERS_DOCS_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       }
     } catch {
       // ignore
     }
-    return buildDefaultDrivers();
+    return buildDefaultDriverRecords(trailers);
   });
+  const driversList = controlledDriversList ?? localDriversList;
+  const commitDrivers = (next: DriverDocumentRecord[], auditReason?: string) => {
+    if (!controlledDriversList) setLocalDriversList(next);
+    try {
+      localStorage.setItem(DRIVERS_DOCS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    onDriversListChange?.(next, auditReason);
+  };
 
   const [editingDriver, setEditingDriver] =
     useState<DriverDocumentRecord | null>(null);
@@ -517,10 +596,16 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     setDriversPage(1);
   }, [driverSearch, driverStatusFilter, driversPageSize, driverSort]);
 
-  // 3. Clients & Contracts CRUD State (shared with ClientDropdownSelect)
-  const [clientsList, setClientsList] = useState<SavedClientRecord[]>(() =>
+  // 3. Clients & Contracts CRUD State (shared with ClientDropdownSelect & server)
+  const [localClientsList, setLocalClientsList] = useState<SavedClientRecord[]>(() =>
     loadSavedClients()
   );
+  const clientsList = controlledClientsList ?? localClientsList;
+  const commitClients = (next: SavedClientRecord[], auditReason?: string) => {
+    if (!controlledClientsList) setLocalClientsList(next);
+    saveAllClientsToDb(next, { silent: Boolean(onClientsListChange) });
+    onClientsListChange?.(next, auditReason);
+  };
   const [clientSearch, setClientSearch] = useState('');
   const [clientsCountryFilter, setClientsCountryFilter] = useState<string>('ALL');
   const [clientsViewMode, setClientsViewMode] = usePersistedViewMode(
@@ -545,7 +630,13 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
   }, [clientSearch, clientsCountryFilter, clientsPageSize, clientSort]);
 
   // 4. Invoices & Printable CMR/Invoice Modal State
-  const [invoices, setInvoices] = useState<InvoiceRecord[]>(INITIAL_INVOICES);
+  const [localInvoices, setLocalInvoices] = useState<InvoiceRecord[]>(INITIAL_INVOICES);
+  const invoices = controlledInvoices ?? localInvoices;
+  const commitInvoices = (next: InvoiceRecord[], auditReason?: string) => {
+    if (!controlledInvoices) setLocalInvoices(next);
+    onInvoicesChange?.(next, auditReason);
+  };
+  const [importModalEntity, setImportModalEntity] = useState<'drivers' | 'clients' | null>(null);
   const [invoiceSearch, setInvoiceSearch] = useState('');
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<string>('ALL');
   const [invoicesViewMode, setInvoicesViewMode] = usePersistedViewMode(
@@ -611,7 +702,8 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
         showBulkEditClients ||
         showBulkDeleteClients ||
         showBulkEditInvoices ||
-        showBulkDeleteInvoices
+        showBulkDeleteInvoices ||
+        Boolean(importModalEntity)
     );
     if (anyModal) {
       document.body.classList.add('modal-scroll-locked');
@@ -633,6 +725,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     editingClient,
     viewingInvoice,
     printableDoc,
+    importModalEntity,
   ]);
 
   const handleUpdateColorForFleet = (
@@ -647,15 +740,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
         ? { ...currentPair, trailerColorCode: colorCode }
         : { ...currentPair, tractorColorCode: colorCode };
     const nextMap = { ...fleetVinsMap, [trailerId]: updatedPair };
-    setFleetVinsMap(nextMap);
-    try {
-      localStorage.setItem(
-        'bluetrans_tms_fleet_vins_v3',
-        JSON.stringify(nextMap)
-      );
-    } catch {
-      // ignore
-    }
+    commitFleetVins(nextMap);
   };
 
   const handleSaveDossierTechAndVin = (
@@ -670,17 +755,11 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
       ...fleetVinsMap,
       [updatedTech.trailerId]: updatedVinPair,
     };
-    setFleetTechMap(nextTechMap);
-    setFleetVinsMap(nextVinMap);
-    try {
-      localStorage.setItem(FLEET_TECH_STORAGE_KEY, JSON.stringify(nextTechMap));
-      localStorage.setItem(
-        'bluetrans_tms_fleet_vins_v3',
-        JSON.stringify(nextVinMap)
-      );
-    } catch {
-      // ignore
-    }
+    commitFleetTech(
+      nextTechMap,
+      `Actualizat dosar tehnic & VIN pentru ${updatedTech.tractorPlate} + ${updatedTech.trailerId}`
+    );
+    commitFleetVins(nextVinMap);
     setFeedback(
       `Dosarul tehnic, VIN-ul (${updatedVinPair.tractorVin}) și culoarea pentru ${updatedTech.tractorPlate} + ${updatedTech.trailerId} au fost salvate!`
     );
@@ -720,12 +799,10 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
       ...fleetTechMap,
       [editingTechRecord.trailerId]: editingTechRecord,
     };
-    setFleetTechMap(updated);
-    try {
-      localStorage.setItem(FLEET_TECH_STORAGE_KEY, JSON.stringify(updated));
-    } catch {
-      // ignore
-    }
+    commitFleetTech(
+      updated,
+      `Actualizat fișa tehnică ${editingTechRecord.tractorPlate} + ${editingTechRecord.trailerId}`
+    );
     setFeedback(
       `Fișa tehnică pentru ansamblul ${editingTechRecord.tractorPlate} + ${editingTechRecord.trailerId} (${editingTechRecord.euroNorm}, ${editingTechRecord.odometerKm.toLocaleString('ro-RO')} km) a fost salvată!`
     );
@@ -739,12 +816,10 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     const updated = exists
       ? driversList.map((d) => (d.id === editingDriver.id ? editingDriver : d))
       : [editingDriver, ...driversList];
-    setDriversList(updated);
-    try {
-      localStorage.setItem(DRIVERS_DOCS_STORAGE_KEY, JSON.stringify(updated));
-    } catch {
-      // ignore
-    }
+    commitDrivers(
+      updated,
+      `${exists ? 'Actualizat' : 'Adăugat'} șofer: ${editingDriver.name}`
+    );
     setFeedback(
       `Datele și documentele șoferului ${editingDriver.name} (Permis, Atestat CPI/CPC, Card Tahograf) au fost actualizate!`
     );
@@ -758,8 +833,10 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     const updated = exists
       ? clientsList.map((c) => (c.id === editingClient.id ? editingClient : c))
       : [editingClient, ...clientsList];
-    setClientsList(updated);
-    saveAllClientsToDb(updated);
+    commitClients(
+      updated,
+      `${exists ? 'Actualizat' : 'Adăugat'} client: ${editingClient.name}`
+    );
     setFeedback(
       `Clientul "${editingClient.name}" (${editingClient.vatCode}) a fost salvat în baza de date și este disponibil imediat în toate listele drop-down!`
     );
@@ -768,17 +845,17 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
 
   const handleDeleteClient = (clientId: string, clientName: string) => {
     const updated = clientsList.filter((c) => c.id !== clientId);
-    setClientsList(updated);
-    saveAllClientsToDb(updated);
+    commitClients(updated, `Eliminat client: ${clientName}`);
     setFeedback(`Clientul "${clientName}" a fost eliminat din baza de clienți.`);
   };
 
   const handleIssueInvoice = (invoiceNo: string) => {
     const nextStatus = 'Emisă (Scadentă 30 zile)' as const;
-    setInvoices((prev) =>
-      prev.map((inv) =>
+    commitInvoices(
+      invoices.map((inv) =>
         inv.invoiceNo === invoiceNo ? { ...inv, status: nextStatus } : inv
-      )
+      ),
+      `Emisă factura ${invoiceNo}`
     );
     setViewingInvoice((prev) =>
       prev && prev.invoiceNo === invoiceNo ? { ...prev, status: nextStatus } : prev
@@ -996,12 +1073,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
             : d.tachoCardExpiry,
       };
     });
-    setDriversList(updated);
-    try {
-      localStorage.setItem(DRIVERS_DOCS_STORAGE_KEY, JSON.stringify(updated));
-    } catch {
-      // ignore
-    }
+    commitDrivers(updated, `Editare în masă șoferi (${driversSelection.selectedCount})`);
     setFeedback(`${driversSelection.selectedCount} șoferi au fost actualizați în masă!`);
     driversSelection.clearSelection();
     setShowBulkEditDrivers(false);
@@ -1012,12 +1084,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     const count = driversSelection.selectedCount;
     const selectedSet = driversSelection.selectedIds;
     const updated = driversList.filter((d) => !selectedSet.has(d.id));
-    setDriversList(updated);
-    try {
-      localStorage.setItem(DRIVERS_DOCS_STORAGE_KEY, JSON.stringify(updated));
-    } catch {
-      // ignore
-    }
+    commitDrivers(updated, `Ștergere în masă șoferi (${count})`);
     driversSelection.clearSelection();
     setShowBulkDeleteDrivers(false);
     setFeedback(`${count} șoferi au fost eliminați din evidență.`);
@@ -1056,8 +1123,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
             : c.defaultTemp,
       };
     });
-    setClientsList(updated);
-    saveAllClientsToDb(updated);
+    commitClients(updated, `Editare în masă clienți (${clientsSelection.selectedCount})`);
     setFeedback(`${clientsSelection.selectedCount} clienți au fost actualizați în masă!`);
     clientsSelection.clearSelection();
     setShowBulkEditClients(false);
@@ -1068,8 +1134,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     const count = clientsSelection.selectedCount;
     const selectedSet = clientsSelection.selectedIds;
     const updated = clientsList.filter((c) => !selectedSet.has(c.id));
-    setClientsList(updated);
-    saveAllClientsToDb(updated);
+    commitClients(updated, `Ștergere în masă clienți (${count})`);
     clientsSelection.clearSelection();
     setShowBulkDeleteClients(false);
     setFeedback(`${count} clienți au fost eliminați din baza de date.`);
@@ -1079,15 +1144,16 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     e.preventDefault();
     if (invoicesSelection.selectedCount === 0) return;
     const selectedSet = invoicesSelection.selectedIds;
-    setInvoices((prev) =>
-      prev.map((inv) => {
+    commitInvoices(
+      invoices.map((inv) => {
         if (!selectedSet.has(inv.invoiceNo)) return inv;
         return {
           ...inv,
           status: bulkInvoiceStatus !== 'KEEP' ? bulkInvoiceStatus : inv.status,
           trailerId: bulkInvoiceTrailerId || inv.trailerId,
         };
-      })
+      }),
+      `Editare în masă facturi (${invoicesSelection.selectedCount})`
     );
     setFeedback(`${invoicesSelection.selectedCount} facturi au fost actualizate în masă!`);
     invoicesSelection.clearSelection();
@@ -1098,7 +1164,10 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     if (invoicesSelection.selectedCount === 0) return;
     const count = invoicesSelection.selectedCount;
     const selectedSet = invoicesSelection.selectedIds;
-    setInvoices((prev) => prev.filter((inv) => !selectedSet.has(inv.invoiceNo)));
+    commitInvoices(
+      invoices.filter((inv) => !selectedSet.has(inv.invoiceNo)),
+      `Ștergere în masă facturi (${count})`
+    );
     invoicesSelection.clearSelection();
     setShowBulkDeleteInvoices(false);
     setFeedback(`${count} facturi au fost eliminate din evidență.`);
@@ -1258,6 +1327,8 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
           {/* "Mașinile mele" Fleet Board (Exact visual layout with 3/4 Truck & Schmitz Trailer renders + ITP/ROV/RCA/Licență blocks & popup modal) */}
           <MasinileMeleFleetBoard
             externalFilter={fleetJumpFilter}
+            fleetItems={controlledFleetItems}
+            onFleetItemsChange={onFleetItemsChange}
             onOpenVehicleDossier={(trailerId, initialTab, customItem) =>
               setSelectedDossier({ trailerId, initialTab, customItem })
             }
@@ -1339,6 +1410,11 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                     ariaLabel="Mod afișare șoferi"
                   />
 
+                  <ImportSpreadsheetButton
+                    onClick={() => setImportModalEntity('drivers')}
+                    title="Importă șoferi și expirări acte din Excel (.xlsx) sau CSV"
+                  />
+
                   <ExportExcelButton
                     onClick={() => handleExportDriversExcel(sortedDrivers)}
                     count={sortedDrivers.length}
@@ -1395,7 +1471,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
             )}
 
             {driversViewMode === 'cards' ? (
-              <div className="p-3 sm:p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              <div className="p-3 sm:p-4 tps-uw-auto-cards-grid grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                 {visibleDrivers.length === 0 && (
                   <div className="col-span-full py-10 text-center text-sm text-white/60">
                     Niciun șofer nu corespunde filtrelor curente.
@@ -1769,6 +1845,11 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                   ariaLabel="Mod afișare clienți"
                 />
 
+                <ImportSpreadsheetButton
+                  onClick={() => setImportModalEntity('clients')}
+                  title="Importă clienți și contracte din Excel (.xlsx) sau CSV"
+                />
+
                 <ExportExcelButton
                   onClick={() => handleExportClientsExcel(sortedClients)}
                   count={sortedClients.length}
@@ -1830,7 +1911,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
           )}
 
           {clientsViewMode === 'cards' ? (
-            <div className="p-3 sm:p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            <div className="p-3 sm:p-4 tps-uw-auto-cards-grid grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
               {visibleClients.length === 0 && (
                 <div className="col-span-full py-10 text-center text-sm text-white/60">
                   Niciun client nu corespunde filtrelor curente.
@@ -2216,7 +2297,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
           )}
 
           {invoicesViewMode === 'cards' ? (
-            <div className="p-3 sm:p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            <div className="p-3 sm:p-4 tps-uw-auto-cards-grid grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
               {visibleInvoices.length === 0 && (
                 <div className="col-span-full py-10 text-center text-sm text-white/60">
                   Nicio factură nu corespunde filtrelor curente.
@@ -2669,7 +2750,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
             </div>
 
             {tenants.length > 0 && (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              <div className="tps-uw-auto-cards-grid grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                 {tenants.map((ten) => {
                   const isCurrent = ten.id === (activeTenant?.id || 'blue-trans');
                   return (
@@ -2770,7 +2851,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                   Conectori API Reali (Stocați Exclusiv Server-Side)
                 </span>
                 <h2 className="text-base sm:text-lg font-bold text-white mt-0.5">
-                  Cargo Track GPS · Tahograf G2V2 · TimoCom / Trans.eu · Resend E-mail · WhatsApp · ANAF
+                  CargoTrack GPS (Senzor Temp: 1 Remorcă) · TimoCom &amp; 123Cargo (BursaTransport) · SmartBill · ANAF
                 </h2>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -2781,7 +2862,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                     className="px-3 py-1.5 rounded-full bg-[#0A84FF]/20 border border-[#0A84FF]/40 text-[#64D2FF] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Sync GPS Cargo Track</span>
+                    <span>Sync GPS CargoTrack</span>
                   </button>
                 )}
                 {onScanExchanges && (
@@ -2791,7 +2872,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                     className="px-3 py-1.5 rounded-full bg-[#30D158]/20 border border-[#30D158]/40 text-[#30D158] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Scanează Burse</span>
+                    <span>Scanează TimoCom / 123Cargo</span>
                   </button>
                 )}
               </div>
@@ -2800,27 +2881,37 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
             {integrationStatus && (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
                 <div className="tahoe-card-inner rounded-2xl p-3 space-y-1">
-                  <div className="font-bold text-white">Cargo Track GPS</div>
+                  <div className="font-bold text-white">CargoTrack GPS &amp; Frigo</div>
                   <div className={integrationStatus.cargoTrack.configured ? 'text-[#30D158]' : 'text-[#64D2FF]'}>
-                    {integrationStatus.cargoTrack.configured ? `Conectat (${integrationStatus.cargoTrack.maskedToken})` : 'Mod Simulator Realistic'}
+                    {integrationStatus.cargoTrack.configured
+                      ? `Conectat (${integrationStatus.cargoTrack.maskedToken})`
+                      : 'GPS pregătit API'}
+                  </div>
+                  <div className="text-[10.5px] text-white/60">
+                    Senzor Temp Live: <strong className="text-white/85">{integrationStatus.cargoTrack.tempSensorTrailerPlate || 'BH 67 STS'}</strong> (1 remorcă)
                   </div>
                 </div>
                 <div className="tahoe-card-inner rounded-2xl p-3 space-y-1">
-                  <div className="font-bold text-white">Burse Marfă</div>
+                  <div className="font-bold text-white">TimoCom &amp; 123Cargo</div>
                   <div className="text-[#64D2FF]">
-                    TimoCom: {integrationStatus.burse.timoComConfigured ? 'Live API' : 'Feed Demo'} · Trans.eu: {integrationStatus.burse.transEuConfigured ? 'Live API' : 'Feed Demo'}
+                    TimoCom: {integrationStatus.burse.timoComConfigured ? 'Live API' : 'Pregătit API'} · 123Cargo: {integrationStatus.burse.cargo123Configured ? 'Live API' : 'Pregătit API'}
+                  </div>
+                </div>
+                <div className="tahoe-card-inner rounded-2xl p-3 space-y-1">
+                  <div className="font-bold text-white">SmartBill Facturare &amp; e-Factura</div>
+                  <div className={integrationStatus.smartBill?.configured ? 'text-[#30D158]' : 'text-[#64D2FF]'}>
+                    {integrationStatus.smartBill?.configured
+                      ? `Conectat (${integrationStatus.smartBill.maskedToken}) · Seria ${integrationStatus.smartBill.series}`
+                      : `Pregătit API Token · Seria ${integrationStatus.smartBill?.series || 'BTS'}`}
+                  </div>
+                  <div className="text-[10.5px] text-white/60">
+                    {integrationStatus.eFactura.companyCif} · {integrationStatus.eFactura.ublVersion}
                   </div>
                 </div>
                 <div className="tahoe-card-inner rounded-2xl p-3 space-y-1">
                   <div className="font-bold text-white">Notificări Outbound</div>
                   <div className="text-[#FF9F0A]">
                     Resend: {integrationStatus.notificari.emailConfigured ? 'Activ' : 'Outbox Preview'} · WhatsApp: {integrationStatus.notificari.whatsappConfigured ? 'Activ' : 'Link wa.me'}
-                  </div>
-                </div>
-                <div className="tahoe-card-inner rounded-2xl p-3 space-y-1">
-                  <div className="font-bold text-white">ANAF e-Factura UBL 2.1</div>
-                  <div className="text-[#30D158]">
-                    {integrationStatus.eFactura.companyCif} · {integrationStatus.eFactura.ublVersion}
                   </div>
                 </div>
               </div>
@@ -2846,10 +2937,14 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                     setApiCfgForm({
                       cargoTrackUrl: '',
                       cargoTrackToken: '',
+                      cargoTrackTempTrailer: '',
                       tachoUrl: '',
                       tachoToken: '',
-                      timoComKey: '',
-                      transEuKey: '',
+                      timoComApiKey: '',
+                      cargo123ApiKey: '',
+                      smartBillEmail: '',
+                      smartBillToken: '',
+                      smartBillSeries: '',
                       resendApiKey: '',
                       senderEmail: '',
                       whatsappToken: '',
@@ -2857,7 +2952,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                       anafCompanyCif: '',
                       anafCompanyName: '',
                     });
-                    setFeedback('Cheile API au fost criptate/stocate pe server (mascate în interfață).');
+                    setFeedback('Cheile API (CargoTrack, TimoCom, 123Cargo, SmartBill) au fost salvate pe server.');
                   } else {
                     setFeedback(resp.error || 'Eroare la salvarea configurației API.');
                   }
@@ -2869,37 +2964,58 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
             >
               <input
                 type="url"
-                placeholder="Cargo Track Webhook / REST URL"
+                placeholder="CargoTrack Webhook / REST URL"
                 value={apiCfgForm.cargoTrackUrl}
                 onChange={(e) => setApiCfgForm((p) => ({ ...p, cargoTrackUrl: e.target.value }))}
                 className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
               />
               <input
                 type="password"
-                placeholder="Cargo Track Bearer Token"
+                placeholder="CargoTrack Bearer Token"
                 value={apiCfgForm.cargoTrackToken}
                 onChange={(e) => setApiCfgForm((p) => ({ ...p, cargoTrackToken: e.target.value }))}
                 className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
               />
               <input
-                type="password"
-                placeholder="TimoCom / Trans.eu API Key"
-                value={apiCfgForm.timoComKey}
-                onChange={(e) => setApiCfgForm((p) => ({ ...p, timoComKey: e.target.value }))}
+                type="text"
+                placeholder="Remorcă cu senzor temp CargoTrack (ex: BH 67 STS)"
+                value={apiCfgForm.cargoTrackTempTrailer}
+                onChange={(e) => setApiCfgForm((p) => ({ ...p, cargoTrackTempTrailer: e.target.value }))}
                 className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
               />
               <input
                 type="password"
-                placeholder="Resend API Key (E-mail automat)"
-                value={apiCfgForm.resendApiKey}
-                onChange={(e) => setApiCfgForm((p) => ({ ...p, resendApiKey: e.target.value }))}
+                placeholder="TimoCom API Key"
+                value={apiCfgForm.timoComApiKey}
+                onChange={(e) => setApiCfgForm((p) => ({ ...p, timoComApiKey: e.target.value }))}
+                className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
+              />
+              <input
+                type="password"
+                placeholder="123Cargo (BursaTransport) API Key"
+                value={apiCfgForm.cargo123ApiKey}
+                onChange={(e) => setApiCfgForm((p) => ({ ...p, cargo123ApiKey: e.target.value }))}
                 className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
               />
               <input
                 type="email"
-                placeholder="Adresa E-mail Expeditor (dispatch@...)"
-                value={apiCfgForm.senderEmail}
-                onChange={(e) => setApiCfgForm((p) => ({ ...p, senderEmail: e.target.value }))}
+                placeholder="SmartBill Email Cont (ex: contabilitate@...)"
+                value={apiCfgForm.smartBillEmail}
+                onChange={(e) => setApiCfgForm((p) => ({ ...p, smartBillEmail: e.target.value }))}
+                className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
+              />
+              <input
+                type="password"
+                placeholder="SmartBill API Token"
+                value={apiCfgForm.smartBillToken}
+                onChange={(e) => setApiCfgForm((p) => ({ ...p, smartBillToken: e.target.value }))}
+                className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
+              />
+              <input
+                type="text"
+                placeholder="Serie Facturi SmartBill (ex: BTS)"
+                value={apiCfgForm.smartBillSeries}
+                onChange={(e) => setApiCfgForm((p) => ({ ...p, smartBillSeries: e.target.value }))}
                 className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
               />
               <input
@@ -3614,10 +3730,10 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                     type="text"
                     value={uitCodes[viewingInvoice.invoiceNo] || ''}
                     onChange={(e) =>
-                      setUitCodes((prev) => ({
-                        ...prev,
+                      commitUitCodes({
+                        ...uitCodes,
                         [viewingInvoice.invoiceNo]: e.target.value,
-                      }))
+                      })
                     }
                     placeholder="ex: UIT-261109-4821A"
                     className="w-full bg-black/35 border border-white/15 rounded-xl px-2.5 py-1.5 text-xs text-white font-semibold"
@@ -4729,6 +4845,42 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
         onCancel={() => setShowBulkDeleteInvoices(false)}
         onConfirm={handleConfirmBulkDeleteInvoices}
       />
+
+      {importModalEntity === 'drivers' && (
+        <SpreadsheetImportModal<DriverDocumentRecord>
+          open
+          entityType="drivers"
+          existingRecords={driversList}
+          onClose={() => setImportModalEntity(null)}
+          onApplyImport={({ mergedRecords, addedCount, updatedCount, fileName }) => {
+            commitDrivers(
+              mergedRecords,
+              `Import șoferi din ${fileName}: +${addedCount} noi, ${updatedCount} actualizați`
+            );
+            setFeedback(
+              `Import finalizat din ${fileName}: ${addedCount} șoferi adăugați, ${updatedCount} actualizați!`
+            );
+          }}
+        />
+      )}
+
+      {importModalEntity === 'clients' && (
+        <SpreadsheetImportModal<SavedClientRecord>
+          open
+          entityType="clients"
+          existingRecords={clientsList}
+          onClose={() => setImportModalEntity(null)}
+          onApplyImport={({ mergedRecords, addedCount, updatedCount, fileName }) => {
+            commitClients(
+              mergedRecords,
+              `Import clienți din ${fileName}: +${addedCount} noi, ${updatedCount} actualizați`
+            );
+            setFeedback(
+              `Import finalizat din ${fileName}: ${addedCount} clienți adăugați, ${updatedCount} actualizați!`
+            );
+          }}
+        />
+      )}
     </div>
   );
 };

@@ -4,12 +4,25 @@ import type { CargoOrder, ClientShipmentProposal, TrailerUnit } from '../data/mo
 import { rankTrailersForOrder } from '../data/ldmEngine';
 import { OrderDecisionModal } from './OrderDecisionModal';
 import { DemoBadge } from './DemoBadge';
-import { getFleetDocAlerts, getRealFleet } from './FleetVinAndDossierModal';
+import {
+  getRealFleet,
+  loadPersistedFleetItems,
+  type MasinileMeleItem,
+} from './FleetVinAndDossierModal';
+import {
+  buildUnifiedDocExpiryAlerts,
+  formatExpiryRelativeRo,
+  type DriverExpirySourceRecord,
+  type TechExpirySourceRecord,
+} from '../utils/docExpiryAlerts';
 
 interface TodayViewProps {
   trailers: TrailerUnit[];
   unassignedOrders: CargoOrder[];
   proposals: ClientShipmentProposal[];
+  fleetItems?: MasinileMeleItem[];
+  fleetTechMap?: Record<string, TechExpirySourceRecord>;
+  driversList?: DriverExpirySourceRecord[];
   onNavigate: (tab: string, trailerId?: string) => void;
   onAssignOrderToTrailer: (orderId: string, trailerId: string) => void;
   onAcceptProposal: (proposalId: string) => void;
@@ -18,13 +31,6 @@ interface TodayViewProps {
 }
 
 const LOW_DRIVE_HOURS = 2;
-
-const docLabel = (days: number) =>
-  days < 0
-    ? `expirată de ${Math.abs(days)} ${Math.abs(days) === 1 ? 'zi' : 'zile'}`
-    : days === 0
-      ? 'expiră azi'
-      : `expiră în ${days} ${days === 1 ? 'zi' : 'zile'}`;
 
 const SectionTitle: React.FC<{
   icon: React.ReactNode;
@@ -57,6 +63,9 @@ export const TodayView: React.FC<TodayViewProps> = ({
   trailers,
   unassignedOrders,
   proposals,
+  fleetItems,
+  fleetTechMap,
+  driversList,
   onNavigate,
   onAssignOrderToTrailer,
   onAcceptProposal,
@@ -69,12 +78,25 @@ export const TodayView: React.FC<TodayViewProps> = ({
   const [toast, setToast] = useState<string | null>(null);
 
   const pendingProposals = proposals.filter((p) => p.status === 'Pending review');
-  const docAlerts = useMemo(() => getFleetDocAlerts(14), []);
+  const resolvedFleetItems = useMemo(
+    () => fleetItems ?? loadPersistedFleetItems(),
+    [fleetItems]
+  );
+  const docAlerts = useMemo(
+    () =>
+      buildUnifiedDocExpiryAlerts({
+        fleetItems: resolvedFleetItems,
+        fleetTechMap,
+        driversList,
+        withinDays: 14,
+      }),
+    [resolvedFleetItems, fleetTechMap, driversList]
+  );
   const lowDrive = trailers.filter(
     (t) => t.status === 'În tranzit' && t.driver1.remainingDailyDriveHours < LOW_DRIVE_HOURS
   );
   const problemsCount = docAlerts.length + lowDrive.length;
-  const realFleet = useMemo(() => getRealFleet(), []);
+  const realFleet = useMemo(() => getRealFleet(resolvedFleetItems), [resolvedFleetItems]);
   const inTransit = trailers.filter((t) => t.status === 'În tranzit').length;
 
   const recommendations = useMemo(() => {
@@ -201,7 +223,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+      <div className="tps-today-ultrawide-grid grid grid-cols-1 xl:grid-cols-2 gap-4">
         {/* 1. DE PLASAT */}
         <section className="tahoe-glass rounded-[28px] p-4 sm:p-5">
           <SectionTitle
@@ -361,23 +383,22 @@ export const TodayView: React.FC<TodayViewProps> = ({
             </div>
           )}
         </section>
-      </div>
 
-      {/* 3. PROBLEME */}
-      <section className="tahoe-glass rounded-[28px] p-4 sm:p-5">
-        <SectionTitle
-          icon={<AlertTriangle className="w-4 h-4" />}
-          title="Probleme"
-          count={problemsCount}
-          tone="#FF453A"
-        />
-        {problemsCount === 0 ? (
-          <div className="text-xs text-white/55 py-2">Nicio problemă.</div>
-        ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-6 gap-y-3">
+        {/* 3. PROBLEME */}
+        <section className="xl:col-span-2 tahoe-glass rounded-[28px] p-4 sm:p-5">
+          <SectionTitle
+            icon={<AlertTriangle className="w-4 h-4" />}
+            title="Probleme"
+            count={problemsCount}
+            tone="#FF453A"
+          />
+          {problemsCount === 0 ? (
+            <div className="text-xs text-white/55 py-2">Nicio problemă.</div>
+          ) : (
+            <div className="tps-today-uw-problems-cols grid grid-cols-1 lg:grid-cols-2 gap-x-6 gap-y-3">
             <div>
               <div className="text-[11px] font-bold uppercase tracking-wider text-white/45 mb-1.5">
-                Acte flotă (RCA · CASCO · CMR) — date reale
+                Acte flotă &amp; șoferi (ITP · RCA · CASCO · CMR · Permise)
               </div>
               {docAlerts.length === 0 ? (
                 <div className="text-xs text-white/55">Nimic nu expiră în 14 zile.</div>
@@ -385,19 +406,23 @@ export const TodayView: React.FC<TodayViewProps> = ({
                 <div className="space-y-1.5">
                   {shownDocs.map((a) => (
                     <button
-                      key={`${a.plate}-${a.doc}`}
+                      key={a.id}
                       type="button"
-                      onClick={() => onNavigate('fleet', a.plate)}
+                      onClick={() => onNavigate(a.targetTab, a.trailerId)}
                       className="w-full flex items-center justify-between gap-2 px-3.5 py-1.5 rounded-full tahoe-card-inner text-left cursor-pointer hover:bg-white/10"
                     >
                       <span className="text-xs font-bold text-white truncate">
-                        {a.plate} <span className="text-white/50 font-semibold">· {a.doc}</span>
+                        {a.entityLabel}{' '}
+                        <span className="text-white/50 font-semibold">
+                          · {a.docLabel}
+                          {a.category === 'driver_doc' ? ' (Șofer)' : ''}
+                        </span>
                       </span>
                       <span
                         className="text-[11px] font-bold shrink-0"
                         style={{ color: a.days < 0 ? '#FF453A' : '#FF9F0A' }}
                       >
-                        {docLabel(a.days)}
+                        {formatExpiryRelativeRo(a.days)}
                       </span>
                     </button>
                   ))}
@@ -445,14 +470,14 @@ export const TodayView: React.FC<TodayViewProps> = ({
       </section>
 
       {/* FLOTA AZI */}
-      <section className="tahoe-glass rounded-[28px] p-4 sm:p-5">
+      <section className="xl:col-span-2 tahoe-glass rounded-[28px] p-4 sm:p-5">
         <SectionTitle
           icon={<Truck className="w-4 h-4" />}
           title="Flota azi"
           count={realFleet.trailers.length}
           tone="#64D2FF"
         />
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-white/80">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-white/80">
           <span>
             <b className="text-white">{realFleet.trailers.length}</b> remorci active ·{' '}
             <b className="text-white">{realFleet.tractors.length}</b> capete tractor
@@ -468,7 +493,64 @@ export const TodayView: React.FC<TodayViewProps> = ({
             Vezi harta <ChevronRight className="w-3 h-3" />
           </button>
         </div>
+
+        {/* Panou Ultra-Wide pentru Coloana 4: stare live pe fiecare ansamblu activ */}
+        <div className="tps-today-uw-fleet-list">
+          {trailers
+            .slice()
+            .sort((a, b) =>
+              a.status === 'În tranzit' && b.status !== 'În tranzit'
+                ? -1
+                : b.status === 'În tranzit' && a.status !== 'În tranzit'
+                  ? 1
+                  : b.freeLdm - a.freeLdm
+            )
+            .map((t) => {
+              const tractor = t.tractorId.split(' (')[0];
+              const lowHours = t.driver1.remainingDailyDriveHours < LOW_DRIVE_HOURS;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => onNavigate('planning', t.id)}
+                  className="tahoe-card-inner rounded-2xl p-2.5 text-left hover:bg-white/10 transition cursor-pointer flex items-center justify-between gap-2.5"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs font-extrabold text-white whitespace-nowrap">
+                        {tractor} + {t.id}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[9.5px] font-bold ${
+                          t.status === 'În tranzit'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-sky-500/20 text-sky-300'
+                        }`}
+                      >
+                        {t.status}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-white/60 truncate mt-0.5">
+                      {t.currentLocation.city} ({t.currentLocation.country}) · {t.driver1.name} ·{' '}
+                      <span className={lowHours ? 'text-[#FF9F0A] font-bold' : ''}>
+                        {t.driver1.remainingDailyDriveHours.toFixed(1)}h condus
+                      </span>
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-xs font-extrabold text-[#30D158] tabular-nums">
+                      {t.freeLdm.toFixed(1)}m liberi
+                    </div>
+                    <div className="text-[10px] text-white/50 tabular-nums">
+                      Z1 {t.zone1Temp}° / Z2 +{t.zone2Temp}°C
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+        </div>
       </section>
+      </div>
     </div>
   );
 };

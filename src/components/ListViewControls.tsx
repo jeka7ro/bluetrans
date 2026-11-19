@@ -9,6 +9,7 @@ import {
   LayoutGrid,
   List as ListIcon,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 
@@ -755,3 +756,38 @@ export const ExportExcelButton: React.FC<ExportExcelButtonProps> = ({
     </button>
   );
 };
+
+interface ImportSpreadsheetButtonProps {
+  onClick: () => void;
+  disabled?: boolean;
+  label?: string;
+  mobileLabel?: string;
+  title?: string;
+  className?: string;
+}
+
+/** Buton comun de import Excel (.xlsx) / CSV compatibil cu Dark & Light Mode. */
+export const ImportSpreadsheetButton: React.FC<ImportSpreadsheetButtonProps> = ({
+  onClick,
+  disabled = false,
+  label = 'Import Excel/CSV',
+  mobileLabel = 'Import',
+  title = 'Importă date din fișier Excel (.xlsx) sau CSV',
+  className = '',
+}) => (
+  <button
+    type="button"
+    onClick={onClick}
+    disabled={disabled}
+    title={title}
+    aria-label={title}
+    className={`tahoe-btn-secondary px-3 py-1.5 text-[11px] sm:text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 transition ${className}`}
+  >
+    <Upload
+      className="w-3.5 h-3.5 text-[#0A84FF] shrink-0"
+      aria-hidden="true"
+    />
+    <span className="sm:hidden">{mobileLabel}</span>
+    <span className="hidden sm:inline">{label}</span>
+  </button>
+);

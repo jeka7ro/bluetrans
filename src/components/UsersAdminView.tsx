@@ -14,6 +14,9 @@ import {
   Mail,
   Truck,
   Users,
+  Lock,
+  Unlock,
+  KeyRound,
 } from 'lucide-react';
 import {
   BulkActionBar,
@@ -51,10 +54,18 @@ import {
   buildInviteUrl,
 } from '../data/authClient';
 
+import {
+  apiSaveDriverPortalSecurity,
+  type DriverPortalSecurityConfig,
+} from '../data/tmsSyncClient';
+
 interface UsersAdminViewProps {
   authToken: string;
   currentUserId: string;
   trailers: TrailerUnit[];
+  tenantId?: string;
+  driverPortalSecurity?: DriverPortalSecurityConfig;
+  onDriverPortalSecurityChange?: (next: DriverPortalSecurityConfig) => void;
   onUsersChanged?: (pendingInvitesCount: number) => void;
 }
 
@@ -173,8 +184,67 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
   authToken,
   currentUserId,
   trailers,
+  tenantId = 'blue-trans',
+  driverPortalSecurity,
+  onDriverPortalSecurityChange,
   onUsersChanged,
 }) => {
+  const [pinSaving, setPinSaving] = useState(false);
+  const resolvedSecurity: DriverPortalSecurityConfig = driverPortalSecurity || {
+    pinRequired: false,
+    pinsByTrailer: {},
+  };
+
+  const resolveTruckPin = (trailerId: string): string => {
+    const map = resolvedSecurity.pinsByTrailer || {};
+    if (map[trailerId]) return map[trailerId];
+    const clean = trailerId.replace(/\D/g, '');
+    return clean.padStart(4, '4').slice(0, 4);
+  };
+
+  const handleTogglePinRequired = async () => {
+    if (!authToken || pinSaving) return;
+    setPinSaving(true);
+    try {
+      const nextRequired = !resolvedSecurity.pinRequired;
+      const resp = await apiSaveDriverPortalSecurity(authToken, tenantId, {
+        pinRequired: nextRequired,
+        pinsByTrailer: resolvedSecurity.pinsByTrailer,
+      });
+      if (resp.ok && resp.driverPortalSecurity) {
+        onDriverPortalSecurityChange?.(resp.driverPortalSecurity);
+        setBulkFeedback(
+          nextRequired
+            ? 'Protecție PIN activată pe Portalul Șofer! Șoferii introduc codul PIN de cabină la deschiderea linkului.'
+            : 'Portal Șofer trecut pe modul deschis (fără PIN) pentru testare rapidă.'
+        );
+      }
+    } finally {
+      setPinSaving(false);
+    }
+  };
+
+  const handleRegenerateTruckPin = async (trailerId: string) => {
+    if (!authToken || pinSaving) return;
+    setPinSaving(true);
+    const randomPin = String(Math.floor(1000 + Math.random() * 9000));
+    try {
+      const nextPins = {
+        ...(resolvedSecurity.pinsByTrailer || {}),
+        [trailerId]: randomPin,
+      };
+      const resp = await apiSaveDriverPortalSecurity(authToken, tenantId, {
+        pinRequired: resolvedSecurity.pinRequired,
+        pinsByTrailer: nextPins,
+      });
+      if (resp.ok && resp.driverPortalSecurity) {
+        onDriverPortalSecurityChange?.(resp.driverPortalSecurity);
+        setBulkFeedback(`PIN nou generat pentru ${trailerId}: ${randomPin}`);
+      }
+    } finally {
+      setPinSaving(false);
+    }
+  };
   const [section, setSection] = useState<'STAFF' | 'DRIVER_LINKS'>('STAFF');
   const [users, setUsers] = useState<AuthUserRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -808,7 +878,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
           />
 
           {usersViewMode === 'cards' ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            <div className="tps-uw-auto-cards-grid grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
               {loading ? (
                 <div className="col-span-full py-8 text-center text-white/60 font-semibold text-xs">
                   Se încarcă utilizatorii...
@@ -1225,12 +1295,29 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
           {/* General Driver Test Link Bar + Carduri/Listă switch */}
           <div className="p-3.5 rounded-2xl tahoe-card-inner flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <span className="w-9 h-9 rounded-full bg-[#30D158]/20 border border-[#30D158]/35 text-[#30D158] flex items-center justify-center shrink-0">
-                <Truck className="w-4 h-4" />
+              <span className={`w-9 h-9 rounded-full border flex items-center justify-center shrink-0 ${
+                resolvedSecurity.pinRequired
+                  ? 'bg-[#0A84FF]/20 border-[#0A84FF]/40 text-[#64D2FF]'
+                  : 'bg-[#30D158]/20 border-[#30D158]/35 text-[#30D158]'
+              }`}>
+                {resolvedSecurity.pinRequired ? (
+                  <Lock className="w-4 h-4" />
+                ) : (
+                  <Truck className="w-4 h-4" />
+                )}
               </span>
               <div className="min-w-0">
-                <div className="text-xs font-extrabold text-white">
-                  Portal Șoferi — Link General (Test fără parolă)
+                <div className="text-xs font-extrabold text-white flex flex-wrap items-center gap-2">
+                  <span>
+                    Portal Șoferi — {resolvedSecurity.pinRequired ? 'Protejat cu PIN pe camion' : 'Link General (Test fără parolă)'}
+                  </span>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                    resolvedSecurity.pinRequired
+                      ? 'bg-[#0A84FF]/20 text-[#64D2FF] border-[#0A84FF]/40'
+                      : 'bg-[#30D158]/15 text-[#30D158] border-[#30D158]/35'
+                  }`}>
+                    {resolvedSecurity.pinRequired ? 'PIN ACTIV' : 'DESCHIS'}
+                  </span>
                 </div>
                 <div className="text-[11px] text-[#64D2FF] font-semibold truncate">
                   {generalDriverUrl}
@@ -1239,6 +1326,29 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={pinSaving}
+                onClick={() => void handleTogglePinRequired()}
+                data-testid="toggle-driver-pin-btn"
+                className={`px-3.5 py-2 rounded-full text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50 ${
+                  resolvedSecurity.pinRequired
+                    ? 'bg-amber-500/20 border border-amber-500/40 text-amber-300 hover:bg-amber-500/30'
+                    : 'bg-[#0A84FF]/20 border border-[#0A84FF]/40 text-[#64D2FF] hover:bg-[#0A84FF]/30'
+                }`}
+              >
+                {resolvedSecurity.pinRequired ? (
+                  <>
+                    <Unlock className="w-3.5 h-3.5" />
+                    <span>Dezactivează PIN</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Activează PIN</span>
+                  </>
+                )}
+              </button>
               <ViewModeToggle
                 value={linksViewMode}
                 onChange={setLinksViewMode}
@@ -1312,7 +1422,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
           />
 
           {linksViewMode === 'cards' ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            <div className="tps-uw-auto-cards-grid grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
               {visibleTrailers.map((t, idx) => {
                 const url = buildDriverPortalUrl(t.id);
                 const copyKey = `drv-${t.id}`;
@@ -1347,6 +1457,19 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
                       </div>
                       <div className="text-xs text-white/80 font-semibold">
                         Șofer: {t.driver1.name}
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11px] pt-0.5">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/10 text-white/85 font-bold tabular-nums">
+                          <KeyRound className="w-3 h-3 text-[#FF9F0A]" />
+                          PIN: {resolveTruckPin(t.id)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleRegenerateTruckPin(t.id)}
+                          className="text-[10.5px] font-bold text-[#64D2FF] hover:underline cursor-pointer"
+                        >
+                          Schimbă PIN
+                        </button>
                       </div>
                       <div className="text-[11px] text-white/55 truncate">{url}</div>
                     </div>
@@ -1416,6 +1539,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
                         sort={linksSort}
                         onToggle={(k) => setLinksSort((p) => toggleSortState(p, k))}
                       />
+                      <SortableTh label="PIN" sort={null} align="center" />
                       <SortableTh label="Acțiuni" sort={null} align="right" />
                     </tr>
                   </thead>
@@ -1424,6 +1548,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
                       const url = buildDriverPortalUrl(t.id);
                       const copyKey = `drv-${t.id}`;
                       const selected = linksSelection.isSelected(t.id);
+                      const pinCode = resolveTruckPin(t.id);
                       return (
                         <tr
                           key={t.id}
@@ -1461,6 +1586,20 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
                             style={TAHOE_CELL_BORDER_STYLE}
                           >
                             {url}
+                          </td>
+                          <td
+                            className="py-2 px-2.5 whitespace-nowrap text-center"
+                            style={TAHOE_CELL_BORDER_STYLE}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => void handleRegenerateTruckPin(t.id)}
+                              title="Generează PIN nou pentru cabină"
+                              className="px-2.5 py-0.5 rounded-full tahoe-btn-secondary text-[11px] font-bold tabular-nums inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <KeyRound className="w-3 h-3 text-[#FF9F0A]" />
+                              <span>{pinCode}</span>
+                            </button>
                           </td>
                           <td
                             className="py-2 px-2.5 whitespace-nowrap text-right"
