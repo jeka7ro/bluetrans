@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useId, useRef } from 'react';
+import { EuroRoPlate } from './EuroRoPlate';
 import {
   Plus,
   ArrowRight,
@@ -18,7 +19,9 @@ import {
   FileText,
   Trash2,
   ClipboardList,
+  Send,
   X,
+  XCircle,
   Eye,
 } from 'lucide-react';
 import {
@@ -65,6 +68,7 @@ import {
 import {
   buildRoadDistanceWithDetourLabel,
   HOUR_SLOTS,
+  type CargoPalletType,
 } from './Planning7DaysView';
 import { getRealFleet } from './FleetVinAndDossierModal';
 import {
@@ -93,6 +97,24 @@ export interface DirectOrderAllocation {
   hourSlot: string;
 }
 
+type PrintableDocWithTripExtras = PrintableTripDocData & {
+  palletType?: CargoPalletType;
+  colli?: number;
+  tempMin?: number;
+  tempMax?: number;
+  stackable?: boolean;
+  palletExchange?: boolean;
+  loadingRef?: string;
+  deliveryRef?: string;
+  crossingInfo?: string;
+  subcontractorInfo?: string;
+};
+
+type CargoOrderWithTripExtras = CargoOrder & {
+  palletType?: CargoPalletType;
+  colli?: number;
+};
+
 export interface ActiveLoadItem {
   id: string;
   client: string;
@@ -100,6 +122,20 @@ export interface ActiveLoadItem {
   cargoDesc: string;
   ldm: number;
   weightTons: number;
+  pallets?: number;
+  palletType?: CargoPalletType;
+  colli?: number;
+  tempMin?: number;
+  tempMax?: number;
+  stackable?: boolean;
+  palletExchange?: boolean;
+  loadingRef?: string;
+  deliveryRef?: string;
+  crossingInfo?: string;
+  subcontractorInfo?: string;
+  pickupAddress?: string;
+  deliveryAddress?: string;
+  clientRef?: string;
   temp: string;
   trailerId: string;
   status: 'În tranzit' | 'Planificată' | 'Descărcare' | 'Finalizată';
@@ -141,13 +177,14 @@ interface OrdersAndTripsViewProps {
     dispatchOnly?: boolean;
   }) => Promise<{ ok: boolean; error?: string }>;
   onDeleteTripDoc?: (id: string) => Promise<void>;
+  onUpdateActiveLoadSync?: (updatedLoad: ActiveLoadItem) => void;
 }
 
 export const INITIAL_ACTIVE_LOADS: ActiveLoadItem[] = [
   {
     id: 'LD-9023',
     client: 'Agrana Fruit Austria',
-    route: 'Oradea (🇷🇴 RO) → Viena (🇦🇹 AT)',
+    route: 'Oradea (RO) → Viena (AT)',
     cargoDesc: '14 pal · Fructe refrigerate',
     ldm: 4.2,
     weightTons: 5.6,
@@ -160,7 +197,7 @@ export const INITIAL_ACTIVE_LOADS: ActiveLoadItem[] = [
   {
     id: 'LD-9022',
     client: 'Unilever Frozen Europe',
-    route: 'Oradea (🇷🇴 RO) → Rotterdam (🇳🇱 NL)',
+    route: 'Oradea (RO) → Rotterdam (NL)',
     cargoDesc: '16 pal · Produse congelate',
     ldm: 5.2,
     weightTons: 9.8,
@@ -173,7 +210,7 @@ export const INITIAL_ACTIVE_LOADS: ActiveLoadItem[] = [
   {
     id: 'LD-9021',
     client: 'Royal FloraHolland',
-    route: 'Rotterdam (🇳🇱 NL) → Stockholm (🇸🇪 SE)',
+    route: 'Rotterdam (NL) → Stockholm (SE)',
     cargoDesc: '18 pal · Flori & Plante',
     ldm: 6.8,
     weightTons: 9.4,
@@ -186,7 +223,7 @@ export const INITIAL_ACTIVE_LOADS: ActiveLoadItem[] = [
   {
     id: 'LD-9020',
     client: 'Transilvania Lactate',
-    route: 'Cluj (🇷🇴 RO) → Stuttgart (🇩🇪 DE)',
+    route: 'Cluj (RO) → Stuttgart (DE)',
     cargoDesc: '24 pal · Bi-Temp Lactate & Carne',
     ldm: 9.6,
     weightTons: 15.8,
@@ -212,6 +249,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
   tenantId = 'blue-trans',
   onUploadTripDoc,
   onDeleteTripDoc,
+  onUpdateActiveLoadSync,
 }) => {
   const [showImportOrdersModal, setShowImportOrdersModal] = useState(false);
   const [tripDocKindDraft, setTripDocKindDraft] = useState<TripDocKind>('COMANDA');
@@ -312,23 +350,51 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
   }, [statusFilter, searchQuery, ordersPageSize, orderSort]);
 
   useEffect(() => {
-    if (
+    const hasModal = Boolean(
       showNewOrderModal ||
-      viewingOrder ||
-      printableDoc ||
-      showBulkEditOrders ||
-      showBulkDeleteOrders ||
-      showImportOrdersModal
-    ) {
+        viewingOrder ||
+        printableDoc ||
+        showBulkEditOrders ||
+        showBulkDeleteOrders ||
+        showImportOrdersModal
+    );
+    if (hasModal) {
       document.body.classList.add('modal-scroll-locked');
       document.body.style.overflow = 'hidden';
     } else {
       document.body.classList.remove('modal-scroll-locked');
       document.body.style.overflow = '';
     }
+    if (!hasModal) {
+      return () => {
+        document.body.classList.remove('modal-scroll-locked');
+        document.body.style.overflow = '';
+      };
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (showBulkDeleteOrders || showImportOrdersModal) return;
+      if (printableDoc) {
+        setPrintableDoc(null);
+        return;
+      }
+      if (showBulkEditOrders) {
+        setShowBulkEditOrders(false);
+        return;
+      }
+      if (viewingOrder) {
+        setViewingOrder(null);
+        return;
+      }
+      if (showNewOrderModal) {
+        setShowNewOrderModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
     return () => {
       document.body.classList.remove('modal-scroll-locked');
       document.body.style.overflow = '';
+      window.removeEventListener('keydown', onKeyDown);
     };
   }, [
     showNewOrderModal,
@@ -380,9 +446,14 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
   const [newFromCountry, setNewFromCountry] = useState('DE');
   const [newToCity, setNewToCity] = useState('Oradea');
   const [newToCountry, setNewToCountry] = useState('RO');
+  const [newPickupAddress, setNewPickupAddress] = useState<string>('');
+  const [newDeliveryAddress, setNewDeliveryAddress] = useState<string>('');
+  const [newClientRef, setNewClientRef] = useState<string>('');
   const [newLdm, setNewLdm] = useState<string>('3.6');
   const [newWeight, setNewWeight] = useState<string>('5.4');
   const [newPallets, setNewPallets] = useState<string>('9');
+  const [newPalletType, setNewPalletType] = useState<CargoPalletType>('Europallet');
+  const [newColli, setNewColli] = useState<string>('');
   const [newTemp, setNewTemp] = useState<string>('4');
   const [newRevenue, setNewRevenue] = useState<string>('780');
   const [newAllocationMode, setNewAllocationMode] = useState<
@@ -417,6 +488,11 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
     setNewHourSlot(slot.hourSlot);
     setModalError(null);
     setModalGpsError(null);
+    setNewPickupAddress('');
+    setNewDeliveryAddress('');
+    setNewClientRef('');
+    setNewPalletType('Europallet');
+    setNewColli('');
   }, [showNewOrderModal]);
 
   const handleModalIdentifyMyLocation = async (target: 'from' | 'to' = 'from') => {
@@ -429,9 +505,11 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
       if (target === 'from') {
         setNewFromCity(place.city);
         setNewFromCountry(place.countryCode);
+        setNewPickupAddress((prev) => (prev.trim() ? prev : place.fullAddress));
       } else {
         setNewToCity(place.city);
         setNewToCountry(place.countryCode);
+        setNewDeliveryAddress((prev) => (prev.trim() ? prev : place.fullAddress));
       }
     } catch (err) {
       setModalGpsError(
@@ -474,6 +552,45 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
     autoEstimatedDirectCostEur * 1.38 + currentLdmNum * 35
   );
 
+  const openPrintableForLoad = (
+    load: ActiveLoadItem,
+    docType: PrintableTripDocData['docType']
+  ) => {
+    const trObj = trailers.find((t) => t.id === load.trailerId) || trailers[0];
+    const trPlate = trObj ? trObj.tractorId.split(' (')[0] : '';
+    const [fromPart, toPart] = load.route.split(' → ');
+    const payload: PrintableDocWithTripExtras = {
+      docType,
+      referenceNo: docType === 'INVOICE' ? load.id.replace('LD-', '44') : load.id,
+      clientName: load.client,
+      clientRef: load.clientRef,
+      fromCity: fromPart || 'Oradea',
+      fromAddress: load.pickupAddress,
+      toCity: toPart || 'Rotterdam',
+      toAddress: load.deliveryAddress,
+      cargoDesc: load.cargoDesc,
+      ldm: load.ldm,
+      weightTons: load.weightTons,
+      pallets: load.pallets,
+      palletType: load.palletType,
+      colli: load.colli,
+      tempMin: load.tempMin,
+      tempMax: load.tempMax,
+      stackable: load.stackable,
+      palletExchange: load.palletExchange,
+      loadingRef: load.loadingRef,
+      deliveryRef: load.deliveryRef,
+      crossingInfo: load.crossingInfo,
+      subcontractorInfo: load.subcontractorInfo,
+      tempRegime: load.temp,
+      tractorPlate: trPlate,
+      trailerPlate: trObj?.id || load.trailerId,
+      driverName: trObj?.driver1.name || '—',
+      revenueEur: load.revenueEur,
+    };
+    setPrintableDoc(payload);
+  };
+
   const handleCreateNewOrderSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const freshNow = getRomaniaZonedNow();
@@ -506,10 +623,15 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
     const ldmVal = Math.min(13.6, Math.max(0.4, safeParse(newLdm, 2.4)));
     const weightVal = Math.min(22.0, Math.max(0.2, safeParse(newWeight, 3.0)));
     const palletsVal = Math.max(1, Math.round(safeParse(newPallets, 6)));
+    const rawColli = newColli.trim();
+    const colliVal =
+      rawColli !== '' && Number.isFinite(Number(rawColli)) && Number(rawColli) > 0
+        ? Math.round(Number(rawColli))
+        : undefined;
     const tempVal = safeParse(newTemp, 4);
     const revVal = Math.max(50, Math.round(safeParse(newRevenue, 500)));
 
-    const created: CargoOrder = {
+    const created: CargoOrderWithTripExtras = {
       id: `CMD-${Date.now().toString().slice(-4)}`,
       client: newClient.trim() || 'Client Nou',
       fromCity: newFromCity.trim() || 'Oradea',
@@ -519,6 +641,8 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
       ldm: ldmVal,
       weightTons: weightVal,
       pallets: palletsVal,
+      palletType: newPalletType,
+      ...(colliVal ? { colli: colliVal } : {}),
       tempReq: tempVal,
       tempZone: tempVal < 0 ? 'Zona 1 (Față)' : 'Zona 2 (Spate)',
       revenueEur: revVal,
@@ -527,6 +651,9 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
       deliveryDeadline: 'Conform ETA rută',
       stackable: false,
       palletExchange: true,
+      ...(newPickupAddress.trim() ? { pickupAddress: newPickupAddress.trim() } : {}),
+      ...(newDeliveryAddress.trim() ? { deliveryAddress: newDeliveryAddress.trim() } : {}),
+      ...(newClientRef.trim() ? { clientRef: newClientRef.trim() } : {}),
     };
 
     if (newAllocationMode === 'DIRECT') {
@@ -539,6 +666,11 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
         hourSlot: newHourSlot,
       });
       setModalError(null);
+      setNewPickupAddress('');
+      setNewDeliveryAddress('');
+      setNewClientRef('');
+      setNewPalletType('Europallet');
+      setNewColli('');
       setShowNewOrderModal(false);
       setToast(
         `Cursa ${created.id} (${created.client}, ${created.ldm} LDM · ${created.revenueEur} €) a fost salvată permanent în Comenzi & curse ȘI în Calendar 7 zile (${chosenDayMeta.short} ${chosenDayMeta.date}, ora ${newHourSlot}) pe ${newTrailerId}!`
@@ -547,6 +679,11 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
       onCreateOrder(created);
       setSelectedOrderForTrip(created.id);
       setModalError(null);
+      setNewPickupAddress('');
+      setNewDeliveryAddress('');
+      setNewClientRef('');
+      setNewPalletType('Europallet');
+      setNewColli('');
       setShowNewOrderModal(false);
       setToast(
         `Comanda ${created.id} (${created.client}, ${created.ldm} LDM @ ${created.tempReq}°C, +${created.revenueEur} €) a fost salvată în Comenzi în așteptare pentru alocare!`
@@ -598,12 +735,16 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
         (item.status === 'În tranzit' || item.status === 'Planificată')) ||
       (statusFilter === 'DONE' &&
         (item.status === 'Descărcare' || item.status === 'Finalizată'));
+    const q = searchQuery.toLowerCase();
     const matchesSearch =
       !searchQuery ||
-      item.client.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.route.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.trailerId.toLowerCase().includes(searchQuery.toLowerCase());
+      item.client.toLowerCase().includes(q) ||
+      item.route.toLowerCase().includes(q) ||
+      item.id.toLowerCase().includes(q) ||
+      item.trailerId.toLowerCase().includes(q) ||
+      (item.clientRef || '').toLowerCase().includes(q) ||
+      (item.pickupAddress || '').toLowerCase().includes(q) ||
+      (item.deliveryAddress || '').toLowerCase().includes(q);
     return matchesStatus && matchesSearch;
   });
 
@@ -731,31 +872,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
   const wizardTrailer =
     trailers.find((t) => t.id === selectedTrailerForTrip) || trailers[0];
 
-  const renderEuroRoPlate = (plate: string) => (
-    <span
-      className="inline-flex items-stretch rounded-[4px] overflow-hidden border border-slate-500/85 shadow-2xs shrink-0 whitespace-nowrap select-none h-[17px]"
-      style={{ backgroundColor: '#ffffff' }}
-    >
-      <span
-        className="flex flex-col items-center justify-center bg-[#003399] font-extrabold leading-none px-[3px] text-[5.5px]"
-        style={{ backgroundColor: '#003399', color: '#ffffff' }}
-      >
-        <span
-          className="euro-ro-plate-star"
-          style={{ color: '#ffcc00', fontSize: '5px', lineHeight: 1 }}
-        >
-          ★
-        </span>
-        <span style={{ color: '#ffffff', lineHeight: 1, marginTop: '0.5px' }}>RO</span>
-      </span>
-      <span
-        className="euro-ro-plate-num flex items-center font-black tracking-[0.02em] tabular-nums leading-none whitespace-nowrap px-1.5 text-[9.5px]"
-        style={{ backgroundColor: '#ffffff', color: '#0f172a' }}
-      >
-        {plate}
-      </span>
-    </span>
-  );
+  const renderEuroRoPlate = (plate: string) => <EuroRoPlate plate={plate} size="micro" />;
 
   return (
     <div className="space-y-3 sm:space-y-6">
@@ -770,7 +887,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
         <button
           type="button"
           onClick={() => setShowNewOrderModal(true)}
-          className="px-4 py-2.5 rounded-full bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center justify-center sm:justify-start gap-2 shadow-lg shadow-indigo-600/25 transition shrink-0 cursor-pointer"
+          className="px-4 py-2.5 rounded-full tahoe-btn-primary font-bold text-xs flex items-center justify-center sm:justify-start gap-2 transition shrink-0 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           Cursă / Comandă nouă
@@ -799,33 +916,38 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
         {/* Active & Planned Orders Table (Matching Image 4 "Comenzi" panel) */}
         <div className="tps-orders-table-panel tahoe-glass rounded-[24px] sm:rounded-[28px] p-3.5 sm:p-5 space-y-3 sm:space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3 border-b border-white/10 pb-3 sm:pb-4">
-          <div className="tps-subtab-scroller grid grid-cols-3 gap-1.5 w-full sm:w-auto sm:flex sm:items-center sm:gap-2 sm:flex-nowrap sm:overflow-x-auto no-scrollbar">
+          <div
+            role="group"
+            aria-label="Filtru status comenzi"
+            className="tps-subtab-scroller tps-segmented-control grid grid-cols-3 gap-1 w-full sm:w-auto sm:inline-flex sm:items-center sm:flex-nowrap sm:overflow-x-auto no-scrollbar rounded-full border border-white/10"
+          >
             {[
               { id: 'ALL', label: `Toate (${activeLoads.length})`, mobileLabel: `Toate (${activeLoads.length})` },
               { id: 'ACTIVE', label: 'Active / În tranzit', mobileLabel: 'În tranzit' },
               { id: 'DONE', label: 'La descărcare / Finalizate', mobileLabel: 'Finalizate' },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                aria-pressed={statusFilter === tab.id}
-                onClick={(e) => {
-                  setStatusFilter(tab.id);
-                  e.currentTarget.scrollIntoView({
-                    block: 'nearest',
-                    inline: 'nearest',
-                  });
-                }}
-                className={`min-w-0 w-full sm:w-auto min-h-[38px] sm:min-h-0 px-2 sm:px-3.5 py-2 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-semibold flex items-center justify-center whitespace-nowrap sm:shrink-0 transition cursor-pointer ${
-                  statusFilter === tab.id
-                    ? 'bg-[#0A84FF] border border-[#0A84FF] text-white'
-                    : 'tahoe-btn-secondary text-white/80 hover:text-white'
-                }`}
-              >
-                <span className="sm:hidden truncate">{tab.mobileLabel}</span>
-                <span className="hidden sm:inline">{tab.label}</span>
-              </button>
-            ))}
+            ].map((tab) => {
+              const active = statusFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={(e) => {
+                    setStatusFilter(tab.id);
+                    e.currentTarget.scrollIntoView({
+                      block: 'nearest',
+                      inline: 'nearest',
+                    });
+                  }}
+                  className={`tps-segmented-item min-w-0 w-full sm:w-auto min-h-[36px] sm:min-h-0 px-2.5 sm:px-3.5 py-1.5 rounded-full text-[11px] sm:text-xs font-semibold flex items-center justify-center whitespace-nowrap sm:shrink-0 border border-transparent cursor-pointer ${
+                    active ? 'text-white' : 'text-white/75 hover:text-white'
+                  }`}
+                >
+                  <span className="sm:hidden truncate">{tab.mobileLabel}</span>
+                  <span className="hidden sm:inline">{tab.label}</span>
+                </button>
+              );
+            })}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
@@ -862,7 +984,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
             <button
               type="button"
               onClick={() => setShowNewOrderModal(true)}
-              className="sm:hidden px-3 py-2 rounded-full bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px] flex items-center gap-1 shadow-md shadow-indigo-600/25 shrink-0 cursor-pointer"
+              className="sm:hidden px-3 py-2 rounded-full tahoe-btn-primary font-bold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5 shrink-0" />
               <span>Comandă</span>
@@ -930,7 +1052,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                         <span className="px-2 py-0.5 rounded-full bg-white/10 text-white/75 text-[10.5px] font-bold tabular-nums">
                           #{ordersStartIdx + idx + 1}
                         </span>
-                        <span className="tabular-nums font-extrabold text-xs text-indigo-300">
+                        <span className="tabular-nums font-extrabold text-xs text-[#0A84FF]">
                           {load.id}
                         </span>
                         <span
@@ -987,23 +1109,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() =>
-                          setPrintableDoc({
-                            docType: 'CMR',
-                            referenceNo: load.id,
-                            clientName: load.client,
-                            fromCity: fromPart || 'Oradea',
-                            toCity: toPart || 'Rotterdam',
-                            cargoDesc: load.cargoDesc,
-                            ldm: load.ldm,
-                            weightTons: load.weightTons,
-                            tempRegime: load.temp,
-                            tractorPlate: trPlate,
-                            trailerPlate: trObj.id,
-                            driverName: trObj.driver1.name,
-                            revenueEur: load.revenueEur,
-                          })
-                        }
+                        onClick={() => openPrintableForLoad(load, 'CMR')}
                         title="Deschide și printează CMR"
                         className="inline-flex items-center gap-1 px-3 py-1 rounded-full tahoe-btn-secondary text-white/85 hover:text-white font-semibold text-[11px] cursor-pointer"
                       >
@@ -1013,23 +1119,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
 
                       <button
                         type="button"
-                        onClick={() =>
-                          setPrintableDoc({
-                            docType: 'INVOICE',
-                            referenceNo: load.id.replace('LD-', '44'),
-                            clientName: load.client,
-                            fromCity: fromPart || 'Oradea',
-                            toCity: toPart || 'Rotterdam',
-                            cargoDesc: load.cargoDesc,
-                            ldm: load.ldm,
-                            weightTons: load.weightTons,
-                            tempRegime: load.temp,
-                            tractorPlate: trPlate,
-                            trailerPlate: trObj.id,
-                            driverName: trObj.driver1.name,
-                            revenueEur: load.revenueEur,
-                          })
-                        }
+                        onClick={() => openPrintableForLoad(load, 'INVOICE')}
                         title="Printează"
                         aria-label={`Printează ${load.id}`}
                         className="inline-flex items-center justify-center p-1.5 rounded-full tahoe-btn-secondary text-white/80 hover:text-white cursor-pointer"
@@ -1140,7 +1230,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                         {ordersStartIdx + idx + 1}
                       </td>
                       <td
-                        className="px-1.5 tabular-nums font-bold text-indigo-300 whitespace-nowrap text-xs"
+                        className="px-1.5 tabular-nums font-bold text-[#0A84FF] whitespace-nowrap text-xs"
                         style={TAHOE_CELL_BORDER_STYLE}
                       >
                         {load.id}
@@ -1215,28 +1305,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              const trObj =
-                                trailers.find((t) => t.id === load.trailerId) ||
-                                trailers[0];
-                              const trPlate = trObj.tractorId.split(' (')[0];
-                              const [fromPart, toPart] = load.route.split(' → ');
-                              setPrintableDoc({
-                                docType: 'CMR',
-                                referenceNo: load.id,
-                                clientName: load.client,
-                                fromCity: fromPart || 'Oradea',
-                                toCity: toPart || 'Rotterdam',
-                                cargoDesc: load.cargoDesc,
-                                ldm: load.ldm,
-                                weightTons: load.weightTons,
-                                tempRegime: load.temp,
-                                tractorPlate: trPlate,
-                                trailerPlate: trObj.id,
-                                driverName: trObj.driver1.name,
-                                revenueEur: load.revenueEur,
-                              });
-                            }}
+                            onClick={() => openPrintableForLoad(load, 'CMR')}
                             className="inline-flex items-center gap-1 px-2 py-1 rounded-full tahoe-btn-secondary text-white/85 hover:text-white font-semibold text-[10.5px] cursor-pointer transition"
                             title="Deschide și printează Scrisoarea CMR Internațional"
                           >
@@ -1246,28 +1315,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
 
                           <button
                             type="button"
-                            onClick={() => {
-                              const trObj =
-                                trailers.find((t) => t.id === load.trailerId) ||
-                                trailers[0];
-                              const trPlate = trObj.tractorId.split(' (')[0];
-                              const [fromPart, toPart] = load.route.split(' → ');
-                              setPrintableDoc({
-                                docType: 'INVOICE',
-                                referenceNo: load.id.replace('LD-', '44'),
-                                clientName: load.client,
-                                fromCity: fromPart || 'Oradea',
-                                toCity: toPart || 'Rotterdam',
-                                cargoDesc: load.cargoDesc,
-                                ldm: load.ldm,
-                                weightTons: load.weightTons,
-                                tempRegime: load.temp,
-                                tractorPlate: trPlate,
-                                trailerPlate: trObj.id,
-                                driverName: trObj.driver1.name,
-                                revenueEur: load.revenueEur,
-                              });
-                            }}
+                            onClick={() => openPrintableForLoad(load, 'INVOICE')}
                             className="inline-flex items-center justify-center p-1.5 rounded-full tahoe-btn-secondary text-white/80 hover:text-white cursor-pointer transition"
                             title="Printează"
                             aria-label={`Printează ${load.id}`}
@@ -1331,7 +1379,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
         >
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3 border-b border-white/10 pb-3 sm:pb-4">
           <div>
-            <span className="hidden sm:block text-xs font-bold uppercase tracking-wider text-indigo-400">
+            <span className="hidden sm:block text-xs font-bold uppercase tracking-wider text-[#0A84FF]">
               WIZARD PLANIFICARE CURSĂ NOUĂ / GRUPAJ
             </span>
             <h2
@@ -1346,26 +1394,33 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
             </h2>
           </div>
 
-          {/* 3-Step Pills — single 3-col row on mobile, unchanged flex on desktop */}
-          <div className="grid grid-cols-3 gap-1.5 w-full sm:w-auto sm:flex sm:items-center sm:gap-2 text-[11px] sm:text-xs">
+          {/* 3-Step Pills — Apple Segmented Control neutru */}
+          <div
+            role="group"
+            aria-label="Pași wizard planificare"
+            className="tps-segmented-control grid grid-cols-3 gap-1 w-full sm:w-auto sm:inline-flex sm:items-center rounded-full border border-white/10 text-[11px] sm:text-xs"
+          >
             {[
               { step: 1, label: '1. Detalii Comandă', mobileLabel: '1. Detalii' },
               { step: 2, label: '2. Alocare Vehicul & Șofer', mobileLabel: '2. Alocare' },
               { step: 3, label: '3. Confirmare & LDM', mobileLabel: '3. Confirmare' },
-            ].map((item) => (
-              <button
-                key={item.step}
-                onClick={() => setWizardStep(item.step as 1 | 2 | 3)}
-                className={`min-w-0 px-2 sm:px-3.5 py-1.5 rounded-full font-bold whitespace-nowrap truncate transition cursor-pointer ${
-                  wizardStep === item.step
-                    ? 'bg-[#0A84FF] text-white shadow-md'
-                    : 'tahoe-btn-secondary text-white/80'
-                }`}
-              >
-                <span className="sm:hidden">{item.mobileLabel}</span>
-                <span className="hidden sm:inline">{item.label}</span>
-              </button>
-            ))}
+            ].map((item) => {
+              const active = wizardStep === item.step;
+              return (
+                <button
+                  key={item.step}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setWizardStep(item.step as 1 | 2 | 3)}
+                  className={`tps-segmented-item min-w-0 px-2.5 sm:px-3.5 py-1.5 rounded-full font-semibold whitespace-nowrap truncate border border-transparent cursor-pointer ${
+                    active ? 'text-white' : 'text-white/75 hover:text-white'
+                  }`}
+                >
+                  <span className="sm:hidden">{item.mobileLabel}</span>
+                  <span className="hidden sm:inline">{item.label}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -1511,22 +1566,30 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                       {(wizardTrailer.freeLdm - wizardOrder.ldm).toFixed(1)} LDM rămași
                     </strong>
                   </div>
+                  <div className="tabular-nums text-white/75">
+                    <span>{wizardOrder.pallets} paleți</span>
+                    {wizardOrder.clientRef && <span> · Ref: <strong className="text-white">{wizardOrder.clientRef}</strong></span>}
+                    {wizardOrder.pickupAddress && <span> · Înc: {wizardOrder.pickupAddress}</span>}
+                    {wizardOrder.deliveryAddress && <span> · Desc: {wizardOrder.deliveryAddress}</span>}
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
                   {wizardStep < 3 ? (
                     <button
+                      type="button"
                       onClick={() => setWizardStep((s) => (s === 1 ? 2 : 3))}
-                      className="px-5 py-2.5 rounded-full bg-indigo-600 hover:bg-indigo-500 text-white font-bold flex items-center gap-1.5 transition cursor-pointer"
+                      className="px-4 py-2 rounded-full bg-[#0A84FF]/15 hover:bg-[#0A84FF]/25 border border-[#0A84FF]/35 text-[#0A84FF] font-semibold flex items-center gap-1.5 transition cursor-pointer"
                     >
                       <span>Continuă (Pasul {wizardStep + 1}/3)</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   ) : (
                     <button
+                      type="button"
                       disabled={wizardOrder.ldm > wizardTrailer.freeLdm}
                       onClick={handleConfirmTripWizard}
-                      className="px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-bold flex items-center gap-1.5 transition cursor-pointer"
+                      className="px-5 py-2.5 rounded-full tahoe-btn-primary disabled:opacity-40 font-bold flex items-center gap-1.5 transition cursor-pointer"
                     >
                       <CheckCircle2 className="w-4 h-4" />
                       <span>Confirmă & Trimite în Planning 7 Zile</span>
@@ -1566,7 +1629,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                         </div>
                         <div className="flex items-center justify-between gap-2 text-[11px] text-white/60 mt-0.5">
                           <span className="truncate">
-                            {o.id} · {o.client}
+                            {o.id} · {o.client}{o.clientRef ? ` · ${o.clientRef}` : ''} · {o.pallets} pal
                           </span>
                           <span className="font-bold text-emerald-300 tabular-nums shrink-0">
                             {o.revenueEur} €
@@ -1610,7 +1673,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                         </div>
                         {ev && (
                           <div
-                            className={`text-[10.5px] font-bold mt-0.5 truncate ${
+                            className={`text-[10.5px] font-bold mt-0.5 flex items-center gap-1 min-w-0 ${
                               ev.verdict === 'ok'
                                 ? 'text-emerald-300'
                                 : ev.verdict === 'tight'
@@ -1618,11 +1681,28 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                                   : 'text-rose-300'
                             }`}
                           >
-                            {ev.verdict === 'ok'
-                              ? `✓ Încape curat · câștig +${ev.contributionEur} €`
-                              : ev.verdict === 'tight'
-                                ? `! Strâmt · câștig +${ev.contributionEur} €`
-                                : `✕ Blocat: ${ev.reasons[0] || 'Capacitate / Temp'}`}
+                            {ev.verdict === 'ok' ? (
+                              <>
+                                <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                <span className="truncate">
+                                  Încape curat · câștig +{ev.contributionEur} €
+                                </span>
+                              </>
+                            ) : ev.verdict === 'tight' ? (
+                              <>
+                                <AlertCircle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                <span className="truncate">
+                                  Strâmt · câștig +{ev.contributionEur} €
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <XCircle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                <span className="truncate">
+                                  Blocat: {ev.reasons[0] || 'Capacitate / Temp'}
+                                </span>
+                              </>
+                            )}
                           </div>
                         )}
                       </button>
@@ -1649,6 +1729,9 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
           >
             <div
               onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby={`${formUid}-title`}
               className="tahoe-glass-elevated rounded-[26px] max-w-lg w-full p-6 space-y-3.5 shadow-2xl border border-white/20 max-h-[92vh] overflow-y-auto overscroll-contain"
             >
               <div className="flex flex-nowrap items-start justify-between gap-3 border-b border-white/15 pb-3">
@@ -1737,133 +1820,208 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                   </div>
 
                   {newAllocationMode === 'DIRECT' && (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-                      <div>
-                        <label
-                          htmlFor={`${formUid}-trailer`}
-                          className="block text-white/75 font-bold mb-1"
-                        >
-                          Remorcă alocată
-                        </label>
-                        <select
-                          id={`${formUid}-trailer`}
-                          name="trailerId"
-                          value={newTrailerId}
-                          onChange={(e) => setNewTrailerId(e.target.value)}
-                          className="w-full tahoe-card-inner rounded-full px-3 py-1.5 text-white font-bold border border-white/15"
-                        >
-                          <optgroup label="Remorci active cu șofer">
-                            {trailers.map((t) => (
+                    <div className="space-y-2 pt-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div>
+                          <label
+                            htmlFor={`${formUid}-trailer`}
+                            className="block text-white/75 font-bold mb-1"
+                          >
+                            Remorcă alocată
+                          </label>
+                          <select
+                            id={`${formUid}-trailer`}
+                            name="trailerId"
+                            value={newTrailerId}
+                            onChange={(e) => setNewTrailerId(e.target.value)}
+                            className="w-full tahoe-card-inner rounded-full px-3 py-1.5 text-white font-bold border border-white/15"
+                          >
+                            <optgroup label="Remorci active cu șofer">
+                              {trailers.map((t) => (
+                                <option
+                                  key={t.id}
+                                  value={t.id}
+                                  className="bg-slate-900 text-white"
+                                >
+                                  {t.id} · {t.driver1.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                            <optgroup label={`Disponibile în flotă (${idleTrailers.length})`}>
+                              {idleTrailers.map((v) => (
+                                <option
+                                  key={v.plate}
+                                  value={v.plate}
+                                  className="bg-slate-900 text-white"
+                                >
+                                  {v.plate} · {v.company}
+                                </option>
+                              ))}
+                            </optgroup>
+                          </select>
+                        </div>
+                        <div>
+                          <label
+                            htmlFor={`${formUid}-day`}
+                            className="block text-white/75 font-bold mb-1"
+                          >
+                            Ziua încărcării
+                          </label>
+                          <select
+                            id={`${formUid}-day`}
+                            name="dayIndex"
+                            value={newDayIndex}
+                            onChange={(e) => {
+                              const nextDay = Number(e.target.value);
+                              const nextMeta = modalWeekMeta.days[nextDay];
+                              if (!nextMeta || !nextMeta.hasFutureSlots) return;
+                              setNewDayIndex(nextDay);
+                              if (
+                                isPlanningSlotInPast(
+                                  nextMeta.isoDate,
+                                  newHourSlot,
+                                  roClock.zdt
+                                )
+                              ) {
+                                const nextSlot = findFirstFuturePlanningSlot({
+                                  weekOffset: newWeekOffset,
+                                  preferredDayIndex: nextDay,
+                                  zdtNow: roClock.zdt,
+                                });
+                                setNewHourSlot(nextSlot.hourSlot);
+                              }
+                              setModalError(null);
+                            }}
+                            className="w-full tahoe-card-inner rounded-full px-3 py-1.5 text-white font-bold border border-white/15"
+                          >
+                            {modalWeekMeta.days.map((d) => (
                               <option
-                                key={t.id}
-                                value={t.id}
+                                key={d.isoDate}
+                                value={d.dayIndex}
+                                disabled={!d.hasFutureSlots}
                                 className="bg-slate-900 text-white"
                               >
-                                {t.id} · {t.driver1.name}
+                                {d.label} ({d.date})
+                                {!d.hasFutureSlots
+                                  ? ' · trecut'
+                                  : d.isToday
+                                    ? ' · AZI'
+                                    : ''}
                               </option>
                             ))}
-                          </optgroup>
-                          <optgroup label={`Disponibile în flotă (${idleTrailers.length})`}>
-                            {idleTrailers.map((v) => (
-                              <option
-                                key={v.plate}
-                                value={v.plate}
-                                className="bg-slate-900 text-white"
-                              >
-                                {v.plate} · {v.company}
-                              </option>
-                            ))}
-                          </optgroup>
-                        </select>
-                      </div>
-                      <div>
-                        <label
-                          htmlFor={`${formUid}-day`}
-                          className="block text-white/75 font-bold mb-1"
-                        >
-                          Ziua încărcării
-                        </label>
-                        <select
-                          id={`${formUid}-day`}
-                          name="dayIndex"
-                          value={newDayIndex}
-                          onChange={(e) => {
-                            const nextDay = Number(e.target.value);
-                            const nextMeta = modalWeekMeta.days[nextDay];
-                            if (!nextMeta || !nextMeta.hasFutureSlots) return;
-                            setNewDayIndex(nextDay);
-                            if (
-                              isPlanningSlotInPast(
-                                nextMeta.isoDate,
-                                newHourSlot,
+                          </select>
+                        </div>
+                        <div>
+                          <label
+                            htmlFor={`${formUid}-hour`}
+                            className="block text-white/75 font-bold mb-1"
+                          >
+                            Ordinea comenzii pe zi
+                          </label>
+                          <select
+                            id={`${formUid}-hour`}
+                            name="hourSlot"
+                            value={newHourSlot}
+                            onChange={(e) => {
+                              setNewHourSlot(e.target.value);
+                              setModalError(null);
+                            }}
+                            className="w-full tahoe-card-inner rounded-full px-3 py-1.5 text-white font-bold border border-white/15 tabular-nums"
+                          >
+                            {HOUR_SLOTS.map((slot) => {
+                              const slotPast = isPlanningSlotInPast(
+                                modalDay.isoDate,
+                                slot,
                                 roClock.zdt
-                              )
-                            ) {
-                              const nextSlot = findFirstFuturePlanningSlot({
-                                weekOffset: newWeekOffset,
-                                preferredDayIndex: nextDay,
-                                zdtNow: roClock.zdt,
-                              });
-                              setNewHourSlot(nextSlot.hourSlot);
-                            }
-                            setModalError(null);
-                          }}
-                          className="w-full tahoe-card-inner rounded-full px-3 py-1.5 text-white font-bold border border-white/15"
-                        >
-                          {modalWeekMeta.days.map((d) => (
-                            <option
-                              key={d.isoDate}
-                              value={d.dayIndex}
-                              disabled={!d.hasFutureSlots}
-                              className="bg-slate-900 text-white"
-                            >
-                              {d.label} ({d.date})
-                              {!d.hasFutureSlots
-                                ? ' · trecut'
-                                : d.isToday
-                                  ? ' · AZI'
-                                  : ''}
-                            </option>
-                          ))}
-                        </select>
+                              );
+                              return (
+                                <option
+                                  key={slot}
+                                  value={slot}
+                                  disabled={slotPast}
+                                  className="bg-slate-900 text-white"
+                                >
+                                  {formatPlanningOrderPosition(slot)}{' '}
+                                  {slotPast ? '· zi trecută' : ''}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </div>
                       </div>
-                      <div>
-                        <label
-                          htmlFor={`${formUid}-hour`}
-                          className="block text-white/75 font-bold mb-1"
-                        >
-                          Ordinea comenzii pe zi
-                        </label>
-                        <select
-                          id={`${formUid}-hour`}
-                          name="hourSlot"
-                          value={newHourSlot}
-                          onChange={(e) => {
-                            setNewHourSlot(e.target.value);
-                            setModalError(null);
-                          }}
-                          className="w-full tahoe-card-inner rounded-full px-3 py-1.5 text-white font-bold border border-white/15 tabular-nums"
-                        >
-                          {HOUR_SLOTS.map((slot) => {
-                            const slotPast = isPlanningSlotInPast(
-                              modalDay.isoDate,
-                              slot,
-                              roClock.zdt
-                            );
-                            return (
-                              <option
-                                key={slot}
-                                value={slot}
-                                disabled={slotPast}
-                                className="bg-slate-900 text-white"
-                              >
-                                {formatPlanningOrderPosition(slot)}{' '}
-                                {slotPast ? '· zi trecută' : ''}
-                              </option>
-                            );
-                          })}
-                        </select>
-                      </div>
+
+                      {selectedModalTrailer && (() => {
+                        const liveTemp = safeParse(newTemp, 4);
+                        const liveWeight = Math.min(22.0, Math.max(0.2, safeParse(newWeight, 3.0)));
+                        const livePallets = Math.max(1, Math.round(safeParse(newPallets, 6)));
+                        const liveRev = Math.max(50, Math.round(safeParse(newRevenue, 500)));
+                        const previewOrder: CargoOrder = {
+                          id: 'NEW-DIRECT-CHECK',
+                          client: newClient.trim() || 'Client Nou',
+                          fromCity: newFromCity.trim() || 'Oradea',
+                          fromCountry: newFromCountry,
+                          toCity: newToCity.trim() || 'Rotterdam',
+                          toCountry: newToCountry,
+                          ldm: currentLdmNum,
+                          weightTons: liveWeight,
+                          pallets: livePallets,
+                          tempReq: liveTemp,
+                          tempZone: liveTemp < 0 ? 'Zona 1 (Față)' : 'Zona 2 (Spate)',
+                          revenueEur: liveRev,
+                          status: 'Planificat',
+                          loadingWindow: `${modalDay.label} ${newHourSlot}`,
+                          deliveryDeadline: '',
+                          stackable: false,
+                          palletExchange: true,
+                        };
+                        const ev = evaluateAllocation(selectedModalTrailer, previewOrder);
+                        const ldmExceeds = currentLdmNum > selectedModalTrailer.freeLdm + 0.05;
+                        const z1Delta = Math.abs(selectedModalTrailer.zone1Temp - liveTemp);
+                        const z2Delta = Math.abs(selectedModalTrailer.zone2Temp - liveTemp);
+                        const tempConflict = z1Delta > 2 && z2Delta > 2;
+                        const hasHardConflict =
+                          ldmExceeds || tempConflict || ev.verdict === 'blocked';
+                        const hasTightNotice = !hasHardConflict && ev.verdict === 'tight';
+
+                        return (
+                          <div
+                            role="status"
+                            data-testid="direct-allocation-compat-alert"
+                            className={`px-3 py-1.5 rounded-xl border text-[11px] font-semibold flex items-start gap-2 ${
+                              hasHardConflict
+                                ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                                : hasTightNotice
+                                  ? 'bg-amber-500/10 border-amber-400/30 text-amber-200'
+                                  : 'bg-emerald-500/12 border-emerald-500/35 text-emerald-300'
+                            }`}
+                          >
+                            {hasHardConflict || hasTightNotice ? (
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                            ) : (
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                            )}
+                            <span className="leading-snug">
+                              {hasHardConflict
+                                ? [
+                                    ldmExceeds
+                                      ? `Capacitate depășită pe ${selectedModalTrailer.id}: cerut ${currentLdmNum.toFixed(1)} LDM vs. ${selectedModalTrailer.freeLdm.toFixed(1)} LDM liberi.`
+                                      : '',
+                                    tempConflict
+                                      ? `Conflict Bi-Temp (${liveTemp > 0 ? `+${liveTemp}` : liveTemp}°C față de Z1 ${selectedModalTrailer.zone1Temp}°C / Z2 ${selectedModalTrailer.zone2Temp > 0 ? `+${selectedModalTrailer.zone2Temp}` : selectedModalTrailer.zone2Temp}°C).`
+                                      : '',
+                                    !ldmExceeds && !tempConflict && ev.reasons[0]
+                                      ? ev.reasons[0]
+                                      : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' ')
+                                : hasTightNotice
+                                  ? `${ev.headline} (${selectedModalTrailer.freeLdm.toFixed(1)} LDM liberi pe ${selectedModalTrailer.id})`
+                                  : `Compatibil cu ${selectedModalTrailer.id} (${selectedModalTrailer.freeLdm.toFixed(1)} LDM liberi · Z1 ${selectedModalTrailer.zone1Temp}°C / Z2 ${selectedModalTrailer.zone2Temp > 0 ? `+${selectedModalTrailer.zone2Temp}` : selectedModalTrailer.zone2Temp}°C)`}
+                            </span>
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
                 </fieldset>
@@ -1928,8 +2086,9 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                       className="px-2.5 py-1.5 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-[10.5px] space-y-1.5"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-extrabold text-[#30D158] truncate">
-                          📍 Localizat: {detectedModalGps.city} (±{detectedModalGps.accuracyMeters}m)
+                        <span className="font-extrabold text-[#30D158] truncate inline-flex items-center gap-1">
+                          <LocateFixed className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span>Localizat: {detectedModalGps.city} (±{detectedModalGps.accuracyMeters}m)</span>
                         </span>
                         <a
                           href={`https://www.google.com/maps?q=${detectedModalGps.lat},${detectedModalGps.lng}`}
@@ -1950,6 +2109,9 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                           onClick={() => {
                             setNewFromCity(detectedModalGps.city);
                             setNewFromCountry(detectedModalGps.countryCode);
+                            setNewPickupAddress((prev) =>
+                              prev.trim() ? prev : detectedModalGps.fullAddress
+                            );
                           }}
                           className="px-2.5 py-0.5 rounded-full bg-[#0A84FF]/20 hover:bg-[#0A84FF]/30 border border-[#0A84FF]/40 text-[#64D2FF] text-[10px] font-extrabold cursor-pointer"
                         >
@@ -1960,6 +2122,9 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                           onClick={() => {
                             setNewToCity(detectedModalGps.city);
                             setNewToCountry(detectedModalGps.countryCode);
+                            setNewDeliveryAddress((prev) =>
+                              prev.trim() ? prev : detectedModalGps.fullAddress
+                            );
                           }}
                           className="px-2.5 py-0.5 rounded-full tahoe-btn-secondary text-white/85 text-[10px] font-bold cursor-pointer"
                         >
@@ -1986,7 +2151,12 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                     required
                     value={newFromCity}
                     onChange={setNewFromCity}
-                    onSelectPlace={(place) => setNewFromCountry(place.countryCode)}
+                    onSelectPlace={(place) => {
+                      setNewFromCountry(place.countryCode);
+                      setNewPickupAddress((prev) =>
+                        prev.trim() ? prev : place.fullAddress
+                      );
+                    }}
                     placeholder="Ex: München, Am Moosfeld 11..."
                   />
                   <GoogleMapsAddressInput
@@ -1994,9 +2164,68 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                     required
                     value={newToCity}
                     onChange={setNewToCity}
-                    onSelectPlace={(place) => setNewToCountry(place.countryCode)}
+                    onSelectPlace={(place) => {
+                      setNewToCountry(place.countryCode);
+                      setNewDeliveryAddress((prev) =>
+                        prev.trim() ? prev : place.fullAddress
+                      );
+                    }}
                     placeholder="Ex: Oradea, Calea Borșului 45..."
                   />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label
+                      htmlFor={`${formUid}-pickup-addr`}
+                      className="block text-[11px] text-white/75 font-semibold mb-1"
+                    >
+                      Adresă exactă încărcare
+                    </label>
+                    <input
+                      id={`${formUid}-pickup-addr`}
+                      name="pickupAddress"
+                      type="text"
+                      value={newPickupAddress}
+                      onChange={(e) => setNewPickupAddress(e.target.value)}
+                      placeholder="Stradă, nr., cod poștal (opț.)"
+                      className="w-full tahoe-card-inner rounded-full px-3 py-1.5 text-[11.5px] text-white font-medium border border-white/15"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor={`${formUid}-delivery-addr`}
+                      className="block text-[11px] text-white/75 font-semibold mb-1"
+                    >
+                      Adresă exactă descărcare
+                    </label>
+                    <input
+                      id={`${formUid}-delivery-addr`}
+                      name="deliveryAddress"
+                      type="text"
+                      value={newDeliveryAddress}
+                      onChange={(e) => setNewDeliveryAddress(e.target.value)}
+                      placeholder="Stradă, nr., cod poștal (opț.)"
+                      className="w-full tahoe-card-inner rounded-full px-3 py-1.5 text-[11.5px] text-white font-medium border border-white/15"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor={`${formUid}-client-ref`}
+                      className="block text-[11px] text-white/75 font-semibold mb-1"
+                    >
+                      Ref. Comandă client
+                    </label>
+                    <input
+                      id={`${formUid}-client-ref`}
+                      name="clientRef"
+                      type="text"
+                      value={newClientRef}
+                      onChange={(e) => setNewClientRef(e.target.value)}
+                      placeholder="Ex: PO-88412 (opț.)"
+                      className="w-full tahoe-card-inner rounded-full px-3 py-1.5 text-[11.5px] text-white font-medium border border-white/15"
+                    />
+                  </div>
                 </div>
 
               {/* Automatic Live Road Distance, Driving Time & Cost Estimation Card (Point 4) */}
@@ -2101,6 +2330,48 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label
+                    htmlFor={`${formUid}-pallet-type`}
+                    className="block text-white/80 font-bold mb-1"
+                  >
+                    Tip Palet
+                  </label>
+                  <select
+                    id={`${formUid}-pallet-type`}
+                    name="palletType"
+                    value={newPalletType}
+                    onChange={(e) => setNewPalletType(e.target.value as CargoPalletType)}
+                    className="w-full tahoe-card-inner rounded-full px-3.5 py-2 text-white font-bold border border-white/15"
+                  >
+                    <option value="Europallet" className="bg-slate-900 text-white">Europallet</option>
+                    <option value="Blokpallet" className="bg-slate-900 text-white">Blokpallet</option>
+                    <option value="CC TAG 6" className="bg-slate-900 text-white">CC TAG 6</option>
+                    <option value="Eenmalige" className="bg-slate-900 text-white">Eenmalige</option>
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor={`${formUid}-colli`}
+                    className="block text-white/80 font-bold mb-1"
+                  >
+                    Nr. Colete (opțional)
+                  </label>
+                  <input
+                    id={`${formUid}-colli`}
+                    name="colli"
+                    type="number"
+                    min="1"
+                    max="5000"
+                    value={newColli}
+                    onChange={(e) => setNewColli(e.target.value)}
+                    placeholder="Ex: 44"
+                    className="w-full tahoe-card-inner rounded-full px-3.5 py-2 text-white tabular-nums font-bold border border-white/15"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label
                     htmlFor={`${formUid}-temp`}
                     className="block text-white/80 font-bold mb-1"
                   >
@@ -2165,7 +2436,12 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
       {viewingOrder && (() => {
         const trObj = trailers.find((t) => t.id === viewingOrder.trailerId) || trailers[0];
         const trPlate = trObj ? trObj.tractorId.split(' (')[0] : '';
-        const [fromPart, toPart] = viewingOrder.route.split(' → ');
+        const applyViewingOrderUpdate = (patch: Partial<ActiveLoadItem>) => {
+          const updated: ActiveLoadItem = { ...viewingOrder, ...patch };
+          setViewingOrder(updated);
+          setActiveLoads((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
+          onUpdateActiveLoadSync?.(updated);
+        };
         return (
           <div
             onClick={() => setViewingOrder(null)}
@@ -2173,12 +2449,15 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-2xl rounded-[28px] tahoe-glass-elevated border border-white/15 p-5 sm:p-6 space-y-4 my-auto"
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Detalii comandă ${viewingOrder.id}`}
+              className="w-full max-w-2xl rounded-[28px] tahoe-glass-elevated border border-white/15 p-5 sm:p-6 space-y-4 my-auto max-h-[92vh] overflow-y-auto overscroll-contain"
             >
               <div className="flex items-start justify-between gap-3 border-b border-white/15 pb-3">
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-extrabold text-xs text-indigo-300 tabular-nums">
+                    <span className="font-extrabold text-xs text-white/95 tabular-nums">
                       {viewingOrder.id}
                     </span>
                     <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[11px] font-semibold">
@@ -2193,7 +2472,17 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                   </h3>
                   <p className="text-xs text-white/75 mt-0.5">
                     Rută: <strong className="text-white">{viewingOrder.route}</strong> · {viewingOrder.cargoDesc}
+                    {typeof viewingOrder.pallets === 'number' && viewingOrder.pallets > 0 && ` · ${viewingOrder.pallets} ${viewingOrder.palletType || 'paleți'}`}
+                    {typeof viewingOrder.colli === 'number' && viewingOrder.colli > 0 && ` · ${viewingOrder.colli} colli`}
+                    {viewingOrder.clientRef && ` · Ref: ${viewingOrder.clientRef}`}
                   </p>
+                  {(viewingOrder.pickupAddress || viewingOrder.deliveryAddress) && (
+                    <p className="text-[11px] text-white/65 mt-0.5">
+                      {viewingOrder.pickupAddress && `Încărcare: ${viewingOrder.pickupAddress}`}
+                      {viewingOrder.pickupAddress && viewingOrder.deliveryAddress && ' · '}
+                      {viewingOrder.deliveryAddress && `Descărcare: ${viewingOrder.deliveryAddress}`}
+                    </p>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -2208,13 +2497,13 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs tabular-nums">
                 <div className="tahoe-card-inner rounded-2xl p-3 border border-white/10">
                   <div className="text-[10.5px] text-white/55">Capacitate</div>
-                  <div className="text-base font-extrabold text-emerald-400 mt-0.5">
+                  <div className="text-base font-extrabold text-white mt-0.5">
                     {viewingOrder.ldm.toFixed(1)} LDM · {viewingOrder.weightTons}t
                   </div>
                 </div>
                 <div className="tahoe-card-inner rounded-2xl p-3 border border-white/10">
                   <div className="text-[10.5px] text-white/55">Regim Temperatură</div>
-                  <div className="text-base font-extrabold text-cyan-300 mt-0.5">
+                  <div className="text-base font-extrabold text-white mt-0.5">
                     {viewingOrder.temp}
                   </div>
                 </div>
@@ -2226,16 +2515,221 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                 </div>
                 <div className="tahoe-card-inner rounded-2xl p-3 border border-white/10">
                   <div className="text-[10.5px] text-white/55">Tarif Agreat</div>
-                  <div className="text-base font-extrabold text-emerald-400 mt-0.5">
+                  <div className="text-base font-extrabold text-white mt-0.5">
                     {viewingOrder.revenueEur} €
                   </div>
+                </div>
+              </div>
+
+              <div className="tahoe-card-inner rounded-2xl p-3 border border-white/12 space-y-2.5 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="block text-[10.5px] font-semibold text-white/65 mb-1">
+                      Adresă exactă încărcare
+                    </label>
+                    <input
+                      type="text"
+                      value={viewingOrder.pickupAddress ?? ''}
+                      onChange={(e) =>
+                        applyViewingOrderUpdate({ pickupAddress: e.target.value })
+                      }
+                      placeholder="Stradă, nr., cod poștal..."
+                      className="w-full tahoe-card-inner rounded-xl px-2.5 py-1.5 text-[11px] text-white font-medium border border-white/15"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-semibold text-white/65 mb-1">
+                      Adresă exactă descărcare
+                    </label>
+                    <input
+                      type="text"
+                      value={viewingOrder.deliveryAddress ?? ''}
+                      onChange={(e) =>
+                        applyViewingOrderUpdate({ deliveryAddress: e.target.value })
+                      }
+                      placeholder="Stradă, nr., cod poștal..."
+                      className="w-full tahoe-card-inner rounded-xl px-2.5 py-1.5 text-[11px] text-white font-medium border border-white/15"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-semibold text-white/65 mb-1">
+                      Ref. Comandă client
+                    </label>
+                    <input
+                      type="text"
+                      value={viewingOrder.clientRef ?? ''}
+                      onChange={(e) =>
+                        applyViewingOrderUpdate({ clientRef: e.target.value })
+                      }
+                      placeholder="Ex: PO-88412"
+                      className="w-full tahoe-card-inner rounded-xl px-2.5 py-1.5 text-[11px] text-white font-medium border border-white/15"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-semibold text-white/65 mb-1">
+                      Nr. Paleți (opțional)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={33}
+                      value={viewingOrder.pallets ?? ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        const parsed =
+                          raw === ''
+                            ? undefined
+                            : Math.max(1, Math.min(33, Math.round(Number(raw) || 1)));
+                        applyViewingOrderUpdate({ pallets: parsed });
+                      }}
+                      placeholder={`Est. ${Math.max(1, Math.round(viewingOrder.ldm * 2.5))}`}
+                      className="w-full tahoe-card-inner rounded-xl px-2.5 py-1.5 text-[11px] text-white font-bold tabular-nums border border-white/15"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="block text-[10.5px] font-semibold text-white/65 mb-1">
+                      Tip Palet
+                    </label>
+                    <select
+                      value={viewingOrder.palletType ?? ''}
+                      onChange={(e) =>
+                        applyViewingOrderUpdate({
+                          palletType: e.target.value
+                            ? (e.target.value as CargoPalletType)
+                            : undefined,
+                        })
+                      }
+                      className="w-full tahoe-card-inner rounded-xl px-2.5 py-1.5 text-[11px] text-white font-semibold border border-white/15"
+                    >
+                      <option value="" className="bg-slate-900 text-white">
+                        Implicit (Europallet)
+                      </option>
+                      <option value="Europallet" className="bg-slate-900 text-white">
+                        Europallet
+                      </option>
+                      <option value="Blokpallet" className="bg-slate-900 text-white">
+                        Blokpallet
+                      </option>
+                      <option value="CC TAG 6" className="bg-slate-900 text-white">
+                        CC TAG 6
+                      </option>
+                      <option value="Eenmalige" className="bg-slate-900 text-white">
+                        Eenmalige
+                      </option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-semibold text-white/65 mb-1">
+                      Colete
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={5000}
+                      value={viewingOrder.colli ?? ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        const parsed =
+                          raw === ''
+                            ? undefined
+                            : Math.max(1, Math.min(5000, Math.round(Number(raw) || 1)));
+                        applyViewingOrderUpdate({ colli: parsed });
+                      }}
+                      placeholder="Ex: 44"
+                      className="w-full tahoe-card-inner rounded-xl px-2.5 py-1.5 text-[11px] text-white font-bold tabular-nums border border-white/15"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-semibold text-white/65 mb-1">
+                      Ref. Încărcare
+                    </label>
+                    <input
+                      type="text"
+                      value={viewingOrder.loadingRef ?? ''}
+                      onChange={(e) =>
+                        applyViewingOrderUpdate({ loadingRef: e.target.value })
+                      }
+                      placeholder="Ex: LOAD-401"
+                      className="w-full tahoe-card-inner rounded-xl px-2.5 py-1.5 text-[11px] text-white font-medium border border-white/15"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-semibold text-white/65 mb-1">
+                      Crossing / Feribot
+                    </label>
+                    <input
+                      type="text"
+                      value={viewingOrder.crossingInfo ?? ''}
+                      onChange={(e) =>
+                        applyViewingOrderUpdate({ crossingInfo: e.target.value })
+                      }
+                      placeholder="Ex: Calais–Dover"
+                      className="w-full tahoe-card-inner rounded-xl px-2.5 py-1.5 text-[11px] text-white font-medium border border-white/15"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 items-center">
+                  <div>
+                    <label className="block text-[10.5px] font-semibold text-white/65 mb-1">
+                      Ref. Descărcare
+                    </label>
+                    <input
+                      type="text"
+                      value={viewingOrder.deliveryRef ?? ''}
+                      onChange={(e) =>
+                        applyViewingOrderUpdate({ deliveryRef: e.target.value })
+                      }
+                      placeholder="Ex: UNL-992"
+                      className="w-full tahoe-card-inner rounded-xl px-2.5 py-1.5 text-[11px] text-white font-medium border border-white/15"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10.5px] font-semibold text-white/65 mb-1">
+                      Subcontractor
+                    </label>
+                    <input
+                      type="text"
+                      value={viewingOrder.subcontractorInfo ?? ''}
+                      onChange={(e) =>
+                        applyViewingOrderUpdate({ subcontractorInfo: e.target.value })
+                      }
+                      placeholder="Opțional"
+                      className="w-full tahoe-card-inner rounded-xl px-2.5 py-1.5 text-[11px] text-white font-medium border border-white/15"
+                    />
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-white/85 cursor-pointer pt-4 select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(viewingOrder.stackable)}
+                      onChange={(e) =>
+                        applyViewingOrderUpdate({ stackable: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-[#0A84FF] rounded cursor-pointer"
+                    />
+                    <span>Stivuibil</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-white/85 cursor-pointer pt-4 select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(viewingOrder.palletExchange)}
+                      onChange={(e) =>
+                        applyViewingOrderUpdate({ palletExchange: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-[#0A84FF] rounded cursor-pointer"
+                    />
+                    <span>Schimb EUR</span>
+                  </label>
                 </div>
               </div>
 
               {onUploadTripDoc && (
                 <div className="tahoe-card-inner rounded-2xl p-3.5 border border-white/15 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#64D2FF] flex items-center gap-1.5">
+                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#0A84FF] flex items-center gap-1.5">
                       <FileText className="w-3.5 h-3.5 shrink-0" />
                       <span>Documente Cursă către Șofer ({viewingOrder.trailerId})</span>
                     </div>
@@ -2246,7 +2740,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                       aria-label="Tip document pentru șofer"
                       value={tripDocKindDraft}
                       onChange={(e) => setTripDocKindDraft(e.target.value as TripDocKind)}
-                      className="rounded-xl px-2.5 py-1.5 bg-black/35 border border-white/15 text-white font-semibold"
+                      className="h-9 rounded-xl px-2.5 bg-black/35 border border-white/15 text-white font-semibold"
                     >
                       <option value="COMANDA">Comandă cursă (Șofer)</option>
                       <option value="COMANDA_CLIENT">Comandă PDF Client (doar Dispecerat)</option>
@@ -2260,7 +2754,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                       value={tripDocTitleDraft}
                       onChange={(e) => setTripDocTitleDraft(e.target.value)}
                       placeholder="Ex: Comandă Lidl + Cod rampă R12..."
-                      className="rounded-xl px-3 py-1.5 bg-black/35 border border-white/15 text-white text-xs"
+                      className="h-9 rounded-xl px-3 bg-black/35 border border-white/15 text-white text-xs"
                     />
                     <input
                       ref={tripDocFileRef}
@@ -2310,14 +2804,14 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                       disabled={isUploadingTripDoc}
                       data-testid="dispatch-tripdoc-upload-btn"
                       onClick={() => tripDocFileRef.current?.click()}
-                      className="px-3.5 py-1.5 rounded-full bg-[#0A84FF] hover:bg-[#0071E3] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      className="h-9 px-4 rounded-xl tahoe-btn-primary text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                     >
                       {isUploadingTripDoc ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                       ) : (
-                        <Upload className="w-3.5 h-3.5" />
+                        <Send className="w-3.5 h-3.5 fill-current shrink-0" />
                       )}
-                      <span>Trimite Șoferului</span>
+                      <span>Trimite</span>
                     </button>
                   </div>
 
@@ -2352,7 +2846,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                               }
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="font-semibold text-white hover:text-[#64D2FF] truncate max-w-[190px]"
+                              className="font-semibold text-white hover:text-[#0A84FF] truncate max-w-[190px]"
                             >
                               {doc.title}
                             </a>
@@ -2380,23 +2874,9 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                   onClick={() => {
                     const ord = viewingOrder;
                     setViewingOrder(null);
-                    setPrintableDoc({
-                      docType: 'ORDER_CONFIRMATION',
-                      referenceNo: ord.id,
-                      clientName: ord.client,
-                      fromCity: fromPart || 'Oradea',
-                      toCity: toPart || 'Rotterdam',
-                      cargoDesc: ord.cargoDesc,
-                      ldm: ord.ldm,
-                      weightTons: ord.weightTons,
-                      tempRegime: ord.temp,
-                      tractorPlate: trPlate,
-                      trailerPlate: trObj.id,
-                      driverName: trObj.driver1.name,
-                      revenueEur: ord.revenueEur,
-                    });
+                    openPrintableForLoad(ord, 'ORDER_CONFIRMATION');
                   }}
-                  className="px-3.5 py-2 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-3.5 py-2 rounded-full tahoe-btn-secondary text-white/90 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <ClipboardList className="w-3.5 h-3.5" />
                   <span>Comandă PDF</span>
@@ -2406,23 +2886,9 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                   onClick={() => {
                     const ord = viewingOrder;
                     setViewingOrder(null);
-                    setPrintableDoc({
-                      docType: 'CMR',
-                      referenceNo: ord.id,
-                      clientName: ord.client,
-                      fromCity: fromPart || 'Oradea',
-                      toCity: toPart || 'Rotterdam',
-                      cargoDesc: ord.cargoDesc,
-                      ldm: ord.ldm,
-                      weightTons: ord.weightTons,
-                      tempRegime: ord.temp,
-                      tractorPlate: trPlate,
-                      trailerPlate: trObj.id,
-                      driverName: trObj.driver1.name,
-                      revenueEur: ord.revenueEur,
-                    });
+                    openPrintableForLoad(ord, 'CMR');
                   }}
-                  className="px-3.5 py-2 rounded-full bg-[#0A84FF]/15 hover:bg-[#0A84FF]/25 border border-[#0A84FF]/35 text-[#64D2FF] font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-3.5 py-2 rounded-full tahoe-btn-secondary text-white/90 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />
                   <span>Printează CMR</span>
@@ -2432,33 +2898,12 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                   onClick={() => {
                     const ord = viewingOrder;
                     setViewingOrder(null);
-                    setPrintableDoc({
-                      docType: 'INVOICE',
-                      referenceNo: ord.id.replace('LD-', '44'),
-                      clientName: ord.client,
-                      fromCity: fromPart || 'Oradea',
-                      toCity: toPart || 'Rotterdam',
-                      cargoDesc: ord.cargoDesc,
-                      ldm: ord.ldm,
-                      weightTons: ord.weightTons,
-                      tempRegime: ord.temp,
-                      tractorPlate: trPlate,
-                      trailerPlate: trObj.id,
-                      driverName: trObj.driver1.name,
-                      revenueEur: ord.revenueEur,
-                    });
+                    openPrintableForLoad(ord, 'INVOICE');
                   }}
-                  className="px-3.5 py-2 rounded-full bg-[#30D158]/15 hover:bg-[#30D158]/25 border border-[#30D158]/35 text-[#30D158] font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-3.5 py-2 rounded-full tahoe-btn-secondary text-white/90 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Receipt className="w-3.5 h-3.5" />
                   <span>Printează Factură</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewingOrder(null)}
-                  className="px-4 py-2 rounded-full tahoe-btn-secondary text-white font-bold text-xs cursor-pointer"
-                >
-                  Închide
                 </button>
               </div>
             </div>

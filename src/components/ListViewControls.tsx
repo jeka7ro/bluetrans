@@ -2,8 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckSquare,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  ChevronsUpDown,
   Edit3,
   FileSpreadsheet,
   LayoutGrid,
@@ -22,10 +25,10 @@ export interface SortState<K extends string> {
 }
 
 export const TAHOE_TABLE_WRAPPER_CLASS =
-  'tahoe-card-inner rounded-2xl border border-white/15 overflow-hidden';
+  'tps-tahoe-table-wrap tahoe-card-inner rounded-2xl border border-white/15 overflow-hidden';
 
 export const TAHOE_TABLE_SCROLL_CLASS =
-  'overflow-x-auto max-h-[70vh] overflow-y-auto';
+  'tps-tahoe-table-scroll overflow-x-auto max-h-[70vh] overflow-y-auto';
 
 export const TAHOE_TABLE_STYLE: React.CSSProperties = {
   borderCollapse: 'separate',
@@ -42,7 +45,8 @@ export const TAHOE_HEADER_STICKY_STYLE: React.CSSProperties = {
   position: 'sticky',
   top: 0,
   zIndex: 10,
-  backdropFilter: 'blur(18px) saturate(180%)',
+  backdropFilter: 'blur(22px) saturate(185%)',
+  WebkitBackdropFilter: 'blur(22px) saturate(185%)',
   borderBottom: '1px solid rgba(148, 163, 184, 0.22)',
 };
 
@@ -52,11 +56,14 @@ export function getTahoeRowStyle(
 ): React.CSSProperties {
   return {
     height: 48,
-    backgroundColor: isSelected
-      ? 'rgba(10, 132, 255, 0.16)'
+    ...(isSelected
+      ? {
+          backgroundColor: 'rgba(10, 132, 255, 0.16)',
+          boxShadow: 'inset 3px 0 0 #0A84FF',
+        }
       : idx % 2 === 1
-        ? 'rgba(148, 163, 184, 0.05)'
-        : 'transparent',
+        ? { backgroundColor: 'rgba(148, 163, 184, 0.045)' }
+        : {}),
   };
 }
 
@@ -306,7 +313,7 @@ export const ViewModeToggle: React.FC<ViewModeToggleProps> = ({
   ariaLabel = 'Mod afișare',
 }) => (
   <div
-    className="inline-flex items-center rounded-full tahoe-card-inner p-0.5 border border-white/15 shrink-0"
+    className="tps-segmented-control inline-flex items-center rounded-full border border-white/10 shrink-0"
     role="group"
     aria-label={ariaLabel}
   >
@@ -323,10 +330,8 @@ export const ViewModeToggle: React.FC<ViewModeToggleProps> = ({
           type="button"
           aria-pressed={active}
           onClick={() => onChange(id)}
-          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
-            active
-              ? 'bg-[#0A84FF] text-white shadow-sm shadow-[#0A84FF]/35'
-              : 'text-white/70 hover:text-white'
+          className={`tps-segmented-item inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer ${
+            active ? 'text-white' : 'text-white/70 hover:text-white'
           }`}
         >
           <Icon className="w-3.5 h-3.5" aria-hidden="true" />
@@ -366,7 +371,7 @@ export function SortableTh<K extends string>({
   return (
     <th
       scope="col"
-      className={`fleet-list-th px-2 py-2.5 text-[10.5px] font-bold uppercase tracking-wider whitespace-nowrap select-none ${alignClass} ${className}`}
+      className={`fleet-list-th px-2 py-2.5 text-[10.5px] font-semibold uppercase tracking-wider whitespace-nowrap select-none ${alignClass} ${className}`}
       style={TAHOE_HEADER_STICKY_STYLE}
     >
       {sortKey && onToggle ? (
@@ -374,7 +379,7 @@ export function SortableTh<K extends string>({
           type="button"
           onClick={() => onToggle(sortKey)}
           data-active={isActive ? 'true' : 'false'}
-          className={`inline-flex items-center gap-1 font-bold uppercase tracking-wider rounded-full px-1.5 py-0.5 -mx-1.5 hover:bg-white/10 transition cursor-pointer ${
+          className={`tps-th-sort-btn inline-flex items-center gap-1 font-semibold uppercase tracking-wider rounded-full px-2 py-0.5 -mx-2 hover:bg-white/10 transition cursor-pointer ${
             align === 'right'
               ? 'justify-end w-full'
               : align === 'center'
@@ -383,9 +388,15 @@ export function SortableTh<K extends string>({
           }`}
         >
           <span>{label}</span>
-          <span className="text-[9px]" style={{ opacity: isActive ? 1 : 0.35 }}>
-            {isActive ? (sort?.dir === 'asc' ? '▲' : '▼') : '▲▼'}
-          </span>
+          {isActive ? (
+            sort?.dir === 'asc' ? (
+              <ChevronUp className="w-3 h-3 shrink-0" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="w-3 h-3 shrink-0" aria-hidden="true" />
+            )
+          ) : (
+            <ChevronsUpDown className="w-3 h-3 shrink-0 opacity-40" aria-hidden="true" />
+          )}
         </button>
       ) : (
         label
@@ -655,7 +666,7 @@ export const ListPaginationBar: React.FC<ListPaginationBarProps> = ({
 }) => {
   if (total === 0) return null;
   return (
-    <div className="px-3.5 sm:px-4 py-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2.5 text-[11px] text-white/75">
+    <div className="tps-tahoe-table-footer px-3.5 sm:px-4 py-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2.5 text-[11px] text-white/75">
       <div className="flex items-center gap-2">
         <span>Rânduri pe pagină</span>
         <select

@@ -7,6 +7,9 @@ interface DynamicBrandLogoProps {
   variant?: 'auto' | 'badge' | 'horizontal';
   tone?: 'auto' | 'print';
   compactMobileWordmark?: boolean;
+  companyName?: string;
+  companyTagline?: string;
+  isWhiteLabel?: boolean;
 }
 
 const SWOOSH_UPPER_D =
@@ -29,6 +32,9 @@ export const DynamicBrandLogo: React.FC<DynamicBrandLogoProps> = ({
   variant = 'auto',
   tone = 'auto',
   compactMobileWordmark = false,
+  companyName,
+  companyTagline,
+  isWhiteLabel = false,
 }) => {
   const uid = useId().replace(/:/g, '');
   const globeGradId = `bts-globe-${uid}`;
@@ -39,6 +45,73 @@ export const DynamicBrandLogo: React.FC<DynamicBrandLogoProps> = ({
   const resolvedVariant: 'badge' | 'horizontal' =
     variant === 'auto' ? (height >= 64 ? 'badge' : 'horizontal') : variant;
   const isPrint = tone === 'print';
+
+  if (isWhiteLabel && companyName?.trim()) {
+    const cleanName = companyName.trim();
+    const parts = cleanName.split(/\s+/).filter(Boolean);
+    const initials =
+      parts.length >= 2
+        ? `${parts[0][0] || ''}${parts[1][0] || ''}`.toUpperCase()
+        : cleanName.slice(0, 2).toUpperCase();
+    const subTag = (companyTagline || 'Multi-Tenant SaaS · TMS').trim();
+    const firstWord = parts[0] || cleanName;
+    const restWords = parts.slice(1).join(' ');
+
+    return (
+      <div
+        onClick={onClick}
+        className={`bts-dynamic-logo group relative inline-flex items-center gap-2.5 select-none min-w-0 ${
+          onClick ? 'cursor-pointer' : ''
+        } ${className}`}
+        style={{ height }}
+      >
+        <div
+          aria-hidden="true"
+          className="rounded-xl flex items-center justify-center font-extrabold shrink-0 shadow-sm"
+          style={{
+            width: Math.max(30, Math.round(height * 0.92)),
+            height: Math.max(30, Math.round(height * 0.92)),
+            backgroundColor: 'var(--tenant-accent, #0A84FF)',
+            color: 'var(--tenant-accent-fg, #FFFFFF)',
+            fontSize: `${Math.max(12, Math.round(height * 0.36))}px`,
+            letterSpacing: '-0.02em',
+          }}
+        >
+          {initials}
+        </div>
+        <div className="min-w-0 flex flex-col justify-center leading-none">
+          <span
+            className={`font-extrabold tracking-tight truncate ${
+              isPrint ? 'text-[#111827]' : 'bts-brand-wordmark'
+            }`}
+            style={{
+              fontSize: `${Math.max(12, Math.round(height * 0.34))}px`,
+              lineHeight: 1.08,
+            }}
+          >
+            {firstWord}
+            {restWords ? (
+              <span className={compactMobileWordmark ? 'hidden sm:inline' : ''}>
+                {' '}
+                {restWords}
+              </span>
+            ) : null}
+          </span>
+          <span
+            className={`${compactMobileWordmark ? 'hidden sm:block' : ''} font-semibold tracking-wide truncate mt-0.5 ${
+              isPrint ? 'text-[#475569]' : 'bts-brand-tagline'
+            }`}
+            style={{
+              fontSize: `${Math.max(9.5, Math.round(height * 0.22))}px`,
+              lineHeight: 1.08,
+            }}
+          >
+            {subTag}
+          </span>
+        </div>
+      </div>
+    );
+  }
 
   if (resolvedVariant === 'horizontal') {
     return (

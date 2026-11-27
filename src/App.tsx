@@ -19,6 +19,9 @@ import {
   Building2,
   IdCard,
   Receipt,
+  BarChart3,
+  Check,
+  ChevronDown,
   Lock,
   KeyRound,
 } from 'lucide-react';
@@ -70,6 +73,8 @@ import {
   type TmsWorkspacePayload,
 } from './data/tmsSyncClient';
 import { ControlCenterView } from './components/ControlCenterView';
+import { ReportsView } from './components/ReportsView';
+import { applyTenantTheme } from './utils/tenantTheme';
 import { TodayView } from './components/TodayView';
 import { DemoBadge } from './components/DemoBadge';
 import { DynamicBrandLogo } from './components/DynamicBrandLogo';
@@ -121,6 +126,7 @@ import {
   formatExpiryRelativeRo,
   normalizeExpiryPlateKey,
 } from './utils/docExpiryAlerts';
+import { clampBulkheadZone1Ldm } from './utils/smartLogisticsEngine';
 import {
   OrdersAndTripsView,
   INITIAL_ACTIVE_LOADS,
@@ -135,6 +141,15 @@ import {
   HeaderNotificationsMenu,
   type HeaderNotificationItem,
 } from './components/HeaderNotificationsMenu';
+import {
+  HeaderDynamicIsland,
+  type DynamicIslandSummary,
+} from './components/HeaderDynamicIsland';
+import {
+  clearFleetDocsDriverToken,
+  refreshFleetPdfCatalog,
+  setFleetDocsDriverToken,
+} from './data/fleetDocuments';
 import {
   AuthUserRecord,
   apiListUsers,
@@ -180,6 +195,48 @@ const PROPOSALS_STORAGE_KEY = 'bluetrans_proposals_v1';
 const PLANNING_CARDS_STORAGE_KEY = 'bluetrans_planning_cards_v1';
 const ACTIVE_LOADS_STORAGE_KEY = 'bluetrans_active_loads_v1';
 const DRIVER_EXPENSES_STORAGE_KEY = 'bluetrans_driver_expenses_v1';
+const DRIVER_PORTAL_TOKEN_KEY = 'bluetrans_driver_portal_token_v1';
+
+function extractNormalizedPlate(raw = ''): string {
+  const text = String(raw || '');
+  if (!text || /fără remorcă|fara remorca/i.test(text)) return '';
+  const match = text.match(/\b([A-Z]{1,2}\s*\d{2,3}\s*[A-Z]{2,3})\b/i);
+  return normalizeExpiryPlateKey(match ? match[1] : text);
+}
+
+function extractCleanPlateLabel(raw = ''): string {
+  const text = String(raw || '');
+  const match = text.match(/\b([A-Z]{1,2}\s*\d{2,3}\s*[A-Z]{2,3})\b/i);
+  if (match) return match[1].replace(/\s+/g, ' ').trim().toUpperCase();
+  return text.replace(/\s*\([^)]*\)\s*/g, '').trim();
+}
+
+function splitCleanDriverNames(raw = ''): { primary: string; secondary?: string } {
+  const cleaned = String(raw || '').replace(/\s*\([^)]*\)\s*/g, '').trim();
+  if (!cleaned) return { primary: '—' };
+  const parts = cleaned
+    .split('+')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return {
+    primary: parts[0] || cleaned,
+    secondary: parts[1] || undefined,
+  };
+}
+
+function resolvePostSwapTrailerStatus(
+  action: PostSwapAction,
+  customDest?: string
+): TrailerUnit['status'] {
+  if (action === 'ORADEA_BASE') return 'Disponibil curând';
+  if (action === 'NEW_DESTINATION_EMPTY_OR_LOAD') {
+    const lower = (customDest || '').toLowerCase();
+    if (/încarc|incarc|rampa|rampă|depozit/i.test(lower)) return 'Încărcare';
+    if (/descarc/i.test(lower)) return 'La descărcare';
+    return 'Planificat';
+  }
+  return 'În tranzit';
+}
 
 function usePersistentState<T>(
   storageKey: string,
@@ -230,6 +287,7 @@ interface InitialUiAuthState {
   isAuthenticated: boolean;
   authToken: string;
   loggedUserId: string;
+  loggedUserTenantId: string;
   activeTab: string;
   userRole: UserRoleType;
   loggedUserName: string;
@@ -257,6 +315,7 @@ function normalizeTabForRole(rawTab: string | null | undefined, role: UserRoleTy
       cleaned === 'clients' ||
       cleaned === 'tacho' ||
       cleaned === 'invoicing' ||
+      cleaned === 'reports' ||
       cleaned === 'control'
     ) {
       return cleaned;
@@ -287,10 +346,14 @@ function loadInitialSession(): InitialUiAuthState {
 
   if (storedAuth && storedAuth.token && storedAuth.user) {
     const role = (storedAuth.user.role || 'ADMIN') as UserRoleType;
+    const defaultUserTenant =
+      storedAuth.user.tenantId ||
+      (role === 'ADMIN' && storedAuth.user.id === 'usr-admin-1' ? 'all' : 'blue-trans');
     return {
       isAuthenticated: true,
       authToken: storedAuth.token,
       loggedUserId: storedAuth.user.id || '',
+      loggedUserTenantId: defaultUserTenant,
       activeTab: normalizeTabForRole(savedTab, role),
       userRole: role,
       loggedUserName: storedAuth.user.name || 'Administrator',
@@ -303,6 +366,7 @@ function loadInitialSession(): InitialUiAuthState {
     isAuthenticated: false,
     authToken: '',
     loggedUserId: '',
+    loggedUserTenantId: 'all',
     activeTab: 'today',
     userRole: 'ADMIN',
     loggedUserName: '',
@@ -318,6 +382,30 @@ export function App() {
   );
   const [authToken, setAuthToken] = useState<string>(initialSession.authToken);
   const [loggedUserId, setLoggedUserId] = useState<string>(initialSession.loggedUserId);
+  const [loggedUserTenantId, setLoggedUserTenantId] = useState<string>(
+    initialSession.loggedUserTenantId
+  );
+  const [usersAdminSection, setUsersAdminSection] = useState<'STAFF' | 'TENANTS' | 'DRIVER_LINKS'>('STAFF');
+  const [usersAdminSectionNonce, setUsersAdminSectionNonce] = useState<number>(0);
+  const [tenantMenuOpen, setTenantMenuOpen] = useState<boolean>(false);
+  const tenantMenuRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!tenantMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (tenantMenuRef.current && !tenantMenuRef.current.contains(e.target as Node)) {
+        setTenantMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTenantMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [tenantMenuOpen]);
   const [pendingInvitesCount, setPendingInvitesCount] = useState<number>(0);
   const [hasInviteQuery, setHasInviteQuery] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -387,6 +475,7 @@ export function App() {
     try {
       localStorage.setItem(THEME_STORAGE_KEY, theme);
       document.documentElement.setAttribute('data-theme', theme);
+      document.documentElement.classList.toggle('dark', theme === 'dark');
     } catch {
       // ignore
     }
@@ -429,10 +518,12 @@ export function App() {
   useEffect(() => {
     if (!authToken) return;
     let cancelled = false;
+    void refreshFleetPdfCatalog();
     apiVerifySession(authToken).then((verifiedUser) => {
       if (cancelled) return;
       if (!verifiedUser) {
         clearStoredAuthSession();
+        clearFleetDocsDriverToken();
         setAuthToken('');
         setIsAuthenticated(false);
         return;
@@ -494,14 +585,23 @@ export function App() {
   >(
     PROPOSALS_STORAGE_KEY,
     INITIAL_PROPOSALS,
-    (v): v is ClientShipmentProposal[] =>
-      Array.isArray(v) &&
-      v.length > 0 &&
-      v.every(
-        (p) =>
-          Boolean(p) &&
-          typeof (p as ClientShipmentProposal).id === 'string'
-      )
+    (v): v is ClientShipmentProposal[] => {
+      if (!Array.isArray(v)) return false;
+      let isStoredProd = false;
+      try {
+        isStoredProd = localStorage.getItem('bluetrans_production_mode_v1') === '1';
+      } catch {
+        // ignore
+      }
+      return (
+        (v.length > 0 || isStoredProd) &&
+        v.every(
+          (p) =>
+            Boolean(p) &&
+            typeof (p as ClientShipmentProposal).id === 'string'
+        )
+      );
+    }
   );
   const [planningCards, setPlanningCards] = usePersistentState<
     HourlyPlanningCard[]
@@ -563,12 +663,34 @@ export function App() {
   const [selectedTrailerId, setSelectedTrailerId] =
     useState<string>('BH 67 STS');
   const [mobileMoreOpen, setMobileMoreOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!mobileMoreOpen) return;
+    document.body.classList.add('modal-scroll-locked');
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMoreOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.body.classList.remove('modal-scroll-locked');
+      document.body.style.overflow = '';
+    };
+  }, [mobileMoreOpen]);
   const [fleetJumpFilter, setFleetJumpFilter] =
     useState<FleetBoardExternalFilter | null>(null);
   const [ordersFocusNonce, setOrdersFocusNonce] = useState<number>(0);
 
   // Multi-Tenant SaaS + Server Persistence & Live Sync State
   const [activeTenantId, setActiveTenantId] = useState<string>(() => {
+    if (
+      initialSession.isAuthenticated &&
+      initialSession.loggedUserTenantId &&
+      initialSession.loggedUserTenantId !== 'all'
+    ) {
+      return initialSession.loggedUserTenantId;
+    }
     try {
       return localStorage.getItem('bluetrans_tenant_id_v1') || 'blue-trans';
     } catch {
@@ -577,6 +699,9 @@ export function App() {
   });
   const [tenants, setTenants] = useState<TenantInfo[]>([]);
   const [activeTenant, setActiveTenant] = useState<TenantInfo | undefined>(undefined);
+  useEffect(() => {
+    applyTenantTheme(activeTenant?.primaryColor, undefined, theme);
+  }, [activeTenant?.primaryColor, activeTenantId, theme]);
   const [swapScenarios, setSwapScenarios] = useState<TrailerSwapScenario[]>(
     TRAILER_SWAP_SCENARIOS
   );
@@ -601,6 +726,13 @@ export function App() {
   const [integrationStatus, setIntegrationStatus] = useState<IntegrationStatusPayload | undefined>(
     undefined
   );
+  const [productionMode, setProductionMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('bluetrans_production_mode_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [lastCargoTrackSyncAt, setLastCargoTrackSyncAt] = useState<string | undefined>(undefined);
   const [isSyncingCargoTrack, setIsSyncingCargoTrack] = useState(false);
   const [isScanningExchanges, setIsScanningExchanges] = useState(false);
@@ -692,16 +824,27 @@ export function App() {
   const applyWorkspacePayload = useCallback((ws: TmsWorkspacePayload) => {
     suppressSyncRef.current = true;
     serverRevRef.current = ws.rev || 0;
-    if (Array.isArray(ws.trailers) && ws.trailers.length > 0) setTrailers(ws.trailers);
+    const nextProdMode = Boolean(ws.productionMode);
+    setProductionMode(nextProdMode);
+    try {
+      localStorage.setItem('bluetrans_production_mode_v1', nextProdMode ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    if (Array.isArray(ws.trailers) && (ws.trailers.length > 0 || nextProdMode)) {
+      setTrailers(ws.trailers);
+    }
     if (Array.isArray(ws.unassignedOrders)) setUnassignedOrders(ws.unassignedOrders);
     if (Array.isArray(ws.planningCards)) {
       setPlanningCards(alignLegacySeedCardsToCurrentWeek(ws.planningCards));
     }
-    if (Array.isArray(ws.activeLoads) && ws.activeLoads.length > 0) {
+    if (Array.isArray(ws.activeLoads) && (ws.activeLoads.length > 0 || nextProdMode)) {
       setActiveLoads(ws.activeLoads as unknown as ActiveLoadItem[]);
     }
-    if (Array.isArray(ws.proposals) && ws.proposals.length > 0) setProposals(ws.proposals);
-    if (Array.isArray(ws.swapScenarios) && ws.swapScenarios.length > 0) {
+    if (Array.isArray(ws.proposals) && (ws.proposals.length > 0 || nextProdMode)) {
+      setProposals(ws.proposals);
+    }
+    if (Array.isArray(ws.swapScenarios) && (ws.swapScenarios.length > 0 || nextProdMode)) {
       setSwapScenarios(ws.swapScenarios);
     }
     if (Array.isArray(ws.podFiles)) setPodFiles(ws.podFiles);
@@ -715,7 +858,7 @@ export function App() {
     if (ws.driverCheckins) setDriverCheckins(ws.driverCheckins);
     if (ws.lastCargoTrackSyncAt) setLastCargoTrackSyncAt(ws.lastCargoTrackSyncAt);
     if (ws.integrationStatus) setIntegrationStatus(ws.integrationStatus);
-    if (Array.isArray(ws.auditLog) && ws.auditLog.length > 0) {
+    if (Array.isArray(ws.auditLog) && (ws.auditLog.length > 0 || nextProdMode)) {
       setAuditLog(ws.auditLog);
     }
 
@@ -735,8 +878,8 @@ export function App() {
       savePersistedFleetItems(nextFleet, { silent: true });
     }
     if (
-      srvSeeds.tech ||
-      (ws.fleetTechMap && Object.keys(ws.fleetTechMap).length > 0)
+      ws.fleetTechMap &&
+      (srvSeeds.tech || nextProdMode || Object.keys(ws.fleetTechMap).length > 0)
     ) {
       masterSeedsRef.current.tech = true;
       const nextTech = ws.fleetTechMap as unknown as Record<string, ExtendedFleetTechRecord>;
@@ -748,8 +891,8 @@ export function App() {
       }
     }
     if (
-      srvSeeds.vins ||
-      (ws.fleetVinsMap && Object.keys(ws.fleetVinsMap).length > 0)
+      ws.fleetVinsMap &&
+      (srvSeeds.vins || nextProdMode || Object.keys(ws.fleetVinsMap).length > 0)
     ) {
       masterSeedsRef.current.vins = true;
       const nextVins = ws.fleetVinsMap as unknown as Record<string, FleetVinPair>;
@@ -761,8 +904,8 @@ export function App() {
       }
     }
     if (
-      srvSeeds.drivers ||
-      (Array.isArray(ws.driversDocs) && ws.driversDocs.length > 0)
+      Array.isArray(ws.driversDocs) &&
+      (srvSeeds.drivers || nextProdMode || ws.driversDocs.length > 0)
     ) {
       masterSeedsRef.current.drivers = true;
       const nextDrivers = ws.driversDocs as unknown as DriverDocumentRecord[];
@@ -774,8 +917,8 @@ export function App() {
       }
     }
     if (
-      srvSeeds.clients ||
-      (Array.isArray(ws.clients) && ws.clients.length > 0)
+      Array.isArray(ws.clients) &&
+      (srvSeeds.clients || nextProdMode || ws.clients.length > 0)
     ) {
       masterSeedsRef.current.clients = true;
       const nextClients = ws.clients as unknown as SavedClientRecord[];
@@ -783,13 +926,13 @@ export function App() {
       saveAllClientsToDb(nextClients, { silent: true });
     }
     if (
-      srvSeeds.invoices ||
-      (Array.isArray(ws.invoices) && ws.invoices.length > 0)
+      Array.isArray(ws.invoices) &&
+      (srvSeeds.invoices || nextProdMode || ws.invoices.length > 0)
     ) {
       masterSeedsRef.current.invoices = true;
       setInvoices(ws.invoices as unknown as InvoiceRecord[]);
     }
-    if (ws.uitCodes && Object.keys(ws.uitCodes).length > 0) {
+    if (ws.uitCodes && (nextProdMode || Object.keys(ws.uitCodes).length > 0)) {
       setUitCodes(ws.uitCodes);
     }
 
@@ -817,6 +960,7 @@ export function App() {
           const ws = res.workspace;
           const needsMasterBackfill =
             userRole !== 'SOFER' &&
+            !ws.productionMode &&
             (!ws.masterSeeds?.fleet ||
               !ws.masterSeeds?.drivers ||
               !ws.masterSeeds?.clients ||
@@ -1031,13 +1175,18 @@ export function App() {
 
   const handleSwitchTenant = (nextTenantId: string) => {
     if (!nextTenantId || nextTenantId === activeTenantId) return;
+    if (loggedUserTenantId !== 'all' && loggedUserTenantId !== nextTenantId) {
+      return;
+    }
     try {
       localStorage.setItem('bluetrans_tenant_id_v1', nextTenantId);
     } catch {
       // ignore
     }
+    setTenantMenuOpen(false);
     setActiveTenantId(nextTenantId);
-    setServerConflictBanner(`Spațiul companiei a fost comutat la "${nextTenantId}".`);
+    const nextTen = tenants.find((t) => t.id === nextTenantId);
+    setServerConflictBanner(`Spațiul companiei a fost comutat la "${nextTen?.name || nextTenantId}".`);
   };
 
   const handleAuthenticated = (
@@ -1046,14 +1195,26 @@ export function App() {
     _remember: boolean
   ) => {
     const role = (user.role || 'ADMIN') as UserRoleType;
+    const userTenant =
+      user.tenantId ||
+      (role === 'ADMIN' && user.id === 'usr-admin-1' ? 'all' : 'blue-trans');
     setAuthToken(token);
     setLoggedUserId(user.id);
+    setLoggedUserTenantId(userTenant);
     setUserRole(role);
     setLoggedUserName(user.name);
     setLoggedUserEmail(user.email);
     setHasInviteQuery(false);
     if (user.driverTrailerId) {
       setDriverTrailerId(user.driverTrailerId);
+    }
+    if (userTenant !== 'all') {
+      try {
+        localStorage.setItem('bluetrans_tenant_id_v1', userTenant);
+      } catch {
+        // ignore
+      }
+      setActiveTenantId(userTenant);
     }
     setActiveTab(normalizeTabForRole('', role));
     setIsAuthenticated(true);
@@ -1064,6 +1225,14 @@ export function App() {
       void apiLogoutSession(authToken);
     }
     clearStoredAuthSession();
+    clearFleetDocsDriverToken();
+    setDriverPortalToken('');
+    try {
+      sessionStorage.removeItem(DRIVER_PORTAL_TOKEN_KEY);
+      sessionStorage.removeItem('bluetrans_driver_pin_unlock_v1');
+    } catch {
+      // ignore
+    }
     setAuthToken('');
     setLoggedUserId('');
     setPendingInvitesCount(false ? 1 : 0);
@@ -1208,6 +1377,20 @@ export function App() {
           cargoDesc: `${pallets} pal · Grupaj Frigo`,
           ldm: card.ldm,
           weightTons: card.weightTons,
+          pallets,
+          ...(card.palletType ? { palletType: card.palletType } : {}),
+          ...(card.colli !== undefined ? { colli: card.colli } : {}),
+          ...(card.tempMin !== undefined ? { tempMin: card.tempMin } : {}),
+          ...(card.tempMax !== undefined ? { tempMax: card.tempMax } : {}),
+          ...(card.stackable !== undefined ? { stackable: card.stackable } : {}),
+          ...(card.palletExchange !== undefined ? { palletExchange: card.palletExchange } : {}),
+          ...(card.loadingRef ? { loadingRef: card.loadingRef } : {}),
+          ...(card.deliveryRef ? { deliveryRef: card.deliveryRef } : {}),
+          ...(card.crossingInfo ? { crossingInfo: card.crossingInfo } : {}),
+          ...(card.subcontractorInfo ? { subcontractorInfo: card.subcontractorInfo } : {}),
+          pickupAddress: card.pickupAddress,
+          deliveryAddress: card.deliveryAddress,
+          clientRef: card.clientRef,
           temp: `${card.tempCelsius > 0 ? `+${card.tempCelsius}` : card.tempCelsius}°C`,
           trailerId: card.trailerId,
           status: 'Planificată',
@@ -1238,15 +1421,208 @@ export function App() {
 
   const handleDeletePlanningCard = (cardId: string, linkedLoadId?: string) => {
     const existing = planningCards.find((c) => c.id === cardId);
+    const loadIdToRemove = linkedLoadId || existing?.linkedLoadId;
     if (existing) {
       logAudit(
         `Cursă ștearsă din Calendar: ${existing.clientName} (${existing.routeLabel}, ${existing.ldm} LDM)`
       );
+      const trailerKey = extractNormalizedPlate(existing.trailerId);
+      const cardLdm = Math.max(0, Number(existing.ldm) || 0);
+      const cardTons = Math.max(0, Number(existing.weightTons) || 0);
+      const orderNeedle = (loadIdToRemove || existing.clientName || '').trim().toLowerCase();
+      const proposalClientNeedle =
+        loadIdToRemove?.startsWith('OFT-') && existing.clientName
+          ? existing.clientName.trim().toLowerCase()
+          : '';
+      const matchesSegmentEntry = (entry: string) => {
+        const lower = entry.toLowerCase();
+        return (
+          (Boolean(orderNeedle) && lower.includes(orderNeedle)) ||
+          (Boolean(proposalClientNeedle) && lower.includes(proposalClientNeedle))
+        );
+      };
+
+      setTrailers((prev) =>
+        prev.map((t) => {
+          const matchesTrailer =
+            t.id === existing.trailerId ||
+            (Boolean(trailerKey) && extractNormalizedPlate(t.id) === trailerKey);
+          if (!matchesTrailer) return t;
+
+          const nextOccupied = Math.max(0, +(t.occupiedLdm - cardLdm).toFixed(1));
+          const nextFree = Math.max(0, +(t.totalLdm - nextOccupied).toFixed(1));
+          const nextWeight = Math.max(0, +(t.currentWeightTons - cardTons).toFixed(1));
+
+          const startIdx = orderNeedle
+            ? t.segments.findIndex((seg) => seg.loadingOrders.some(matchesSegmentEntry))
+            : -1;
+          let endIdx = startIdx;
+          if (startIdx >= 0) {
+            for (let k = startIdx; k < t.segments.length; k++) {
+              if (t.segments[k].unloadingOrders.some(matchesSegmentEntry)) {
+                endIdx = k;
+                break;
+              }
+            }
+          }
+
+          const nextSegments =
+            startIdx >= 0
+              ? t.segments.map((seg, idx) => {
+                if (idx < startIdx || idx > endIdx) return seg;
+                const segNextOcc = Math.max(0, +(seg.occupiedLdm - cardLdm).toFixed(1));
+                const delta = Math.max(0, +(seg.occupiedLdm - segNextOcc).toFixed(1));
+                let z1Next = seg.zone1OccupiedLdm;
+                let z2Next = seg.zone2OccupiedLdm;
+                if (existing.tempCelsius < 0) {
+                  const z1Sub = Math.min(seg.zone1OccupiedLdm, delta);
+                  z1Next = +(seg.zone1OccupiedLdm - z1Sub).toFixed(1);
+                  z2Next = Math.max(0, +(seg.zone2OccupiedLdm - (delta - z1Sub)).toFixed(1));
+                } else {
+                  const z2Sub = Math.min(seg.zone2OccupiedLdm, delta);
+                  z2Next = +(seg.zone2OccupiedLdm - z2Sub).toFixed(1);
+                  z1Next = Math.max(0, +(seg.zone1OccupiedLdm - (delta - z2Sub)).toFixed(1));
+                }
+                return {
+                  ...seg,
+                  occupiedLdm: segNextOcc,
+                  zone1OccupiedLdm: z1Next,
+                  zone2OccupiedLdm: z2Next,
+                  payloadTons: Math.max(0, +(seg.payloadTons - cardTons).toFixed(1)),
+                  loadingOrders: seg.loadingOrders.filter((entry) => !matchesSegmentEntry(entry)),
+                  unloadingOrders: seg.unloadingOrders.filter((entry) => !matchesSegmentEntry(entry)),
+                };
+              })
+              : t.segments;
+
+          return {
+            ...t,
+            occupiedLdm: nextOccupied,
+            freeLdm: nextFree,
+            currentWeightTons: nextWeight,
+            segments: nextSegments,
+          };
+        })
+      );
     }
     setPlanningCards((prev) => prev.filter((c) => c.id !== cardId));
-    if (linkedLoadId) {
-      setActiveLoads((prev) => prev.filter((l) => l.id !== linkedLoadId));
+    if (loadIdToRemove) {
+      setActiveLoads((prev) => prev.filter((l) => l.id !== loadIdToRemove));
     }
+  };
+
+  const handleReassignCardTrailer = (
+    cardId: string,
+    oldTrailerId: string,
+    newTrailerId: string,
+    ldm: number,
+    weightTons: number
+  ) => {
+    const oldKey = extractNormalizedPlate(oldTrailerId);
+    const newKey = extractNormalizedPlate(newTrailerId);
+    if (!newKey || oldKey === newKey) return;
+
+    const card = planningCards.find((c) => c.id === cardId);
+    const transferLdm = Math.max(0, Number(ldm) || 0);
+    const transferTons = Math.max(0, Number(weightTons) || 0);
+
+    setTrailers((prev) =>
+      prev.map((t) => {
+        const key = extractNormalizedPlate(t.id);
+        if (key && key === oldKey) {
+          const nextOcc = Math.max(0, +(t.occupiedLdm - transferLdm).toFixed(1));
+          return {
+            ...t,
+            occupiedLdm: nextOcc,
+            freeLdm: Math.max(0, +(t.totalLdm - nextOcc).toFixed(1)),
+            currentWeightTons: Math.max(0, +(t.currentWeightTons - transferTons).toFixed(1)),
+          };
+        }
+        if (key && key === newKey) {
+          const nextOcc = Math.min(t.totalLdm, +(t.occupiedLdm + transferLdm).toFixed(1));
+          return {
+            ...t,
+            occupiedLdm: nextOcc,
+            freeLdm: Math.max(0, +(t.totalLdm - nextOcc).toFixed(1)),
+            currentWeightTons: +(t.currentWeightTons + transferTons).toFixed(1),
+          };
+        }
+        return t;
+      })
+    );
+
+    if (card?.linkedLoadId) {
+      setActiveLoads((prev) =>
+        prev.map((l) =>
+          l.id === card.linkedLoadId ? { ...l, trailerId: newTrailerId } : l
+        )
+      );
+    }
+
+    logAudit(
+      `Partida ${card?.clientName || cardId} reasignată: ${oldTrailerId} → ${newTrailerId} (${transferLdm} LDM)`
+    );
+  };
+
+  const handleUpdateCardSync = (updatedCard: HourlyPlanningCard) => {
+    const loadId = updatedCard.linkedLoadId;
+    if (!loadId) return;
+    const formattedTemp = `${updatedCard.tempCelsius > 0 ? `+${updatedCard.tempCelsius}` : updatedCard.tempCelsius}°C`;
+    setActiveLoads((prev) =>
+      prev.map((l) => {
+        if (l.id !== loadId) return l;
+        const prevTempNum = parseFloat(String(l.temp || '').replace(',', '.'));
+        const nextTemp =
+          Number.isFinite(prevTempNum) && prevTempNum === updatedCard.tempCelsius
+            ? l.temp
+            : formattedTemp;
+        return {
+          ...l,
+          pickupAddress: updatedCard.pickupAddress,
+          deliveryAddress: updatedCard.deliveryAddress,
+          clientRef: updatedCard.clientRef,
+          pallets: updatedCard.pallets,
+          palletType: updatedCard.palletType,
+          colli: updatedCard.colli,
+          tempMin: updatedCard.tempMin,
+          tempMax: updatedCard.tempMax,
+          stackable: updatedCard.stackable,
+          palletExchange: updatedCard.palletExchange,
+          loadingRef: updatedCard.loadingRef,
+          deliveryRef: updatedCard.deliveryRef,
+          crossingInfo: updatedCard.crossingInfo,
+          subcontractorInfo: updatedCard.subcontractorInfo,
+          temp: nextTemp,
+        };
+      })
+    );
+  };
+
+  const handleUpdateActiveLoadSync = (updatedLoad: ActiveLoadItem) => {
+    const parsedTemp = parseFloat(String(updatedLoad.temp || '').replace(',', '.'));
+    setPlanningCards((prev) =>
+      prev.map((c) => {
+        if (c.linkedLoadId !== updatedLoad.id) return c;
+        return {
+          ...c,
+          pickupAddress: updatedLoad.pickupAddress,
+          deliveryAddress: updatedLoad.deliveryAddress,
+          clientRef: updatedLoad.clientRef,
+          pallets: updatedLoad.pallets,
+          palletType: updatedLoad.palletType,
+          colli: updatedLoad.colli,
+          tempMin: updatedLoad.tempMin,
+          tempMax: updatedLoad.tempMax,
+          stackable: updatedLoad.stackable,
+          palletExchange: updatedLoad.palletExchange,
+          loadingRef: updatedLoad.loadingRef,
+          deliveryRef: updatedLoad.deliveryRef,
+          crossingInfo: updatedLoad.crossingInfo,
+          subcontractorInfo: updatedLoad.subcontractorInfo,
+          ...(Number.isFinite(parsedTemp) ? { tempCelsius: parsedTemp } : {}),
+        };
+      })
+    );
   };
 
   const handleCreateOrder = (
@@ -1263,22 +1639,22 @@ export function App() {
       const requestedDayMeta = requestedWeek.days[rawDay];
       const resolvedSlot =
         requestedDayMeta &&
-        !isPlanningSlotInPast(requestedDayMeta.isoDate, hourSlot, roNow)
+          !isPlanningSlotInPast(requestedDayMeta.isoDate, hourSlot, roNow)
           ? {
-              weekOffset,
-              dayIndex: rawDay,
-              hourSlot,
-              isoDate: requestedDayMeta.isoDate,
-            }
+            weekOffset,
+            dayIndex: rawDay,
+            hourSlot,
+            isoDate: requestedDayMeta.isoDate,
+          }
           : findFirstFuturePlanningSlot({
-              weekOffset,
-              preferredDayIndex: rawDay,
-              preferredHourSlot: hourSlot,
-              zdtNow: roNow,
-            });
+            weekOffset,
+            preferredDayIndex: rawDay,
+            preferredHourSlot: hourSlot,
+            zdtNow: roNow,
+          });
       const resolvedDayMeta =
         getPlanningWeekMeta(resolvedSlot.weekOffset, roNow).days[
-          resolvedSlot.dayIndex
+        resolvedSlot.dayIndex
         ] || WEEK_DAYS[resolvedSlot.dayIndex];
       logAudit(
         `Cursă nouă ${newOrder.id} alocată direct (${resolvedDayMeta.short} ${resolvedDayMeta.date} ${resolvedSlot.hourSlot}): ${newOrder.client}, ${newOrder.fromCity} → ${newOrder.toCity}, ${newOrder.ldm} LDM pe ${trailerId}`
@@ -1292,6 +1668,20 @@ export function App() {
           cargoDesc: `${newOrder.pallets} pal · Grupaj Frigo`,
           ldm: newOrder.ldm,
           weightTons: newOrder.weightTons,
+          pallets: newOrder.pallets,
+          ...(newOrder.palletType ? { palletType: newOrder.palletType } : {}),
+          ...(newOrder.colli !== undefined ? { colli: newOrder.colli } : {}),
+          ...(newOrder.tempMin !== undefined ? { tempMin: newOrder.tempMin } : {}),
+          ...(newOrder.tempMax !== undefined ? { tempMax: newOrder.tempMax } : {}),
+          stackable: newOrder.stackable,
+          palletExchange: newOrder.palletExchange,
+          ...(newOrder.loadingRef ? { loadingRef: newOrder.loadingRef } : {}),
+          ...(newOrder.deliveryRef ? { deliveryRef: newOrder.deliveryRef } : {}),
+          ...(newOrder.crossingInfo ? { crossingInfo: newOrder.crossingInfo } : {}),
+          ...(newOrder.subcontractorInfo ? { subcontractorInfo: newOrder.subcontractorInfo } : {}),
+          pickupAddress: newOrder.pickupAddress,
+          deliveryAddress: newOrder.deliveryAddress,
+          clientRef: newOrder.clientRef,
           temp: `${newOrder.tempReq > 0 ? `+${newOrder.tempReq}` : newOrder.tempReq}°C`,
           trailerId,
           status: 'Planificată',
@@ -1327,6 +1717,20 @@ export function App() {
           colorTheme: 'blue',
           revenueEur: newOrder.revenueEur,
           linkedLoadId: newOrder.id,
+          pallets: newOrder.pallets,
+          ...(newOrder.palletType ? { palletType: newOrder.palletType } : {}),
+          ...(newOrder.colli !== undefined ? { colli: newOrder.colli } : {}),
+          ...(newOrder.tempMin !== undefined ? { tempMin: newOrder.tempMin } : {}),
+          ...(newOrder.tempMax !== undefined ? { tempMax: newOrder.tempMax } : {}),
+          stackable: newOrder.stackable,
+          palletExchange: newOrder.palletExchange,
+          ...(newOrder.loadingRef ? { loadingRef: newOrder.loadingRef } : {}),
+          ...(newOrder.deliveryRef ? { deliveryRef: newOrder.deliveryRef } : {}),
+          ...(newOrder.crossingInfo ? { crossingInfo: newOrder.crossingInfo } : {}),
+          ...(newOrder.subcontractorInfo ? { subcontractorInfo: newOrder.subcontractorInfo } : {}),
+          pickupAddress: newOrder.pickupAddress,
+          deliveryAddress: newOrder.deliveryAddress,
+          clientRef: newOrder.clientRef,
         };
         return [...prev, card];
       });
@@ -1424,6 +1828,20 @@ export function App() {
           cargoDesc: `${order.pallets} pal · Grupaj Frigo`,
           ldm: order.ldm,
           weightTons: order.weightTons,
+          pallets: order.pallets,
+          ...(order.palletType ? { palletType: order.palletType } : {}),
+          ...(order.colli !== undefined ? { colli: order.colli } : {}),
+          ...(order.tempMin !== undefined ? { tempMin: order.tempMin } : {}),
+          ...(order.tempMax !== undefined ? { tempMax: order.tempMax } : {}),
+          stackable: order.stackable,
+          palletExchange: order.palletExchange,
+          ...(order.loadingRef ? { loadingRef: order.loadingRef } : {}),
+          ...(order.deliveryRef ? { deliveryRef: order.deliveryRef } : {}),
+          ...(order.crossingInfo ? { crossingInfo: order.crossingInfo } : {}),
+          ...(order.subcontractorInfo ? { subcontractorInfo: order.subcontractorInfo } : {}),
+          pickupAddress: order.pickupAddress,
+          deliveryAddress: order.deliveryAddress,
+          clientRef: order.clientRef,
           temp: `${order.tempReq > 0 ? `+${order.tempReq}` : order.tempReq}°C`,
           trailerId,
           status: 'Planificată',
@@ -1462,28 +1880,28 @@ export function App() {
       const reqDayMeta = getPlanningWeekMeta(weekIdx, roNow).days[effectiveDay];
       const safeSlot =
         typeof targetDayIndex === 'number' &&
-        targetHourSlot &&
-        reqDayMeta &&
-        !isPlanningSlotInPast(reqDayMeta.isoDate, targetHourSlot, roNow)
+          targetHourSlot &&
+          reqDayMeta &&
+          !isPlanningSlotInPast(reqDayMeta.isoDate, targetHourSlot, roNow)
           ? {
-              weekOffset: weekIdx,
-              dayIndex: effectiveDay,
-              hourSlot: targetHourSlot,
-              isoDate: reqDayMeta.isoDate,
-            }
+            weekOffset: weekIdx,
+            dayIndex: effectiveDay,
+            hourSlot: targetHourSlot,
+            isoDate: reqDayMeta.isoDate,
+          }
           : findFirstFuturePlanningSlot({
-              weekOffset: weekIdx,
-              preferredDayIndex: effectiveDay,
-              preferredHourSlot: preferredHour,
-              isSlotOccupied: (w, d, h) =>
-                prev.some(
-                  (c) =>
-                    (c.weekOffset ?? 0) === w &&
-                    c.dayIndex === d &&
-                    c.hourSlot === h
-                ),
-              zdtNow: roNow,
-            });
+            weekOffset: weekIdx,
+            preferredDayIndex: effectiveDay,
+            preferredHourSlot: preferredHour,
+            isSlotOccupied: (w, d, h) =>
+              prev.some(
+                (c) =>
+                  (c.weekOffset ?? 0) === w &&
+                  c.dayIndex === d &&
+                  c.hourSlot === h
+              ),
+            zdtNow: roNow,
+          });
       const newCard: HourlyPlanningCard = {
         id: `card-ord-${order.id}`,
         weekOffset: safeSlot.weekOffset,
@@ -1505,6 +1923,20 @@ export function App() {
         colorTheme: 'green',
         revenueEur: order.revenueEur,
         linkedLoadId: order.id,
+        pallets: order.pallets,
+        ...(order.palletType ? { palletType: order.palletType } : {}),
+        ...(order.colli !== undefined ? { colli: order.colli } : {}),
+        ...(order.tempMin !== undefined ? { tempMin: order.tempMin } : {}),
+        ...(order.tempMax !== undefined ? { tempMax: order.tempMax } : {}),
+        stackable: order.stackable,
+        palletExchange: order.palletExchange,
+        ...(order.loadingRef ? { loadingRef: order.loadingRef } : {}),
+        ...(order.deliveryRef ? { deliveryRef: order.deliveryRef } : {}),
+        ...(order.crossingInfo ? { crossingInfo: order.crossingInfo } : {}),
+        ...(order.subcontractorInfo ? { subcontractorInfo: order.subcontractorInfo } : {}),
+        pickupAddress: order.pickupAddress,
+        deliveryAddress: order.deliveryAddress,
+        clientRef: order.clientRef,
       };
       return assignAscendingTripNumbers([...prev, newCard]);
     });
@@ -1524,8 +1956,9 @@ export function App() {
     setTrailers((prev) =>
       prev.map((t) => {
         if (t.id !== trailerId) return t;
-        const z1 = Math.max(2.4, Math.min(11.2, +newZone1MaxLdm.toFixed(1)));
-        const z2 = +(13.6 - z1).toFixed(1);
+        const total = t.totalLdm || 13.6;
+        const z1 = clampBulkheadZone1Ldm(t, newZone1MaxLdm);
+        const z2 = +(total - z1).toFixed(1);
         return {
           ...t,
           segments: t.segments.map((seg) => ({
@@ -1576,7 +2009,17 @@ export function App() {
   // Handler for accepting a Client Proposal (Soft-Lock -> Hard Allocation in Planning + Segment LDM Recalculation)
   const handleAcceptProposal = (proposalId: string) => {
     const targetProp = proposals.find((p) => p.id === proposalId);
-    if (!targetProp) return;
+    if (!targetProp || targetProp.status === 'Accepted') return;
+    const targetTrailer = trailers.find((t) => t.id === targetProp.trailerId);
+    const liveFree = targetTrailer
+      ? targetTrailer.freeLdm
+      : targetProp.availableLdmOnSegment;
+    if (targetProp.ldmRequested > liveFree + 0.05) {
+      setServerConflictBanner(
+        `Capacitate insuficientă pe ${targetProp.trailerId}: au mai rămas doar ${liveFree.toFixed(1)} LDM liberi față de ${targetProp.ldmRequested} LDM solicitați.`
+      );
+      return;
+    }
     logAudit(`Ofertă ACCEPTATĂ de la ${targetProp.clientName}: ${targetProp.ldmRequested} LDM, ${targetProp.offeredPriceEur} €, pe ${targetProp.trailerId}`);
 
     if (authToken) {
@@ -1590,7 +2033,7 @@ export function App() {
             }
             setServerConflictBanner(
               res.error ||
-                'Conflict Soft-Lock: această ofertă a fost deja procesată de alt dispecer.'
+              'Conflict Soft-Lock: această ofertă a fost deja procesată de alt dispecer.'
             );
           }
         }
@@ -1652,10 +2095,10 @@ export function App() {
     const proposalApplied =
       proposalTrailer && proposalRange
         ? applyAllocation(
-            proposalTrailer,
-            proposalAsOrder,
-            evaluateAllocation(proposalTrailer, proposalAsOrder)
-          )
+          proposalTrailer,
+          proposalAsOrder,
+          evaluateAllocation(proposalTrailer, proposalAsOrder)
+        )
         : null;
 
     setTrailers((prev) =>
@@ -1899,12 +2342,12 @@ export function App() {
             segments: t.segments.map((seg, i) =>
               i === segIdx
                 ? {
-                    ...seg,
-                    loadingOrders: [
-                      ...seg.loadingOrders,
-                      `XFER ${xfer.code}: ${xfer.cargoDescription} (${xfer.ldmTransferred} LDM din ${xfer.donorTrailerId} via ${xfer.transferHubCity})`,
-                    ],
-                  }
+                  ...seg,
+                  loadingOrders: [
+                    ...seg.loadingOrders,
+                    `XFER ${xfer.code}: ${xfer.cargoDescription} (${xfer.ldmTransferred} LDM din ${xfer.donorTrailerId} via ${xfer.transferHubCity})`,
+                  ],
+                }
                 : seg
             ),
           };
@@ -1921,44 +2364,118 @@ export function App() {
     scenario: TrailerSwapScenario,
     actionA: PostSwapAction,
     actionB: PostSwapAction,
-    meetingName: string
+    meetingName: string,
+    customDestA?: string,
+    customDestB?: string
   ) => {
+    const trailerAKey = extractNormalizedPlate(scenario.tractorA.currentTrailerId);
+    const isReciprocalSwap = scenario.scenarioType === 'RECIPROCAL_SWAP';
+    const trailerBKey = isReciprocalSwap
+      ? extractNormalizedPlate(scenario.tractorB.currentTrailerId)
+      : '';
+    const tractorAPlate = extractCleanPlateLabel(scenario.tractorA.tractorId);
+    const tractorBPlate = extractCleanPlateLabel(scenario.tractorB.tractorId);
+    const driverA = splitCleanDriverNames(scenario.tractorA.driverNames);
+    const driverB = splitCleanDriverNames(scenario.tractorB.driverNames);
+    const statusForA = resolvePostSwapTrailerStatus(actionA, customDestA);
+    const statusForB = resolvePostSwapTrailerStatus(actionB, customDestB);
+
     logAudit(
-      `SWAP EXECUTAT (${scenario.code}) la ${meetingName}: ${scenario.tractorA.tractorId} ↔ ${scenario.tractorB.tractorId} · Acțiuni: A=${actionA}, B=${actionB}`
+      `SWAP EXECUTAT (${scenario.code}) la ${meetingName}: ${tractorAPlate} ↔ ${tractorBPlate} · Acțiuni: A=${actionA}${customDestA ? ` (${customDestA})` : ''}, B=${actionB}${customDestB ? ` (${customDestB})` : ''}`
     );
     setSwapScenarios((prev) =>
       prev.map((sc) =>
         sc.id === scenario.id
           ? {
-              ...sc,
-              approvalStatus: 'Aprobat & Activ în Planning',
-              meetingPoint: { ...sc.meetingPoint, name: meetingName },
-            }
+            ...sc,
+            approvalStatus: 'Aprobat & Activ în Planning',
+            meetingPoint: { ...sc.meetingPoint, name: meetingName },
+            tractorA: {
+              ...sc.tractorA,
+              defaultPostAction: actionA,
+              ...(customDestA?.trim() ? { customDestinationHint: customDestA.trim() } : {}),
+            },
+            tractorB: {
+              ...sc.tractorB,
+              defaultPostAction: actionB,
+              ...(customDestB?.trim() ? { customDestinationHint: customDestB.trim() } : {}),
+            },
+          }
           : sc
       )
     );
     setTrailers((prev) =>
       prev.map((t) => {
-        if (t.id === scenario.tractorA.currentTrailerId) {
+        const trailerKey = extractNormalizedPlate(t.id);
+        if (trailerAKey && trailerKey === trailerAKey) {
           return {
             ...t,
-            tractorId: scenario.tractorB.tractorId,
-            driver1: { ...t.driver1, name: scenario.tractorB.driverNames },
+            tractorId: tractorBPlate,
+            driver1: { ...t.driver1, name: driverB.primary },
+            ...(driverB.secondary
+              ? {
+                driver2: {
+                  name: driverB.secondary,
+                  phone: t.driver2?.phone || t.driver1.phone,
+                  remainingDailyDriveHours: t.driver2?.remainingDailyDriveHours ?? 9.0,
+                  tachoStatus: 'Disponibil (Echipaj)' as const,
+                },
+              }
+              : {}),
             isDoubleCrew: scenario.tractorB.isDoubleCrew,
+            status: statusForB,
+            ...(actionB === 'NEW_DESTINATION_EMPTY_OR_LOAD' && customDestB?.trim()
+              ? { corridorCode: customDestB.trim() }
+              : {}),
           };
         }
-        if (
-          scenario.tractorB.currentTrailerId !== 'Fără remorcă (Solo)' &&
-          t.id === scenario.tractorB.currentTrailerId
-        ) {
+        if (trailerBKey && trailerKey === trailerBKey) {
           return {
             ...t,
-            tractorId: scenario.tractorA.tractorId,
-            driver1: { ...t.driver1, name: scenario.tractorA.driverNames },
+            tractorId: tractorAPlate,
+            driver1: { ...t.driver1, name: driverA.primary },
+            ...(driverA.secondary
+              ? {
+                driver2: {
+                  name: driverA.secondary,
+                  phone: t.driver2?.phone || t.driver1.phone,
+                  remainingDailyDriveHours: t.driver2?.remainingDailyDriveHours ?? 9.0,
+                  tachoStatus: 'Disponibil (Echipaj)' as const,
+                },
+              }
+              : {}),
             isDoubleCrew: scenario.tractorA.isDoubleCrew,
+            status: statusForA,
+            ...(actionA === 'NEW_DESTINATION_EMPTY_OR_LOAD' && customDestA?.trim()
+              ? { corridorCode: customDestA.trim() }
+              : {}),
           };
         }
         return t;
+      })
+    );
+    const currentWeekOffset = getDefaultPlanningWeekOffset(getRomaniaZonedNow());
+    setPlanningCards((prev) =>
+      prev.map((card) => {
+        if ((card.weekOffset ?? 0) < currentWeekOffset) return card;
+        const cardTrailerKey = extractNormalizedPlate(card.trailerId);
+        if (trailerAKey && cardTrailerKey === trailerAKey) {
+          return {
+            ...card,
+            tractorPlate: tractorBPlate,
+            driverName: driverB.primary,
+            ...(driverB.secondary ? { coDriverName: driverB.secondary } : {}),
+          };
+        }
+        if (trailerBKey && cardTrailerKey === trailerBKey) {
+          return {
+            ...card,
+            tractorPlate: tractorAPlate,
+            driverName: driverA.primary,
+            ...(driverA.secondary ? { coDriverName: driverA.secondary } : {}),
+          };
+        }
+        return card;
       })
     );
     setServerConflictBanner(
@@ -2359,11 +2876,10 @@ export function App() {
         onClick={() => {
           void handleToggleFullscreen();
         }}
-        className={`w-9 h-9 rounded-full flex items-center justify-center transition cursor-pointer shrink-0 ${
-          isAppFullscreen
-            ? 'bg-[#0A84FF] border border-[#0A84FF] text-white shadow-md shadow-[#0A84FF]/25'
-            : 'tahoe-btn-secondary text-white/85 hover:text-white'
-        }`}
+        className={`w-9 h-9 rounded-full flex items-center justify-center transition cursor-pointer shrink-0 ${isAppFullscreen
+          ? 'bg-[#0A84FF] border border-[#0A84FF] text-white shadow-md shadow-[#0A84FF]/25'
+          : 'tahoe-btn-secondary text-white/85 hover:text-white'
+          }`}
         title={
           isAppFullscreen
             ? 'Ieși din modul Ecran complet (Esc)'
@@ -2396,93 +2912,101 @@ export function App() {
     highlight?: boolean;
     roles: UserRoleType[];
   }[] = [
-    {
-      id: 'control',
-      label: 'Control Center',
-      shortLabel: 'Hartă',
-      sub: 'Hartă live · LDM',
-      icon: LayoutDashboard,
-      roles: ['ADMIN', 'DISPECER', 'FINANCIAR'] as UserRoleType[],
-    },
-    {
-      id: 'planning',
-      label: 'Planificare',
-      shortLabel: 'Plan',
-      sub: 'Calendar · Grupaje · Oferte',
-      icon: CalendarRange,
-      roles: ['ADMIN', 'DISPECER', 'FINANCIAR'] as UserRoleType[],
-    },
-    {
-      id: 'today',
-      label: 'Operațional',
-      shortLabel: 'Operațional',
-      sub: 'De făcut azi',
-      icon: ListChecks,
-      badge:
-        unassignedOrders.length + pendingProposalsCount > 0
-          ? `${unassignedOrders.length + pendingProposalsCount}`
-          : undefined,
-      roles: ['ADMIN', 'DISPECER'] as UserRoleType[],
-    },
-    {
-      id: 'orders',
-      label: 'Comenzi & curse',
-      shortLabel: 'Comenzi',
-      sub: 'Comenzi · CMR · Șofer',
-      icon: Package,
-      roles: ['ADMIN', 'DISPECER', 'FINANCIAR'] as UserRoleType[],
-    },
-    {
-      id: 'fleet',
-      label: 'Flotă',
-      shortLabel: 'Flotă',
-      sub: 'Camioane · ITP · Acte',
-      icon: Truck,
-      roles: ['ADMIN', 'DISPECER', 'FINANCIAR'] as UserRoleType[],
-    },
-    {
-      id: 'clients',
-      label: 'Clienți',
-      shortLabel: 'Clienți',
-      sub: 'Contracte · Tarife · Coridoare',
-      icon: Building2,
-      roles: ['ADMIN', 'DISPECER', 'FINANCIAR'] as UserRoleType[],
-    },
-    {
-      id: 'tacho',
-      label: 'Șoferi',
-      shortLabel: 'Șoferi',
-      sub: 'Documente · Tahograf · CE 561',
-      icon: IdCard,
-      roles: ['ADMIN', 'DISPECER', 'FINANCIAR'] as UserRoleType[],
-    },
-    {
-      id: 'invoicing',
-      label: 'Facturare',
-      shortLabel: 'Facturi',
-      sub: 'Facturi · CMR · e-Factura XML',
-      icon: Receipt,
-      roles: ['ADMIN', 'DISPECER', 'FINANCIAR'] as UserRoleType[],
-    },
-    {
-      id: 'users',
-      label: 'Utilizatori',
-      shortLabel: 'Useri',
-      sub: 'Conturi · Roluri · Invitații',
-      icon: Users,
-      badge: pendingInvitesCount > 0 ? `${pendingInvitesCount}` : undefined,
-      roles: ['ADMIN'] as UserRoleType[],
-    },
-    {
-      id: 'driver',
-      label: 'Portal Șofer (Cabină)',
-      shortLabel: 'Șofer',
-      sub: 'Rută · Tehnic · Admin Cursă',
-      icon: Navigation,
-      badge: driverTrailerId.split(' ')[1] || 'CAB',
-      roles: ['SOFER'] as UserRoleType[],
-    },
-  ];
+      {
+        id: 'control',
+        label: 'Control Center',
+        shortLabel: 'Hartă',
+        sub: 'Hartă live · LDM',
+        icon: LayoutDashboard,
+        roles: ['ADMIN', 'DISPECER', 'FINANCIAR'] as UserRoleType[],
+      },
+      {
+        id: 'planning',
+        label: 'Planificare',
+        shortLabel: 'Plan',
+        sub: 'Calendar · Grupaje · Oferte',
+        icon: CalendarRange,
+        roles: ['ADMIN', 'DISPECER', 'FINANCIAR'] as UserRoleType[],
+      },
+      {
+        id: 'today',
+        label: 'Operațional',
+        shortLabel: 'Operațional',
+        sub: 'De făcut azi',
+        icon: ListChecks,
+        badge:
+          unassignedOrders.length + pendingProposalsCount > 0
+            ? `${unassignedOrders.length + pendingProposalsCount}`
+            : undefined,
+        roles: ['ADMIN', 'DISPECER'] as UserRoleType[],
+      },
+      {
+        id: 'orders',
+        label: 'Comenzi & curse',
+        shortLabel: 'Comenzi',
+        sub: 'Comenzi · CMR · Șofer',
+        icon: Package,
+        roles: ['ADMIN', 'DISPECER', 'FINANCIAR'] as UserRoleType[],
+      },
+      {
+        id: 'fleet',
+        label: 'Flotă',
+        shortLabel: 'Flotă',
+        sub: 'Camioane · ITP · Acte',
+        icon: Truck,
+        roles: ['ADMIN', 'DISPECER', 'FINANCIAR'] as UserRoleType[],
+      },
+      {
+        id: 'clients',
+        label: 'Clienți',
+        shortLabel: 'Clienți',
+        sub: 'Contracte · Tarife · Coridoare',
+        icon: Building2,
+        roles: ['ADMIN', 'DISPECER', 'FINANCIAR'] as UserRoleType[],
+      },
+      {
+        id: 'tacho',
+        label: 'Șoferi',
+        shortLabel: 'Șoferi',
+        sub: 'Documente · Tahograf · CE 561',
+        icon: IdCard,
+        roles: ['ADMIN', 'DISPECER', 'FINANCIAR'] as UserRoleType[],
+      },
+      {
+        id: 'invoicing',
+        label: 'Facturare',
+        shortLabel: 'Facturi',
+        sub: 'Facturi · CMR · e-Factura XML',
+        icon: Receipt,
+        roles: ['ADMIN', 'DISPECER', 'FINANCIAR'] as UserRoleType[],
+      },
+      {
+        id: 'reports',
+        label: 'Rapoarte',
+        shortLabel: 'Rapoarte',
+        sub: 'Financiar · LDM · Flotă · Șoferi',
+        icon: BarChart3,
+        roles: ['ADMIN', 'DISPECER', 'FINANCIAR'] as UserRoleType[],
+      },
+      {
+        id: 'users',
+        label: 'Utilizatori',
+        shortLabel: 'Useri',
+        sub: 'Conturi · Companii SaaS',
+        icon: Users,
+        badge: pendingInvitesCount > 0 ? `${pendingInvitesCount}` : undefined,
+        roles: ['ADMIN'] as UserRoleType[],
+      },
+      {
+        id: 'driver',
+        label: 'Portal Șofer (Cabină)',
+        shortLabel: 'Șofer',
+        sub: 'Rută · Tehnic · Admin Cursă',
+        icon: Navigation,
+        badge: driverTrailerId.split(' ')[1] || 'CAB',
+        roles: ['SOFER'] as UserRoleType[],
+      },
+    ];
 
   // Rutele din meniul principal; sub-filele interne (Grupaje, Swap, Oferte) rămân grupate sub Planificare
   const navGroupOf = (tab: string): string => {
@@ -2520,6 +3044,7 @@ export function App() {
     clients: 'clienți și contracte',
     tacho: 'șoferi, permise și tahograf',
     invoicing: 'facturi, CMR și e-Factura XML',
+    reports: 'rapoarte financiare, LDM și flotă',
   };
   const tabBar = (TAB_BARS[navGroupOf(activeTab)] || []).filter((tb) =>
     tb.roles.includes(userRole)
@@ -2552,8 +3077,8 @@ export function App() {
       desc: 'Acces dedicat: Oferte Clienți, Validare CMR, Facturare și Profitabilitate Flotă',
     },
     SOFER: {
-      title: `Șofer Camion (${activeDriverUnit.id})`,
-      userName: `${activeDriverUnit.driver1.name} (${activeDriverUnit.tractorId})`,
+      title: `Șofer Camion (${activeDriverUnit?.id || driverTrailerId || 'Cabină'})`,
+      userName: `${activeDriverUnit?.driver1?.name || 'Șofer'} (${activeDriverUnit?.tractorId || activeDriverUnit?.id || 'Flotă'})`,
       badgeColor: 'bg-purple-500/20 text-purple-300 border-purple-400/40',
       desc: 'Vede EXCLUSIV ruta atribuită lui, fișa tehnică a camionului și Adminul acelei curse',
     },
@@ -2582,9 +3107,21 @@ export function App() {
       (t) =>
         t.id === effectiveCabTrailerId ||
         t.id.replace(/[\s-]+/g, '').toUpperCase() ===
-          effectiveCabTrailerId.replace(/[\s-]+/g, '').toUpperCase()
+        effectiveCabTrailerId.replace(/[\s-]+/g, '').toUpperCase()
     ) || activeDriverUnit;
+  const effectiveUnitId = effectiveDriverUnit?.id || effectiveCabTrailerId || 'CAB';
+  const effectiveUnitTractor = effectiveDriverUnit?.tractorId || '';
 
+  const [driverStatusChecked, setDriverStatusChecked] = useState<boolean>(
+    () => !isStandaloneDriverPortal
+  );
+  const [driverPortalToken, setDriverPortalToken] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem(DRIVER_PORTAL_TOKEN_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [driverPinRequired, setDriverPinRequired] = useState(false);
   const [driverPinUnlockedPlate, setDriverPinUnlockedPlate] = useState<string>(() => {
     try {
@@ -2600,23 +3137,60 @@ export function App() {
   useEffect(() => {
     if (!isStandaloneDriverPortal) return;
     let cancelled = false;
+    setDriverStatusChecked(false);
     void apiFetchDriverPortalStatus(
       activeTenantId,
       driverPortalRoute.lockedTrailerId || ''
     )
       .then((res) => {
-        if (!cancelled && res.ok) {
-          setDriverPinRequired(Boolean(res.pinRequired));
+        if (cancelled || !res.ok) return;
+        const pinReq = Boolean(res.pinRequired);
+        setDriverPinRequired(pinReq);
+        if (!pinReq && res.driverToken) {
+          setDriverPortalToken(res.driverToken);
+          try {
+            sessionStorage.setItem(DRIVER_PORTAL_TOKEN_KEY, res.driverToken);
+          } catch {
+            // ignore
+          }
+          setFleetDocsDriverToken(res.driverToken);
+        } else if (pinReq) {
+          try {
+            const unlocked = sessionStorage.getItem('bluetrans_driver_pin_unlock_v1') || '';
+            const savedToken = sessionStorage.getItem(DRIVER_PORTAL_TOKEN_KEY) || '';
+            if (unlocked && savedToken) {
+              setDriverPortalToken(savedToken);
+              setFleetDocsDriverToken(savedToken);
+            } else {
+              setDriverPortalToken('');
+              sessionStorage.removeItem(DRIVER_PORTAL_TOKEN_KEY);
+              clearFleetDocsDriverToken();
+            }
+          } catch {
+            // ignore
+          }
         }
       })
-      .catch(() => {});
+      .catch(() => { })
+      .finally(() => {
+        if (!cancelled) {
+          setDriverStatusChecked(true);
+        }
+      });
     return () => {
       cancelled = true;
     };
   }, [isStandaloneDriverPortal, activeTenantId, driverPortalRoute.lockedTrailerId]);
 
+  useEffect(() => {
+    if (!isStandaloneDriverPortal || !driverStatusChecked) return;
+    if (driverPortalToken) {
+      setFleetDocsDriverToken(driverPortalToken);
+    }
+  }, [isStandaloneDriverPortal, driverStatusChecked, driverPortalToken]);
+
   const notifScopeId = isStandaloneDriverPortal
-    ? `cab:${effectiveDriverUnit.id}`
+    ? `cab:${effectiveUnitId}`
     : loggedUserId || userRole;
   const notifStorageKey = `bluetrans_seen_notif_v1:${activeTenantId}:${notifScopeId}`;
 
@@ -2681,9 +3255,9 @@ export function App() {
     });
 
     if (effectiveNotificationRole === 'SOFER') {
-      const unitNorm = normalizePlate(effectiveDriverUnit.id);
+      const unitNorm = normalizePlate(effectiveUnitId);
       const tractorKey = normalizePlate(
-        String(effectiveDriverUnit.tractorId || '').split(' (')[0]
+        String(effectiveUnitTractor).split(' (')[0]
       );
       const cabMsgs: HeaderNotificationItem[] = Object.entries(driverMessages)
         .filter(([tId]) => normalizePlate(tId) === unitNorm)
@@ -2693,11 +3267,11 @@ export function App() {
             .map((m, idx) => ({
               id: `admin-msg:${tId}:${m.id}`,
               kind: 'admin_message' as const,
-              title: `Mesaj Dispecerat (${effectiveDriverUnit.id})`,
+              title: `Mesaj Dispecerat (${effectiveUnitId})`,
               subtitle: m.text,
               timeLabel: m.time,
               targetTab: 'driver',
-              trailerId: effectiveDriverUnit.id,
+              trailerId: effectiveUnitId,
               priority: extractMsgEpoch(m.id, idx),
             }))
         )
@@ -2706,13 +3280,13 @@ export function App() {
       const assignedTrips: HeaderNotificationItem[] = planningCards
         .filter((c) => normalizePlate(c.trailerId) === unitNorm)
         .map((c) => ({
-          id: `trip:${effectiveDriverUnit.id}:${c.id}`,
+          id: `trip:${effectiveUnitId}:${c.id}`,
           kind: 'trip_assigned' as const,
           title: `Cursă: ${c.routeLabel}`,
           subtitle: `${c.clientName} · ${c.ldm} LDM · ${c.hourSlot}`,
           timeLabel: c.hourSlot,
           targetTab: 'driver',
-          trailerId: effectiveDriverUnit.id,
+          trailerId: effectiveUnitId,
         }));
 
       const cabDocAlerts: HeaderNotificationItem[] = docExpiryAlerts
@@ -2735,7 +3309,7 @@ export function App() {
           subtitle: `${formatExpiryRelativeRo(a.days)} (${a.roDate})`,
           timeLabel: a.roDate,
           targetTab: 'driver',
-          trailerId: effectiveDriverUnit.id,
+          trailerId: effectiveUnitId,
         }));
 
       const cabTripDocNotifs: HeaderNotificationItem[] = tripDocs
@@ -2749,7 +3323,7 @@ export function App() {
           title: `Document cursă (${d.docKind}): ${d.title}`,
           subtitle: `Trimis de ${d.uploadedBy}`,
           targetTab: 'driver',
-          trailerId: effectiveDriverUnit.id,
+          trailerId: effectiveUnitId,
         }));
 
       return [...cabDocAlerts, ...cabTripDocNotifs, ...cabMsgs, ...assignedTrips];
@@ -2761,33 +3335,33 @@ export function App() {
 
     const fleetDocNotifs: HeaderNotificationItem[] = canOpenDriverCab
       ? docExpiryAlerts.map((a) => ({
-          id: a.id,
-          kind: 'doc_expiry' as const,
-          title: `${a.entityLabel} · ${a.docLabel}`,
-          subtitle: `${formatExpiryRelativeRo(a.days)} (${a.roDate})${a.detail ? ` · ${a.detail}` : ''}`,
-          timeLabel: a.roDate,
-          targetTab: a.targetTab,
-          trailerId: a.trailerId,
-        }))
+        id: a.id,
+        kind: 'doc_expiry' as const,
+        title: `${a.entityLabel} · ${a.docLabel}`,
+        subtitle: `${formatExpiryRelativeRo(a.days)} (${a.roDate})${a.detail ? ` · ${a.detail}` : ''}`,
+        timeLabel: a.roDate,
+        targetTab: a.targetTab,
+        trailerId: a.trailerId,
+      }))
       : [];
 
     const driverChatNotifs: HeaderNotificationItem[] = canOpenDriverCab
       ? Object.entries(driverMessages)
-          .flatMap(([tId, list]) =>
-            (list || [])
-              .filter((m) => m.from === 'driver')
-              .map((m, idx) => ({
-                id: `drv-msg:${tId}:${m.id}`,
-                kind: 'driver_message' as const,
-                title: `Mesaj șofer · ${tId}`,
-                subtitle: m.text,
-                timeLabel: m.time,
-                targetTab: 'driver',
-                trailerId: tId,
-                priority: extractMsgEpoch(m.id, idx),
-              }))
-          )
-          .sort((a, b) => (b.priority || 0) - (a.priority || 0))
+        .flatMap(([tId, list]) =>
+          (list || [])
+            .filter((m) => m.from === 'driver')
+            .map((m, idx) => ({
+              id: `drv-msg:${tId}:${m.id}`,
+              kind: 'driver_message' as const,
+              title: `Mesaj șofer · ${tId}`,
+              subtitle: m.text,
+              timeLabel: m.time,
+              targetTab: 'driver',
+              trailerId: tId,
+              priority: extractMsgEpoch(m.id, idx),
+            }))
+        )
+        .sort((a, b) => (b.priority || 0) - (a.priority || 0))
       : [];
 
     const expenseNotifs: HeaderNotificationItem[] = driverExpenses
@@ -2815,13 +3389,13 @@ export function App() {
     const orderNotifs: HeaderNotificationItem[] =
       effectiveNotificationRole !== 'FINANCIAR'
         ? unassignedOrders.map((o) => ({
-            id: `order:${o.id}`,
-            kind: 'order' as const,
-            title: `Comandă nealocată: ${o.client}`,
-            subtitle: `${o.fromCity} → ${o.toCity} · ${o.ldm} LDM`,
-            timeLabel: o.loadingWindow,
-            targetTab: 'today',
-          }))
+          id: `order:${o.id}`,
+          kind: 'order' as const,
+          title: `Comandă nealocată: ${o.client}`,
+          subtitle: `${o.fromCity} → ${o.toCity} · ${o.ldm} LDM`,
+          timeLabel: o.loadingWindow,
+          targetTab: 'today',
+        }))
         : [];
 
     return [
@@ -2833,8 +3407,8 @@ export function App() {
     ];
   }, [
     effectiveNotificationRole,
-    effectiveDriverUnit.id,
-    effectiveDriverUnit.tractorId,
+    effectiveUnitId,
+    effectiveUnitTractor,
     driverMessages,
     planningCards,
     driverExpenses,
@@ -2890,18 +3464,67 @@ export function App() {
           .filter(
             (n) =>
               n.kind === 'driver_message' &&
-              n.trailerId === effectiveDriverUnit.id
+              n.trailerId === effectiveUnitId
           )
           .map((n) => n.id)
       );
     }
   }, [
     activeTab,
-    effectiveDriverUnit.id,
+    effectiveUnitId,
     effectiveNotificationRole,
     handleMarkNotificationsSeen,
     headerNotifications,
     isStandaloneDriverPortal,
+  ]);
+
+  const dynamicIslandSummary = useMemo<DynamicIslandSummary>(() => {
+    const roNow = getRomaniaZonedNow();
+    const currentWeekOffset = getDefaultPlanningWeekOffset(roNow);
+    const currentWeek = getPlanningWeekMeta(currentWeekOffset, roNow);
+    const todayMeta = currentWeek.days.find((d) => d.isToday);
+    const todayIso = todayMeta?.isoDate || '';
+    const todayCards = planningCards.filter((c) => {
+      if (todayIso && c.isoDate) return c.isoDate === todayIso;
+      return (
+        (c.weekOffset ?? 0) === currentWeekOffset &&
+        Boolean(todayMeta && c.dayIndex === todayMeta.dayIndex)
+      );
+    });
+    const todayTripsCount = new Set(
+      todayCards.map((c) => c.tripNumber || c.id)
+    ).size;
+    const todayLdmSum = +todayCards
+      .reduce((acc, c) => acc + Number(c.ldm || 0), 0)
+      .toFixed(1);
+    const todayTonsSum = +todayCards
+      .reduce((acc, c) => acc + Number(c.weightTons || 0), 0)
+      .toFixed(1);
+    const activeTrucksCount = trailers.filter(
+      (t) =>
+        t.status === 'În tranzit' ||
+        t.status === 'Încărcare' ||
+        t.status === 'La descărcare'
+    ).length;
+    const freeLdmSum = +trailers
+      .reduce((acc, t) => acc + Math.max(0, Number(t.freeLdm || 0)), 0)
+      .toFixed(1);
+
+    return {
+      todayTripsCount,
+      todayLdmSum,
+      todayTonsSum,
+      activeTrucksCount,
+      totalTrucksCount: trailers.length,
+      freeLdmSum,
+      pendingProposalsCount,
+      unassignedOrdersCount: unassignedOrders.length,
+    };
+  }, [
+    planningCards,
+    trailers,
+    pendingProposalsCount,
+    unassignedOrders.length,
   ]);
 
   // Link public ofertare client (/ofertare/<token> sau ?ofertare=<token>) — fără autentificare
@@ -2932,7 +3555,7 @@ export function App() {
           data-theme={theme}
           className="min-h-screen tahoe-wallpaper text-[#f5f5f7] flex flex-col transition-colors duration-200"
         >
-          <header className="tps-top-header tps-navy-header sticky top-0 z-40 w-full h-[76px] px-4 sm:px-6 backdrop-blur-xl border-b border-white/10 flex items-center justify-between gap-2.5 shrink-0">
+          <header className="tps-top-header tps-navy-header sticky top-0 z-40 w-full h-[76px] px-4 sm:px-6 border-b border-[var(--ui-separator)] flex items-center justify-between gap-2.5 shrink-0">
             <div className="tps-mobile-brand-wrap flex items-center gap-2.5 min-w-0">
               <DynamicBrandLogo height={36} compactMobileWordmark className="shrink-0" />
               <span className="hidden sm:inline-flex px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#0A84FF]/20 text-[#64D2FF] border border-[#0A84FF]/35 whitespace-nowrap">
@@ -2959,7 +3582,16 @@ export function App() {
           </header>
 
           <main className="p-3 sm:p-5 max-w-7xl w-full mx-auto flex-1 flex flex-col">
-            {!isCabPinUnlocked ? (
+            {!driverStatusChecked ? (
+              <div className="my-auto mx-auto w-full max-w-md tahoe-glass rounded-[28px] p-6 border border-white/15 shadow-2xl text-center space-y-2">
+                <div className="text-[10.5px] font-extrabold uppercase tracking-wider text-[#64D2FF]">
+                  Portal Șoferi
+                </div>
+                <div className="text-sm font-bold text-white">
+                  Se verifică accesul securizat al cabinei...
+                </div>
+              </div>
+            ) : !isCabPinUnlocked ? (
               <div className="my-auto mx-auto w-full max-w-md tahoe-glass rounded-[28px] p-6 border border-white/15 shadow-2xl space-y-4">
                 <div className="flex items-center gap-3">
                   <div className="w-11 h-11 rounded-2xl bg-[#0A84FF]/20 border border-[#0A84FF]/40 text-[#64D2FF] flex items-center justify-center shrink-0">
@@ -3006,8 +3638,18 @@ export function App() {
                             'bluetrans_driver_pin_unlock_v1',
                             resolvedPlate
                           );
+                          if (resp.driverToken) {
+                            sessionStorage.setItem(
+                              DRIVER_PORTAL_TOKEN_KEY,
+                              resp.driverToken
+                            );
+                          }
                         } catch {
                           // ignore
+                        }
+                        if (resp.driverToken) {
+                          setDriverPortalToken(resp.driverToken);
+                          setFleetDocsDriverToken(resp.driverToken);
                         }
                       } else {
                         setDriverPinError(resp.error || 'Cod PIN incorect.');
@@ -3053,6 +3695,7 @@ export function App() {
                 swapScenarios={swapScenarios}
                 onConfirmDriverSwap={handleConfirmDriverSwap}
                 authToken={authToken}
+                driverToken={driverPortalToken}
                 tenantId={activeTenantId}
                 podFiles={podFiles}
                 tripDocs={tripDocs}
@@ -3094,30 +3737,33 @@ export function App() {
         data-theme={theme}
         className="min-h-screen tahoe-wallpaper text-[#f5f5f7] flex flex-col lg:flex-row transition-colors duration-200"
       >
-      {/* =====================================================================
+        {/* =====================================================================
           DESKTOP SIDEBAR — Docked Full-Height Sidebar
       ====================================================================== */}
-      <aside className="tps-navy-sidebar hidden lg:flex lg:w-64 backdrop-blur-2xl border-r border-white/10 shrink-0 flex-col sticky top-0 h-screen overflow-hidden">
-        {/* Brand Header: Dynamic Blue Trans Spedition Logo — Exact Same 76px Height as Top Header */}
-        <div className="tps-brand-bar h-[76px] px-3.5 border-b border-white/10 flex items-center justify-center shrink-0">
-          <DynamicBrandLogo
-            height={42}
-            variant="horizontal"
-            onClick={() =>
-              handleNavigate(
-                userRole === 'SOFER'
-                  ? 'driver'
-                  : userRole === 'FINANCIAR'
-                    ? 'fleet'
-                    : 'control'
-              )
-            }
-          />
-        </div>
+        <aside className="tps-navy-sidebar hidden lg:flex lg:w-64 border-r border-[var(--ui-separator)] shrink-0 flex-col sticky top-0 h-screen overflow-hidden">
+          {/* Brand Header: Dynamic Blue Trans Spedition Logo — Exact Same 76px Height as Top Header */}
+          <div className="tps-brand-bar h-[76px] px-3.5 border-b border-[var(--ui-separator)] flex items-center justify-center shrink-0">
+            <DynamicBrandLogo
+              height={42}
+              variant="horizontal"
+              companyName={activeTenant?.name}
+              companyTagline={activeTenant?.slogan || activeTenant?.city}
+              isWhiteLabel={Boolean(activeTenant && activeTenant.id !== 'blue-trans')}
+              onClick={() =>
+                handleNavigate(
+                  userRole === 'SOFER'
+                    ? 'driver'
+                    : userRole === 'FINANCIAR'
+                      ? 'fleet'
+                      : 'control'
+                )
+              }
+            />
+          </div>
 
-        {/* Navigation Items — macOS Tahoe Pill Selection */}
-        <nav aria-label="Meniu principal" className="p-3 space-y-1 flex-1 min-h-0 overflow-y-auto">
-            <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/40">
+          {/* Navigation Items — macOS Tahoe Pill Selection (fit 10 items cleanly, no visible scrollbar) */}
+          <nav aria-label="Meniu principal" className="px-2.5 py-2 space-y-0.5 flex-1 min-h-0 overflow-y-auto no-scrollbar">
+            <div className="px-3 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-white/40">
               Meniu
             </div>
             {navItems.map((item) => {
@@ -3133,26 +3779,26 @@ export function App() {
                     handleNavigate(navTarget(item.id));
                     setMobileMoreOpen(false);
                   }}
-                  className={`tps-nav-tab-btn w-full text-left px-4 py-2.5 rounded-full font-semibold flex items-center justify-between group cursor-pointer ${isActive
-                      ? 'tahoe-btn-primary text-white'
-                      : 'border border-transparent hover:bg-white/8 text-white/80 hover:text-white'
+                  className={`tps-nav-tab-btn w-full text-left px-3.5 py-1.5 rounded-[13px] font-semibold border flex items-center justify-between group cursor-pointer ${isActive
+                    ? 'tps-sidebar-item-active'
+                    : 'border-transparent hover:bg-white/8 text-white/80 hover:text-white'
                     }`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <Icon
-                      className={`w-[18px] h-[18px] shrink-0 transition-transform duration-200 group-hover:scale-105 ${isActive
-                          ? 'text-white'
-                          : item.highlight
-                            ? 'text-[#FF9F0A]'
-                            : 'text-[#64D2FF]'
+                      className={`w-[17px] h-[17px] shrink-0 transition-transform duration-200 group-hover:scale-105 ${isActive
+                        ? ''
+                        : item.highlight
+                          ? 'text-[#FF9F0A]'
+                          : 'text-[var(--tenant-accent-text)] opacity-85'
                         }`}
                     />
                     <div className="truncate">
-                      <div className="text-[13px] font-semibold leading-tight truncate">
+                      <div className="tps-sidebar-title text-[13px] font-semibold leading-tight truncate">
                         {item.label}
                       </div>
                       <div
-                        className={`text-[11px] truncate mt-0.5 ${isActive ? 'text-white/80' : 'text-white/45'
+                        className={`tps-sidebar-sub text-[10.5px] leading-tight truncate mt-0.5 ${isActive ? 'text-white/80' : 'text-white/45'
                           }`}
                       >
                         {item.sub}
@@ -3162,11 +3808,11 @@ export function App() {
 
                   {item.badge && (
                     <span
-                      className={`ml-2 px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${isActive
-                          ? 'bg-white/25 text-white'
-                          : item.highlight
-                            ? 'bg-[#FF9F0A]/20 text-[#FF9F0A] border border-[#FF9F0A]/30'
-                            : 'bg-white/10 text-white/75'
+                      className={`tps-sidebar-badge ml-2 px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${isActive
+                        ? 'bg-white/25 text-white'
+                        : item.highlight
+                          ? 'bg-[#FF9F0A]/20 text-[#FF9F0A] border border-[#FF9F0A]/30'
+                          : 'bg-white/10 text-white/75'
                         }`}
                     >
                       {item.badge}
@@ -3175,568 +3821,687 @@ export function App() {
                 </button>
               );
             })}
-        </nav>
+          </nav>
 
-        {/* Bottom macOS Tahoe User Profile Card + Version & Build Timestamp */}
-        <div className="px-3 pb-3 pt-1 space-y-2 shrink-0">
-          <div className="p-3 rounded-[20px] tahoe-card-inner space-y-1.5 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-[#64D2FF]">
-                {roleMeta[userRole].title}
-              </span>
-              <span className="w-2 h-2 rounded-full bg-[#30D158]" />
+          {/* Bottom macOS Tahoe User Profile Card + Version & Build Timestamp */}
+          <div className="px-2.5 pb-2.5 pt-1 space-y-1.5 shrink-0">
+            <div className="p-2.5 rounded-[18px] tahoe-card-inner space-y-1 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[#64D2FF]">
+                  {roleMeta[userRole].title}
+                </span>
+                <span className="w-2 h-2 rounded-full bg-[#30D158]" />
+              </div>
+              <div>
+                <div className="font-bold text-white truncate">
+                  {loggedUserName}
+                </div>
+                <div className="text-[11px] text-white/55 truncate mt-0.5">
+                  {loggedUserEmail}
+                </div>
+              </div>
             </div>
-            <div>
-              <div className="font-bold text-white truncate">
-                {loggedUserName}
-              </div>
-              <div className="text-[11px] text-white/55 truncate mt-0.5">
-                {loggedUserEmail}
-              </div>
+
+            <div
+              className="tps-sidebar-build-meta px-2 pt-0.5 flex items-center justify-between gap-2 text-[10.5px] tabular-nums text-white/50 select-none"
+              title={`Versiunea aplicației v${APP_VERSION} · Build generat la ${APP_BUILD_DATE_RO} (Ora României)`}
+            >
+              <span className="font-bold text-white/70">v{APP_VERSION}</span>
+              <time dateTime={APP_BUILD_ISO || undefined} className="truncate">
+                Build: {APP_BUILD_DATE_RO}
+              </time>
             </div>
           </div>
+        </aside>
 
-          <div
-            className="tps-sidebar-build-meta px-2 pt-0.5 flex items-center justify-between gap-2 text-[10.5px] tabular-nums text-white/50 select-none"
-            title={`Versiunea aplicației v${APP_VERSION} · Build generat la ${APP_BUILD_DATE_RO} (Ora României)`}
-          >
-            <span className="font-bold text-white/70">v{APP_VERSION}</span>
-            <time dateTime={APP_BUILD_ISO || undefined} className="truncate">
-              Build: {APP_BUILD_DATE_RO}
-            </time>
-          </div>
-        </div>
-      </aside>
-
-      {/* =====================================================================
+        {/* =====================================================================
           MAIN CONTENT AREA (Mobile + Desktop)
       ====================================================================== */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Edge-to-Edge Header Bar — Exact Same 76px Height as Sidebar Brand Header */}
-        <header className="tps-top-header tps-navy-header sticky top-0 z-40 w-full h-[76px] px-4 sm:px-6 backdrop-blur-xl border-b border-white/10 flex items-center justify-between gap-2.5 sm:gap-4 shrink-0">
-          {/* Left Group: Mobile Brand Only (Hidden on Desktop to avoid duplicating sidebar brand) */}
-          <div className="tps-mobile-brand-wrap flex lg:hidden items-center gap-2 min-w-0 shrink">
-            <DynamicBrandLogo
-              height={32}
-              compactMobileWordmark
-              className="shrink-0"
-              onClick={() =>
-                handleNavigate(userRole === 'SOFER' ? 'driver' : 'control')
-              }
-            />
-            <span className="hidden md:inline text-xs font-bold text-white tracking-tight truncate">
-              {currentTabObj.label}
-            </span>
-          </div>
+        <div className="flex-1 flex flex-col min-w-0">
+          {/* Top Edge-to-Edge Header Bar — Exact Same 76px Height as Sidebar Brand Header */}
+          <header className="tps-top-header tps-navy-header sticky top-0 z-40 w-full h-[76px] px-4 sm:px-6 border-b border-[var(--ui-separator)] flex items-center justify-between gap-2.5 sm:gap-4 shrink-0">
+            {/* Left Group: Mobile Brand Only (Hidden on Desktop to avoid duplicating sidebar brand) */}
+            <div className="tps-mobile-brand-wrap flex lg:hidden items-center gap-2 min-w-0 shrink">
+              <DynamicBrandLogo
+                height={32}
+                compactMobileWordmark
+                companyName={activeTenant?.name}
+                companyTagline={activeTenant?.slogan || activeTenant?.city}
+                isWhiteLabel={Boolean(activeTenant && activeTenant.id !== 'blue-trans')}
+                className="shrink-0"
+                onClick={() =>
+                  handleNavigate(userRole === 'SOFER' ? 'driver' : 'control')
+                }
+              />
+              <span className="hidden md:inline text-xs font-bold text-white tracking-tight truncate">
+                {currentTabObj.label}
+              </span>
+            </div>
 
-          {/* Right Group: Frameless Right-Aligned Clock & Date + Action Controls */}
-          <div className="tps-header-right-actions ms-auto flex items-center justify-end gap-1.5 sm:gap-3 shrink-0">
-            <RomaniaLiveClock />
+            {/* Center Interactive Apple Dynamic Island (Desktop / Large Dispatch Screens — Centrat pe antet) */}
+            <div className="hidden lg:flex flex-1 items-center justify-center min-w-0 px-2 lg:ps-10 xl:ps-[220px] 2xl:ps-[440px]">
+              <HeaderDynamicIsland
+                notifications={headerNotifications}
+                seenIds={seenNotificationIds}
+                summary={dynamicIslandSummary}
+                onNavigate={handleNavigate}
+                userRole={userRole}
+              />
+            </div>
 
-            <span
-              aria-hidden="true"
-              className="ro-clock-divider hidden sm:block h-4 w-px bg-white/15 shrink-0"
-            />
-            <HeaderNotificationsMenu
-              items={headerNotifications}
-              seenIds={seenNotificationIds}
-              onMarkSeen={handleMarkNotificationsSeen}
-              onNavigate={handleNavigate}
-            />
+            {/* Right Group: Multi-Tenant Quick Switcher (Global Admin) + Clock & Action Controls */}
+            <div className="tps-header-right-actions ms-auto flex items-center justify-end gap-1.5 sm:gap-3 shrink-0">
+              {userRole === 'ADMIN' && loggedUserTenantId === 'all' && tenants.length > 0 && (
+                <div ref={tenantMenuRef} className="relative hidden md:block">
+                  <button
+                    type="button"
+                    data-testid="header-tenant-switcher"
+                    aria-expanded={tenantMenuOpen}
+                    aria-haspopup="menu"
+                    aria-label="Comută compania SaaS"
+                    onClick={() => setTenantMenuOpen((o) => !o)}
+                    className="tahoe-btn-secondary px-2.5 py-1.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer max-w-[165px]"
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: 'var(--tenant-accent, #0A84FF)' }}
+                    />
+                    <span className="truncate text-white">
+                      {activeTenant?.name?.split(' ')[0] || 'Companie'}
+                    </span>
+                    <ChevronDown className="w-3 h-3 text-white/60 shrink-0" />
+                  </button>
 
-            {/* Top Flag Language Switcher (RO | EN | FR | DE) */}
-            <LanguageToggleBar />
+                  {tenantMenuOpen && (
+                    <div
+                      role="menu"
+                      className="absolute right-0 mt-2 w-64 rounded-2xl tahoe-glass-elevated p-2 border border-white/15 shadow-2xl z-50 space-y-1"
+                    >
+                      <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white/50">
+                        Companii Multi-Tenant ({tenants.length})
+                      </div>
+                      {tenants.map((ten) => {
+                        const isCur = ten.id === activeTenantId;
+                        return (
+                          <button
+                            key={ten.id}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => handleSwitchTenant(ten.id)}
+                            className={`w-full text-left px-2.5 py-2 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer transition ${isCur
+                              ? 'bg-white/10 text-white'
+                              : 'text-white/80 hover:bg-white/5 hover:text-white'
+                              }`}
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <span
+                                className="w-2.5 h-2.5 rounded-full shrink-0"
+                                style={{ backgroundColor: ten.primaryColor || '#0A84FF' }}
+                              />
+                              <span className="truncate">{ten.name}</span>
+                            </span>
+                            {isCur && <Check className="w-3.5 h-3.5 text-[#30D158] shrink-0" />}
+                          </button>
+                        );
+                      })}
+                      <div className="border-t border-white/10 pt-1 mt-1">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setTenantMenuOpen(false);
+                            setUsersAdminSection('TENANTS');
+                            setUsersAdminSectionNonce((n) => n + 1);
+                            handleNavigate('users');
+                          }}
+                          className="w-full text-left px-2.5 py-2 rounded-xl text-xs font-bold text-[var(--tenant-accent-text)] hover:bg-white/5 cursor-pointer"
+                        >
+                          + Gestionează Companii SaaS
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
-            {/* Theme + Refresh + Full Screen Toggle Controls */}
-            {renderHeaderUtilityControls()}
+              <RomaniaLiveClock />
 
-            {/* Icon-Only Logout Button */}
-            <button
-              onClick={handleLogout}
-              className="w-9 h-9 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 flex items-center justify-center transition cursor-pointer"
-              title="Deconectare"
-              aria-label="Deconectare"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          </div>
-        </header>
+              <span
+                aria-hidden="true"
+                className="ro-clock-divider hidden sm:block h-4 w-px bg-white/15 shrink-0"
+              />
+              <HeaderNotificationsMenu
+                items={headerNotifications}
+                seenIds={seenNotificationIds}
+                onMarkSeen={handleMarkNotificationsSeen}
+                onNavigate={handleNavigate}
+              />
 
-        {/* Main View Container — Full Width normally, Balanced Cockpit Container on Ultra-Wide */}
-        <main className="tps-main-workspace p-3 sm:p-4 lg:px-4 lg:py-4 pb-28 lg:pb-8 flex-1 max-w-full w-full mx-auto">
-          {(tabBar.length > 1 || (userRole !== 'SOFER' && DEMO_PAGES[activeTab])) && (
-            <div
-              className={`${
-                tabBar.length > 1 ? 'flex' : 'hidden sm:flex'
-              } flex-nowrap items-center justify-between gap-2 mb-2.5 sm:mb-3`}
-            >
-              {tabBar.length > 1 && (
-                <div
-                  className={`tps-subtab-scroller w-full grid ${
-                    tabBar.length === 4
+              {/* Top Flag Language Switcher (RO | EN | FR | DE) */}
+              <LanguageToggleBar />
+
+              {/* Theme + Refresh + Full Screen Toggle Controls */}
+              {renderHeaderUtilityControls()}
+
+              {/* Icon-Only Logout Button */}
+              <button
+                onClick={handleLogout}
+                className="w-9 h-9 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 flex items-center justify-center transition cursor-pointer"
+                title="Deconectare"
+                aria-label="Deconectare"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          </header>
+
+          {/* Main View Container — Full Width normally, Balanced Cockpit Container on Ultra-Wide */}
+          <main className="tps-main-workspace p-3 sm:p-4 lg:px-4 lg:py-4 pb-28 lg:pb-8 flex-1 max-w-full w-full mx-auto">
+            {(tabBar.length > 1 || (!productionMode && userRole !== 'SOFER' && DEMO_PAGES[activeTab])) && (
+              <div
+                className={`${tabBar.length > 1 ? 'flex' : 'hidden sm:flex'
+                  } flex-nowrap items-center justify-between gap-2 mb-2.5 sm:mb-3`}
+              >
+                {tabBar.length > 1 && (
+                  <div
+                    role="group"
+                    aria-label="Sub-navigare secțiune"
+                    className={`tps-subtab-scroller tps-segmented-control w-full grid ${tabBar.length === 4
                       ? 'grid-cols-4'
                       : tabBar.length === 3
                         ? 'grid-cols-3'
                         : 'grid-cols-2'
-                  } gap-1.5 sm:w-auto sm:flex sm:flex-nowrap sm:items-center sm:gap-2 sm:overflow-x-auto no-scrollbar min-w-0`}
-                >
-                  {tabBar.map((tb) => (
-                    <button
-                      key={tb.id}
-                      type="button"
-                      aria-current={activeTab === tb.id ? 'page' : undefined}
-                      onClick={(e) => {
-                        handleNavigate(tb.id);
-                        e.currentTarget.scrollIntoView({
-                          block: 'nearest',
-                          inline: 'nearest',
-                        });
-                      }}
-                      className={`tps-nav-tab-btn min-w-0 w-full sm:w-auto min-h-[38px] sm:min-h-0 px-2 py-2 sm:px-4 sm:py-2 rounded-full text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap sm:shrink-0 cursor-pointer ${
-                        activeTab === tb.id
-                          ? 'bg-[#0A84FF] border border-[#0A84FF] text-white shadow-lg shadow-[#0A84FF]/25'
-                          : 'tahoe-btn-secondary text-white/80 hover:text-white'
-                      }`}
-                    >
-                      <span className="sm:hidden truncate">{tb.mobileLabel}</span>
-                      <span className="hidden sm:inline">{tb.label}</span>
-                      {tb.id === 'offers' && pendingProposalsCount > 0 && (
-                        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#FF9F0A]/25 text-[#FF9F0A] shrink-0">
-                          {pendingProposalsCount}
-                        </span>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )}
-              {userRole !== 'SOFER' && DEMO_PAGES[activeTab] && (
-                <div className="hidden sm:block shrink-0">
-                  <DemoBadge label={DEMO_PAGES[activeTab]} />
-                </div>
-              )}
-            </div>
-          )}
-
-          {serverConflictBanner && (
-            <div className="mb-3 rounded-xl border border-[#0A84FF]/35 bg-[#0A84FF]/15 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs text-white shadow-sm">
-              <span className="font-medium leading-snug">{serverConflictBanner}</span>
-              <button
-                type="button"
-                onClick={() => setServerConflictBanner(null)}
-                className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold shrink-0 cursor-pointer"
-              >
-                Închide
-              </button>
-            </div>
-          )}
-
-          {activeTab === 'today' && userRole !== 'SOFER' && (
-            <TodayView
-              trailers={trailers}
-              unassignedOrders={unassignedOrders}
-              proposals={proposals}
-              fleetItems={fleetItems}
-              fleetTechMap={fleetTechMap}
-              driversList={driversList}
-              onNavigate={handleNavigate}
-              onAssignOrderToTrailer={handleAssignOrderToTrailer}
-              onAcceptProposal={handleAcceptProposal}
-              onCounterOfferProposal={handleCounterOfferProposal}
-              onDeclineProposal={handleDeclineProposal}
-            />
-          )}
-
-          {activeTab === 'control' && (
-            <ControlCenterView
-              trailers={trailers}
-              planningCards={planningCards}
-              matches={SMART_GROUPAGE_MATCHES}
-              proposals={proposals}
-              swapScenarios={swapScenarios}
-              lastCargoTrackSyncAt={lastCargoTrackSyncAt}
-              isSyncingCargoTrack={isSyncingCargoTrack}
-              tempSensorTrailerPlate={
-                integrationStatus?.cargoTrack?.tempSensorTrailerPlate || 'BH 67 STS'
-              }
-              onSyncCargoTrack={handleSyncCargoTrack}
-              onNavigate={handleNavigate}
-            />
-          )}
-
-          {activeTab === 'planning' && (
-            <Planning7DaysView
-              trailers={trailers}
-              unassignedOrders={unassignedOrders}
-              proposals={proposals}
-              cards={planningCards}
-              setCards={setPlanningCards}
-              initialSelectedTrailerId={selectedTrailerId}
-              tripDocs={tripDocs}
-              authToken={authToken}
-              tenantId={activeTenantId}
-              onUploadTripDoc={handleUploadTripDoc}
-              onDeleteTripDoc={handleDeleteTripDoc}
-              onAssignOrderToTrailer={handleAssignOrderToTrailer}
-              onCreateDirectTrip={handleCreateDirectTrip}
-              onDeletePlanningCard={handleDeletePlanningCard}
-              onMoveScheduleBlock={() => { }}
-              onUpdateBulkhead={handleUpdateBulkhead}
-            />
-          )}
-
-          {activeTab === 'orders' && (
-            <OrdersAndTripsView
-              unassignedOrders={unassignedOrders}
-              trailers={trailers}
-              activeLoads={activeLoads}
-              setActiveLoads={setActiveLoads}
-              onCreateOrder={handleCreateOrder}
-              onImportOrders={handleImportOrders}
-              onAssignOrderToTrailer={handleAssignOrderToTrailer}
-              focusAllocationNonce={ordersFocusNonce}
-              tripDocs={tripDocs}
-              authToken={authToken}
-              tenantId={activeTenantId}
-              onUploadTripDoc={handleUploadTripDoc}
-              onDeleteTripDoc={handleDeleteTripDoc}
-            />
-          )}
-
-          {activeTab === 'groupage' && (
-            <SmartGroupageView
-              trailers={trailers}
-              matches={SMART_GROUPAGE_MATCHES}
-              futureSlots={FUTURE_AVAILABILITY_SLOTS}
-              unassignedOrders={unassignedOrders}
-              planningCards={planningCards}
-              exchangeMatches={exchangeMatches}
-              isScanningExchanges={isScanningExchanges}
-              onScanExchanges={handleScanExchanges}
-              onConfirmGroupageVariant={handleConfirmGroupageVariant}
-              onApproveCargoTransfer={handleApproveCargoTransfer}
-              onAcceptGroupageMatch={handleAcceptGroupageMatch}
-              onNavigateToOffers={() => handleNavigate('offers')}
-            />
-          )}
-
-          {activeTab === 'swap' && (
-            <TrailerSwapView
-              trailers={trailers}
-              scenarios={swapScenarios}
-              onChangeScenarios={setSwapScenarios}
-              onExecuteSwap={handleExecuteSwap}
-            />
-          )}
-
-          {activeTab === 'offers' && (
-            <ClientOffersView
-              proposals={proposals}
-              trailers={trailers}
-              onAcceptProposal={handleAcceptProposal}
-              onCounterOfferProposal={handleCounterOfferProposal}
-              onDeclineProposal={handleDeclineProposal}
-              onCreateNewProposal={handleCreateNewProposal}
-              authToken={authToken}
-              tenantId={activeTenantId}
-              companyName={activeTenant?.name || 'BLUE TRANS SPEDITION'}
-              offerLinks={offerLinks}
-              onOfferLinkCreated={(link) =>
-                setOfferLinks((prev) => [link, ...prev.filter((l) => l.token !== link.token)])
-              }
-              onNotificationSent={(entry) => setOutbox((prev) => [entry, ...prev])}
-            />
-          )}
-
-          {(activeTab === 'fleet' ||
-            activeTab === 'clients' ||
-            activeTab === 'tacho' ||
-            activeTab === 'invoicing' ||
-            activeTab === 'analysis') && (
-            <TmsOperationsView
-              trailers={trailers}
-              subTab={
-                activeTab === 'clients'
-                  ? 'clients'
-                  : activeTab === 'tacho'
-                    ? 'tacho'
-                    : activeTab === 'invoicing'
-                      ? 'invoicing'
-                      : 'fleet'
-              }
-              fleetJumpFilter={fleetJumpFilter}
-              userRole={userRole}
-              authToken={authToken}
-              activeTenant={activeTenant}
-              tenants={tenants}
-              integrationStatus={integrationStatus}
-              podFiles={podFiles}
-              driverExpenses={driverExpenses}
-              outbox={outbox}
-              onSwitchTenant={handleSwitchTenant}
-              onTenantsUpdated={setTenants}
-              onIntegrationUpdated={setIntegrationStatus}
-              onSyncCargoTrack={handleSyncCargoTrack}
-              onScanExchanges={handleScanExchanges}
-              fleetItems={fleetItems}
-              onFleetItemsChange={handleFleetItemsChange}
-              fleetTechMap={fleetTechMap}
-              onFleetTechMapChange={handleFleetTechMapChange}
-              fleetVinsMap={fleetVinsMap}
-              onFleetVinsMapChange={handleFleetVinsMapChange}
-              driversList={driversList}
-              onDriversListChange={handleDriversListChange}
-              clientsList={clientsList}
-              onClientsListChange={handleClientsListChange}
-              invoices={invoices}
-              onInvoicesChange={handleInvoicesChange}
-              uitCodes={uitCodes}
-              onUitCodesChange={setUitCodes}
-              onUpdateDriverExpenseStatus={handleUpdateDriverExpenseStatus}
-              onDeleteDriverExpense={handleDeleteDriverExpense}
-            />
-          )}
-
-          {activeTab === 'users' && userRole === 'ADMIN' && (
-            <UsersAdminView
-              authToken={authToken}
-              currentUserId={loggedUserId}
-              trailers={trailers}
-              tenantId={activeTenantId}
-              driverPortalSecurity={driverPortalSecurity}
-              onDriverPortalSecurityChange={setDriverPortalSecurity}
-              onUsersChanged={setPendingInvitesCount}
-            />
-          )}
-
-          {(activeTab === 'driver' || userRole === 'SOFER') && (
-            <DriverPortalView
-              trailers={trailers}
-              selectedDriverTrailerId={driverTrailerId}
-              onSelectDriverTrailerId={setDriverTrailerId}
-              isStrictDriverRole={userRole === 'SOFER'}
-              showMobileBottomDock={userRole === 'SOFER'}
-              swapScenarios={swapScenarios}
-              onConfirmDriverSwap={handleConfirmDriverSwap}
-              authToken={authToken}
-              tenantId={activeTenantId}
-              podFiles={podFiles}
-              tripDocs={tripDocs}
-              planningCards={planningCards}
-              activeLoads={activeLoads}
-              driverExpenses={driverExpenses}
-              serverCheckins={driverCheckins}
-              serverMessages={driverMessages}
-              onDriverRampCheckin={handleDriverRampCheckin}
-              onDriverTachoUpdate={handleDriverTachoUpdate}
-              onDriverChatSend={handleDriverChatSend}
-              onPodUploaded={(pod) => setPodFiles((prev) => [pod, ...prev])}
-              onSubmitDriverExpense={handleSubmitDriverExpense}
-              onDeleteDriverExpense={handleDeleteDriverExpense}
-              onUpdateDriverExpenseStatus={handleUpdateDriverExpenseStatus}
-            />
-          )}
-        </main>
-
-        {showAuditLog && (
-          <AuditLogModal entries={auditLog} onClose={() => setShowAuditLog(false)} />
-        )}
-      </div>
-
-      {/* =====================================================================
-          MOBILE DOCKED STICKY BOTTOM BAR (Admin/Staff Tabs; SOFER uses 4-tab Driver Dock)
-      ====================================================================== */}
-      {userRole !== 'SOFER' && (
-      <nav
-        aria-label="Meniu mobil"
-        className="tps-mobile-dock lg:hidden fixed inset-x-0 bottom-0 z-[45] flex items-center justify-between gap-0.5"
-      >
-        {primaryMobileTabs.map((item) => {
-          const Icon = item.icon;
-          const isActive = navGroupOf(activeTab) === item.id && !mobileMoreOpen;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              aria-current={isActive ? 'page' : undefined}
-              onClick={() => {
-                setMobileMoreOpen(false);
-                handleNavigate(navTarget(item.id));
-              }}
-              className={`tps-nav-tab-btn tps-mobile-tab-item flex-1 min-w-0 min-h-[48px] flex flex-col items-center justify-center py-1 px-0.5 rounded-2xl border cursor-pointer ${
-                isActive
-                  ? 'bg-[#007AFF] border-[#007AFF] text-white shadow-sm shadow-[#007AFF]/35'
-                  : 'border-transparent text-white/70 hover:text-white'
-              }`}
-            >
-              <span className="relative inline-flex items-center justify-center">
-                <Icon className="w-[17px] h-[17px] shrink-0" aria-hidden="true" />
-                {item.badge && (
-                  <span
-                    aria-hidden="true"
-                    className={`tps-mobile-tab-badge absolute -top-1.5 -right-2.5 min-w-[14px] h-[14px] px-1 rounded-full text-[8.5px] font-extrabold tabular-nums leading-none flex items-center justify-center ${
-                      isActive
-                        ? 'bg-white text-[#007AFF]'
-                        : 'bg-[#FF9F0A] text-[#080d1a]'
-                    }`}
+                      } gap-1 sm:w-auto sm:inline-flex sm:flex-nowrap sm:items-center sm:overflow-x-auto no-scrollbar rounded-full border border-white/10 min-w-0`}
                   >
-                    {item.badge}
-                  </span>
+                    {tabBar.map((tb) => {
+                      const isTabActive = activeTab === tb.id;
+                      return (
+                        <button
+                          key={tb.id}
+                          type="button"
+                          aria-current={isTabActive ? 'page' : undefined}
+                          aria-pressed={isTabActive}
+                          onClick={(e) => {
+                            handleNavigate(tb.id);
+                            e.currentTarget.scrollIntoView({
+                              block: 'nearest',
+                              inline: 'nearest',
+                            });
+                          }}
+                          className={`tps-nav-tab-btn tps-segmented-item min-w-0 w-full sm:w-auto min-h-[36px] sm:min-h-0 px-2.5 py-1.5 sm:px-4 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-semibold border border-transparent flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap sm:shrink-0 cursor-pointer ${isTabActive
+                            ? 'text-white'
+                            : 'text-white/75 hover:text-white'
+                            }`}
+                        >
+                          <span className="sm:hidden truncate">{tb.mobileLabel}</span>
+                          <span className="hidden sm:inline">{tb.label}</span>
+                          {tb.id === 'offers' && pendingProposalsCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#FF9F0A]/25 text-[#FF9F0A] shrink-0">
+                              {pendingProposalsCount}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
-              </span>
-              <span className="text-[9px] min-[380px]:text-[9.5px] sm:text-[10.5px] font-semibold mt-0.5 leading-tight tracking-[-0.015em] whitespace-nowrap max-w-full">
-                {item.shortLabel}
-              </span>
-            </button>
-          );
-        })}
+                {!productionMode && userRole !== 'SOFER' && DEMO_PAGES[activeTab] && (
+                  <div className="hidden sm:block shrink-0">
+                    <DemoBadge label={DEMO_PAGES[activeTab]} />
+                  </div>
+                )}
+              </div>
+            )}
 
-        {/* Compact Icon-Only Three-Dots (•••) Trigger — No "Mai mult" / "Meniu" Text */}
-        <button
-          type="button"
-          aria-expanded={mobileMoreOpen}
-          aria-controls="mobile-more-sheet"
-          aria-label="Meniu opțiuni secundare"
-          onClick={() => setMobileMoreOpen((v) => !v)}
-          className={`tps-nav-tab-btn tps-mobile-more-trigger relative w-10 min-[390px]:w-11 min-w-[42px] min-[390px]:min-w-[44px] min-h-[48px] shrink-0 flex items-center justify-center rounded-2xl border cursor-pointer ${
-            secondaryMobileTabs.some((t) => t.id === navGroupOf(activeTab)) ||
-            mobileMoreOpen
-              ? 'bg-[#007AFF] border-[#007AFF] text-white shadow-sm shadow-[#007AFF]/35'
-              : 'border-transparent text-white/70 hover:text-white'
-          }`}
-        >
-          {mobileMoreOpen ? (
-            <X className="w-5 h-5 shrink-0" aria-hidden="true" />
-          ) : (
-            <MoreHorizontal className="w-5 h-5 shrink-0" aria-hidden="true" />
-          )}
-          {secondaryMobileTabs.some((t) => Boolean(t.badge)) &&
-            !mobileMoreOpen && (
-              <span
-                aria-hidden="true"
-                className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[#FF9F0A]"
+            {serverConflictBanner && (
+              <div className="mb-3 rounded-xl border border-[#0A84FF]/35 bg-[#0A84FF]/15 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs text-white shadow-sm">
+                <span className="font-medium leading-snug">{serverConflictBanner}</span>
+                <button
+                  type="button"
+                  onClick={() => setServerConflictBanner(null)}
+                  className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold shrink-0 cursor-pointer"
+                >
+                  Închide
+                </button>
+              </div>
+            )}
+
+            {activeTab === 'today' && userRole !== 'SOFER' && (
+              <TodayView
+                trailers={trailers}
+                unassignedOrders={unassignedOrders}
+                proposals={proposals}
+                fleetItems={fleetItems}
+                fleetTechMap={fleetTechMap}
+                driversList={driversList}
+                onNavigate={handleNavigate}
+                onAssignOrderToTrailer={handleAssignOrderToTrailer}
+                onAcceptProposal={handleAcceptProposal}
+                onCounterOfferProposal={handleCounterOfferProposal}
+                onDeclineProposal={handleDeclineProposal}
               />
             )}
-        </button>
-      </nav>
-      )}
 
-      {/* Mobile Secondary Options Sheet (•••) — Anchored Cleanly Above Docked Bottom Bar */}
-      {mobileMoreOpen && (
-        <div
-          id="mobile-more-sheet"
-          onClick={() => setMobileMoreOpen(false)}
-          className="lg:hidden fixed inset-0 z-[44] bg-black/60 backdrop-blur-xs flex items-end justify-center px-3 pt-3 pb-[calc(4.5rem+env(safe-area-inset-bottom,0px))]"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-[24px] tahoe-glass-elevated p-3.5 space-y-2 max-h-[75dvh] overflow-y-auto"
+            {activeTab === 'control' && (
+              <ControlCenterView
+                trailers={trailers}
+                planningCards={planningCards}
+                matches={SMART_GROUPAGE_MATCHES}
+                proposals={proposals}
+                swapScenarios={swapScenarios}
+                invoices={invoices}
+                activeLoads={activeLoads}
+                lastCargoTrackSyncAt={lastCargoTrackSyncAt}
+                isSyncingCargoTrack={isSyncingCargoTrack}
+                tempSensorTrailerPlate={
+                  integrationStatus?.cargoTrack?.tempSensorTrailerPlate || 'BH 67 STS'
+                }
+                onSyncCargoTrack={handleSyncCargoTrack}
+                onNavigate={handleNavigate}
+              />
+            )}
+
+            {activeTab === 'planning' && (
+              <Planning7DaysView
+                trailers={trailers}
+                unassignedOrders={unassignedOrders}
+                proposals={proposals}
+                cards={planningCards}
+                setCards={setPlanningCards}
+                initialSelectedTrailerId={selectedTrailerId}
+                tripDocs={tripDocs}
+                authToken={authToken}
+                tenantId={activeTenantId}
+                onUploadTripDoc={handleUploadTripDoc}
+                onDeleteTripDoc={handleDeleteTripDoc}
+                onAssignOrderToTrailer={handleAssignOrderToTrailer}
+                onCreateDirectTrip={handleCreateDirectTrip}
+                onDeletePlanningCard={handleDeletePlanningCard}
+                onMoveScheduleBlock={() => { }}
+                onUpdateBulkhead={handleUpdateBulkhead}
+                onReassignCardTrailer={handleReassignCardTrailer}
+                onUpdateCardSync={handleUpdateCardSync}
+              />
+            )}
+
+            {activeTab === 'orders' && (
+              <OrdersAndTripsView
+                unassignedOrders={unassignedOrders}
+                trailers={trailers}
+                activeLoads={activeLoads}
+                setActiveLoads={setActiveLoads}
+                onCreateOrder={handleCreateOrder}
+                onImportOrders={handleImportOrders}
+                onAssignOrderToTrailer={handleAssignOrderToTrailer}
+                focusAllocationNonce={ordersFocusNonce}
+                tripDocs={tripDocs}
+                authToken={authToken}
+                tenantId={activeTenantId}
+                onUploadTripDoc={handleUploadTripDoc}
+                onDeleteTripDoc={handleDeleteTripDoc}
+                onUpdateActiveLoadSync={handleUpdateActiveLoadSync}
+              />
+            )}
+
+            {activeTab === 'groupage' && (
+              <SmartGroupageView
+                trailers={trailers}
+                matches={SMART_GROUPAGE_MATCHES}
+                futureSlots={FUTURE_AVAILABILITY_SLOTS}
+                unassignedOrders={unassignedOrders}
+                planningCards={planningCards}
+                exchangeMatches={exchangeMatches}
+                isScanningExchanges={isScanningExchanges}
+                onScanExchanges={handleScanExchanges}
+                onConfirmGroupageVariant={handleConfirmGroupageVariant}
+                onApproveCargoTransfer={handleApproveCargoTransfer}
+                onAcceptGroupageMatch={handleAcceptGroupageMatch}
+                onNavigateToOffers={() => handleNavigate('offers')}
+              />
+            )}
+
+            {activeTab === 'swap' && (
+              <TrailerSwapView
+                trailers={trailers}
+                scenarios={swapScenarios}
+                onChangeScenarios={setSwapScenarios}
+                onExecuteSwap={handleExecuteSwap}
+              />
+            )}
+
+            {activeTab === 'offers' && (
+              <ClientOffersView
+                proposals={proposals}
+                trailers={trailers}
+                clientsList={clientsList}
+                onAcceptProposal={handleAcceptProposal}
+                onCounterOfferProposal={handleCounterOfferProposal}
+                onDeclineProposal={handleDeclineProposal}
+                onCreateNewProposal={handleCreateNewProposal}
+                authToken={authToken}
+                tenantId={activeTenantId}
+                companyName={activeTenant?.name || 'BLUE TRANS SPEDITION'}
+                offerLinks={offerLinks}
+                onOfferLinkCreated={(link) =>
+                  setOfferLinks((prev) => [link, ...prev.filter((l) => l.token !== link.token)])
+                }
+                onNotificationSent={(entry) => setOutbox((prev) => [entry, ...prev])}
+              />
+            )}
+
+            {(activeTab === 'fleet' ||
+              activeTab === 'clients' ||
+              activeTab === 'tacho' ||
+              activeTab === 'invoicing' ||
+              activeTab === 'analysis') && (
+                <TmsOperationsView
+                  trailers={trailers}
+                  subTab={
+                    activeTab === 'clients'
+                      ? 'clients'
+                      : activeTab === 'tacho'
+                        ? 'tacho'
+                        : activeTab === 'invoicing'
+                          ? 'invoicing'
+                          : 'fleet'
+                  }
+                  fleetJumpFilter={fleetJumpFilter}
+                  userRole={userRole}
+                  authToken={authToken}
+                  activeTenant={activeTenant}
+                  tenants={tenants}
+                  integrationStatus={integrationStatus}
+                  legalProfile={integrationStatus?.legalProfile}
+                  podFiles={podFiles}
+                  driverExpenses={driverExpenses}
+                  outbox={outbox}
+                  onSwitchTenant={handleSwitchTenant}
+                  onTenantsUpdated={setTenants}
+                  onIntegrationUpdated={setIntegrationStatus}
+                  onSyncCargoTrack={handleSyncCargoTrack}
+                  onScanExchanges={handleScanExchanges}
+                  fleetItems={fleetItems}
+                  onFleetItemsChange={handleFleetItemsChange}
+                  fleetTechMap={fleetTechMap}
+                  onFleetTechMapChange={handleFleetTechMapChange}
+                  fleetVinsMap={fleetVinsMap}
+                  onFleetVinsMapChange={handleFleetVinsMapChange}
+                  driversList={driversList}
+                  onDriversListChange={handleDriversListChange}
+                  clientsList={clientsList}
+                  onClientsListChange={handleClientsListChange}
+                  invoices={invoices}
+                  onInvoicesChange={handleInvoicesChange}
+                  uitCodes={uitCodes}
+                  onUitCodesChange={setUitCodes}
+                  onUpdateDriverExpenseStatus={handleUpdateDriverExpenseStatus}
+                  onDeleteDriverExpense={handleDeleteDriverExpense}
+                  productionMode={productionMode}
+                  onWorkspaceReplaced={applyWorkspacePayload}
+                />
+              )}
+
+            {activeTab === 'reports' && userRole !== 'SOFER' && (
+              <ReportsView
+                trailers={trailers}
+                planningCards={planningCards}
+                activeLoads={activeLoads}
+                unassignedOrders={unassignedOrders}
+                invoices={invoices}
+                driverExpenses={driverExpenses}
+                clientsList={clientsList}
+                fleetItems={fleetItems}
+                fleetTechMap={fleetTechMap}
+                driversList={driversList}
+                userRole={userRole}
+                onNavigate={handleNavigate}
+              />
+            )}
+
+            {activeTab === 'users' && userRole === 'ADMIN' && (
+              <UsersAdminView
+                authToken={authToken}
+                currentUserId={loggedUserId}
+                trailers={trailers}
+                tenantId={activeTenantId}
+                tenants={tenants}
+                initialSection={usersAdminSection}
+                sectionNonce={usersAdminSectionNonce}
+                driverPortalSecurity={driverPortalSecurity}
+                onDriverPortalSecurityChange={setDriverPortalSecurity}
+                onSwitchTenant={handleSwitchTenant}
+                onTenantsUpdated={setTenants}
+                onUsersChanged={setPendingInvitesCount}
+              />
+            )}
+
+            {(activeTab === 'driver' || userRole === 'SOFER') && (
+              <DriverPortalView
+                trailers={trailers}
+                selectedDriverTrailerId={driverTrailerId}
+                onSelectDriverTrailerId={setDriverTrailerId}
+                isStrictDriverRole={userRole === 'SOFER'}
+                showMobileBottomDock={userRole === 'SOFER'}
+                swapScenarios={swapScenarios}
+                onConfirmDriverSwap={handleConfirmDriverSwap}
+                authToken={authToken}
+                driverToken={driverPortalToken}
+                tenantId={activeTenantId}
+                podFiles={podFiles}
+                tripDocs={tripDocs}
+                planningCards={planningCards}
+                activeLoads={activeLoads}
+                driverExpenses={driverExpenses}
+                serverCheckins={driverCheckins}
+                serverMessages={driverMessages}
+                onDriverRampCheckin={handleDriverRampCheckin}
+                onDriverTachoUpdate={handleDriverTachoUpdate}
+                onDriverChatSend={handleDriverChatSend}
+                onPodUploaded={(pod) => setPodFiles((prev) => [pod, ...prev])}
+                onSubmitDriverExpense={handleSubmitDriverExpense}
+                onDeleteDriverExpense={handleDeleteDriverExpense}
+                onUpdateDriverExpenseStatus={handleUpdateDriverExpenseStatus}
+              />
+            )}
+          </main>
+
+          {showAuditLog && (
+            <AuditLogModal entries={auditLog} onClose={() => setShowAuditLog(false)} />
+          )}
+        </div>
+
+        {/* =====================================================================
+          MOBILE DOCKED STICKY BOTTOM BAR (Admin/Staff Tabs; SOFER uses 4-tab Driver Dock)
+      ====================================================================== */}
+        {userRole !== 'SOFER' && (
+          <nav
+            aria-label="Meniu mobil"
+            className="tps-mobile-dock lg:hidden fixed inset-x-0 bottom-0 z-[45] flex items-center justify-between gap-0.5"
           >
-            <div className="flex items-center justify-between px-2 pb-0.5">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-white/55">
-                Opțiuni & Cont
-              </span>
-              <span className="text-[10.5px] font-semibold tabular-nums text-white/45">
-                v{APP_VERSION}
-              </span>
-            </div>
-
-            {secondaryMobileTabs.map((item) => {
+            {primaryMobileTabs.map((item) => {
               const Icon = item.icon;
-              const isActive = navGroupOf(activeTab) === item.id;
+              const isActive = navGroupOf(activeTab) === item.id && !mobileMoreOpen;
               return (
                 <button
                   key={item.id}
                   type="button"
                   aria-current={isActive ? 'page' : undefined}
                   onClick={() => {
-                    handleNavigate(navTarget(item.id));
                     setMobileMoreOpen(false);
+                    handleNavigate(navTarget(item.id));
                   }}
-                  className={`w-full px-4 py-3 rounded-2xl flex items-center justify-between text-left transition cursor-pointer ${
-                    isActive
-                      ? 'tahoe-btn-primary text-white'
-                      : 'tahoe-card-inner text-white/90 hover:bg-white/10'
-                  }`}
+                  className={`tps-nav-tab-btn tps-mobile-tab-item flex-1 min-w-0 min-h-[48px] flex flex-col items-center justify-center py-1 px-0.5 rounded-2xl border cursor-pointer ${isActive
+                    ? 'tps-sidebar-item-active'
+                    : 'border-transparent text-white/70 hover:text-white'
+                    }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <Icon
-                      className={`w-5 h-5 shrink-0 ${
-                        isActive ? 'text-white' : 'text-[#64D2FF]'
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold truncate">{item.label}</div>
-                      <div
-                        className={`text-xs truncate ${
-                          isActive ? 'text-white/80' : 'text-white/55'
-                        }`}
+                  <span className="relative inline-flex items-center justify-center">
+                    <Icon className="w-[17px] h-[17px] shrink-0" aria-hidden="true" />
+                    {item.badge && (
+                      <span
+                        aria-hidden="true"
+                        className={`tps-mobile-tab-badge absolute -top-1.5 -right-2.5 min-w-[14px] h-[14px] px-1 rounded-full text-[8.5px] font-extrabold tabular-nums leading-none flex items-center justify-center ${isActive
+                          ? 'bg-[#007AFF] text-white'
+                          : 'bg-[#FF9F0A] text-[#080d1a]'
+                          }`}
                       >
-                        {item.sub}
-                      </div>
-                    </div>
-                  </div>
-                  {item.badge && (
-                    <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-white/15 shrink-0">
-                      {item.badge}
-                    </span>
-                  )}
+                        {item.badge}
+                      </span>
+                    )}
+                  </span>
+                  <span className="tps-sidebar-title text-[9px] min-[380px]:text-[9.5px] sm:text-[10.5px] font-semibold mt-0.5 leading-tight tracking-[-0.015em] whitespace-nowrap max-w-full">
+                    {item.shortLabel}
+                  </span>
                 </button>
               );
             })}
 
+            {/* Compact Icon-Only Three-Dots (•••) Trigger — No "Mai mult" / "Meniu" Text */}
             <button
               type="button"
-              onClick={() => {
-                setMobileMoreOpen(false);
-                setShowAuditLog(true);
-              }}
-              className="w-full px-4 py-3 rounded-2xl tahoe-card-inner text-white/90 hover:bg-white/10 flex items-center justify-between text-left transition cursor-pointer"
+              aria-expanded={mobileMoreOpen}
+              aria-controls="mobile-more-sheet"
+              aria-label="Meniu opțiuni secundare"
+              onClick={() => setMobileMoreOpen((v) => !v)}
+              className={`tps-nav-tab-btn tps-mobile-more-trigger relative w-10 min-[390px]:w-11 min-w-[42px] min-[390px]:min-w-[44px] min-h-[48px] shrink-0 flex items-center justify-center rounded-2xl border cursor-pointer ${secondaryMobileTabs.some((t) => t.id === navGroupOf(activeTab)) ||
+                mobileMoreOpen
+                ? 'tps-sidebar-item-active'
+                : 'border-transparent text-white/70 hover:text-white'
+                }`}
             >
-              <div className="flex items-center gap-3 min-w-0">
-                <History className="w-5 h-5 text-[#64D2FF] shrink-0" aria-hidden="true" />
-                <div className="min-w-0">
-                  <div className="text-sm font-bold truncate">Jurnal Audit Operațional</div>
-                  <div className="text-xs text-white/55 truncate">
-                    Istoric acțiuni & modificări sistem
-                  </div>
-                </div>
-              </div>
-              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold tabular-nums bg-white/10 text-white/80 shrink-0">
-                {auditLog.length}
-              </span>
+              {mobileMoreOpen ? (
+                <X className="w-5 h-5 shrink-0" aria-hidden="true" />
+              ) : (
+                <MoreHorizontal className="w-5 h-5 shrink-0" aria-hidden="true" />
+              )}
+              {secondaryMobileTabs.some((t) => Boolean(t.badge)) &&
+                !mobileMoreOpen && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[#FF9F0A]"
+                  />
+                )}
             </button>
+          </nav>
+        )}
 
-            <div className="p-3 rounded-2xl tahoe-card-inner flex items-center justify-between gap-3 text-xs">
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-[#30D158] shrink-0" />
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#64D2FF] truncate">
-                    {roleMeta[userRole].title}
-                  </span>
-                </div>
-                <div className="font-bold text-white truncate mt-0.5">
-                  {loggedUserName}
-                </div>
-                <div className="text-[11px] text-white/55 truncate">
-                  {loggedUserEmail}
-                </div>
+        {/* Mobile Secondary Options Sheet (•••) — Anchored Cleanly Above Docked Bottom Bar */}
+        {mobileMoreOpen && (
+          <div
+            id="mobile-more-sheet"
+            onClick={() => setMobileMoreOpen(false)}
+            className="modal-backdrop-lock lg:hidden fixed inset-0 z-[44] bg-black/60 backdrop-blur-xs flex items-end justify-center px-3 pt-3 pb-[calc(4.5rem+env(safe-area-inset-bottom,0px))]"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-label="Meniu opțiuni și cont"
+              className="w-full max-w-md rounded-[24px] tahoe-glass-elevated p-3.5 space-y-2 max-h-[75dvh] overflow-y-auto"
+            >
+              <div className="flex items-center justify-between px-2 pb-0.5">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-white/55">
+                  Opțiuni & Cont
+                </span>
+                <span className="text-[10.5px] font-semibold tabular-nums text-white/45">
+                  v{APP_VERSION}
+                </span>
               </div>
+
+              {secondaryMobileTabs.map((item) => {
+                const Icon = item.icon;
+                const isActive = navGroupOf(activeTab) === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-current={isActive ? 'page' : undefined}
+                    onClick={() => {
+                      handleNavigate(navTarget(item.id));
+                      setMobileMoreOpen(false);
+                    }}
+                    className={`w-full px-4 py-3 rounded-2xl border flex items-center justify-between text-left transition cursor-pointer ${isActive
+                      ? 'tps-sidebar-item-active'
+                      : 'border-transparent tahoe-card-inner text-white/90 hover:bg-white/10'
+                      }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Icon
+                        className={`w-5 h-5 shrink-0 ${isActive ? 'text-[#007AFF]' : 'text-[#64D2FF]'
+                          }`}
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0">
+                        <div className="tps-sidebar-title text-sm font-bold truncate">{item.label}</div>
+                        <div
+                          className={`tps-sidebar-sub text-xs truncate ${isActive ? 'text-white/80' : 'text-white/55'
+                            }`}
+                        >
+                          {item.sub}
+                        </div>
+                      </div>
+                    </div>
+                    {item.badge && (
+                      <span className="tps-sidebar-badge px-2.5 py-0.5 rounded-full text-xs font-bold bg-white/15 shrink-0">
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+
               <button
                 type="button"
                 onClick={() => {
                   setMobileMoreOpen(false);
-                  handleLogout();
+                  setShowAuditLog(true);
                 }}
-                className="px-3 py-2 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                className="w-full px-4 py-3 rounded-2xl tahoe-card-inner text-white/90 hover:bg-white/10 flex items-center justify-between text-left transition cursor-pointer"
               >
-                <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Ieșire</span>
+                <div className="flex items-center gap-3 min-w-0">
+                  <History className="w-5 h-5 text-[#64D2FF] shrink-0" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold truncate">Jurnal Audit Operațional</div>
+                    <div className="text-xs text-white/55 truncate">
+                      Istoric acțiuni & modificări sistem
+                    </div>
+                  </div>
+                </div>
+                <span className="px-2.5 py-0.5 rounded-full text-xs font-bold tabular-nums bg-white/10 text-white/80 shrink-0">
+                  {auditLog.length}
+                </span>
               </button>
+
+              <div className="p-3 rounded-2xl tahoe-card-inner flex items-center justify-between gap-3 text-xs">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-[#30D158] shrink-0" />
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[#64D2FF] truncate">
+                      {roleMeta[userRole].title}
+                    </span>
+                  </div>
+                  <div className="font-bold text-white truncate mt-0.5">
+                    {loggedUserName}
+                  </div>
+                  <div className="text-[11px] text-white/55 truncate">
+                    {loggedUserEmail}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    handleLogout();
+                  }}
+                  className="px-3 py-2 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Ieșire</span>
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
       </div>
     </I18nProvider>
   );

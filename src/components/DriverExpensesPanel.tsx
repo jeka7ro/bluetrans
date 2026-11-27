@@ -25,6 +25,12 @@ import {
   type SubmitDriverExpenseInput,
 } from '../data/tmsSyncClient';
 import type { HourlyPlanningCard } from './Planning7DaysView';
+import {
+  convertCurrencyToEur,
+  convertEurToCurrency,
+  formatCurrencyValue,
+  useEcbRates,
+} from '../utils/ecbRates';
 
 export const EXPENSE_CATEGORY_META: Record<
   DriverExpenseCategory,
@@ -43,7 +49,7 @@ export const EXPENSE_CATEGORY_META: Record<
   TOLL: {
     label: 'Taxe drum / Vignete / Pod',
     shortLabel: 'Taxe drum',
-    badgeClass: 'bg-indigo-500/20 text-indigo-300 border-indigo-400/35',
+    badgeClass: 'bg-[#0A84FF]/15 text-[#64D2FF] border-[#0A84FF]/30',
   },
   PARKING: {
     label: 'Parcare / Spălătorie',
@@ -125,6 +131,7 @@ export const DriverExpensesPanel: React.FC<DriverExpensesPanelProps> = ({
   onUpdateExpenseStatus,
   showAllTrailers = false,
 }) => {
+  const ecbRates = useEcbRates();
   const [formOpen, setFormOpen] = useState(hideForm ? false : defaultFormOpen);
   const [category, setCategory] = useState<DriverExpenseCategory>('FUEL');
   const [tripRef, setTripRef] = useState<string>(prefilledTripRef || tripOptions[0]?.ref || '');
@@ -158,6 +165,21 @@ export const DriverExpensesPanel: React.FC<DriverExpensesPanelProps> = ({
     }
   }, [prefilledTripRef]);
 
+  React.useEffect(() => {
+    if (!previewExpense) return;
+    document.body.classList.add('modal-scroll-locked');
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewExpense(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.body.classList.remove('modal-scroll-locked');
+      document.body.style.overflow = '';
+    };
+  }, [previewExpense]);
+
   const scopedExpenses = useMemo(() => {
     const norm = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
     return expenses.filter((exp) => {
@@ -183,6 +205,21 @@ export const DriverExpensesPanel: React.FC<DriverExpensesPanelProps> = ({
     }
     return Array.from(map.entries());
   }, [scopedExpenses]);
+
+  const totalEurEquivalent = useMemo(() => {
+    if (scopedExpenses.length === 0) return null;
+    let sum = 0;
+    for (const exp of scopedExpenses) {
+      const eur = convertCurrencyToEur(
+        Number(exp.amount || 0),
+        exp.currency,
+        ecbRates
+      );
+      if (eur === null) return null;
+      sum += eur;
+    }
+    return +sum.toFixed(2);
+  }, [scopedExpenses, ecbRates]);
 
   const handleFilePick = async (file?: File) => {
     setFormError(null);
@@ -324,6 +361,19 @@ export const DriverExpensesPanel: React.FC<DriverExpensesPanelProps> = ({
                   {total.toLocaleString('ro-RO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {cur}
                 </span>
               ))}
+              {totalEurEquivalent !== null && (
+                <span
+                  data-testid="driver-expenses-eur-equivalent"
+                  title={`Echivalent informativ la curs BCE (${ecbRates.date}): 1 EUR = ${ecbRates.rates.RON.toFixed(4)} RON`}
+                  className="px-2 py-0.5 rounded-full bg-[#0A84FF]/15 border border-[#0A84FF]/35 font-bold text-[#64D2FF]"
+                >
+                  Echiv. BCE: {formatCurrencyValue(totalEurEquivalent)} € (≈{' '}
+                  {formatCurrencyValue(
+                    convertEurToCurrency(totalEurEquivalent, 'RON', ecbRates) ?? 0
+                  )}{' '}
+                  RON)
+                </span>
+              )}
             </div>
           )}
         </div>
@@ -332,11 +382,14 @@ export const DriverExpensesPanel: React.FC<DriverExpensesPanelProps> = ({
           <button
             type="button"
             onClick={() => setFormOpen((v) => !v)}
-            className="px-3.5 py-2 rounded-full bg-[#0A84FF] hover:brightness-110 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition shadow-xs"
-            style={{ color: '#ffffff' }}
+            className={`px-3.5 py-2 rounded-full text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition ${
+              formOpen
+                ? 'tahoe-btn-secondary text-white'
+                : 'tahoe-btn-primary text-white'
+            }`}
           >
-            <Plus className="w-3.5 h-3.5 shrink-0" style={{ color: '#ffffff' }} />
-            <span style={{ color: '#ffffff' }}>
+            <Plus className="w-3.5 h-3.5 shrink-0" />
+            <span>
               {formOpen ? 'Ascunde Formular Bon' : 'Adaugă Bon / Factură'}
             </span>
           </button>
@@ -439,6 +492,35 @@ export const DriverExpensesPanel: React.FC<DriverExpensesPanelProps> = ({
                 </select>
               </div>
             </div>
+            {(() => {
+              const parsed = Number(String(amountStr).replace(',', '.'));
+              if (!Number.isFinite(parsed) || parsed <= 0) return null;
+              if (currency === 'EUR') {
+                const ron = convertEurToCurrency(parsed, 'RON', ecbRates);
+                if (ron === null) return null;
+                return (
+                  <div className="md:col-span-2 text-[11px] text-white/60 tabular-nums -mt-1">
+                    Echivalent informativ BCE ({ecbRates.date}):{' '}
+                    <span className="font-bold text-white/80">
+                      ≈ {formatCurrencyValue(ron)} RON
+                    </span>
+                  </div>
+                );
+              }
+              const eur = convertCurrencyToEur(parsed, currency, ecbRates);
+              if (eur === null) return null;
+              return (
+                <div className="md:col-span-2 text-[11px] text-[#64D2FF] tabular-nums -mt-1">
+                  Conversie informativă BCE ({ecbRates.date}):{' '}
+                  <span className="font-extrabold">
+                    ≈ {formatCurrencyValue(eur)} EUR
+                  </span>{' '}
+                  <span className="text-white/55">
+                    (1 EUR = {ecbRates.rates[currency]} {currency})
+                  </span>
+                </div>
+              );
+            })()}
 
             <div>
               <label
@@ -615,7 +697,7 @@ export const DriverExpensesPanel: React.FC<DriverExpensesPanelProps> = ({
           </div>
 
           {formError && (
-            <div className="px-3.5 py-2 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-200 text-xs font-semibold">
+            <div className="px-3.5 py-2 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-300 text-xs font-semibold">
               {formError}
             </div>
           )}
@@ -637,7 +719,7 @@ export const DriverExpensesPanel: React.FC<DriverExpensesPanelProps> = ({
             <button
               type="submit"
               disabled={submitting}
-              className="px-5 py-2.5 rounded-full bg-[#30D158] hover:brightness-105 disabled:opacity-60 text-slate-950 text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer transition shadow-md"
+              className="px-5 py-2.5 rounded-full tahoe-btn-primary disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer transition"
             >
               <Upload className="w-4 h-4" />
               <span>{submitting ? 'Se încarcă bonul...' : 'Trimite Bon / Factură Cheltuială'}</span>
@@ -774,6 +856,22 @@ export const DriverExpensesPanel: React.FC<DriverExpensesPanelProps> = ({
                         })}{' '}
                         {exp.currency}
                       </span>
+                      {exp.currency !== 'EUR' &&
+                        (() => {
+                          const eqEur = convertCurrencyToEur(
+                            Number(exp.amount || 0),
+                            exp.currency,
+                            ecbRates
+                          );
+                          return eqEur !== null ? (
+                            <span
+                              title={`Echivalent informativ la curs BCE (${ecbRates.date})`}
+                              className="text-xs font-semibold text-white/65 tabular-nums"
+                            >
+                              (≈ {formatCurrencyValue(eqEur)} €)
+                            </span>
+                          ) : null;
+                        })()}
                       {exp.liters && (
                         <span className="text-xs font-semibold text-[#64D2FF] tabular-nums">
                           ({exp.liters} L)
@@ -929,8 +1027,8 @@ export const DriverExpensesPanel: React.FC<DriverExpensesPanelProps> = ({
               )}
             </div>
 
-            <div className="flex items-center justify-between gap-2 pt-1">
-              {previewUrl && (
+            {previewUrl && (
+              <div className="flex items-center justify-start gap-2 pt-1">
                 <a
                   href={previewUrl}
                   target="_blank"
@@ -940,15 +1038,8 @@ export const DriverExpensesPanel: React.FC<DriverExpensesPanelProps> = ({
                   <FileText className="w-3.5 h-3.5" />
                   <span>Deschide în fereastră nouă</span>
                 </a>
-              )}
-              <button
-                type="button"
-                onClick={() => setPreviewExpense(null)}
-                className="ms-auto px-4 py-2 rounded-full tahoe-btn-secondary text-xs font-bold text-white cursor-pointer"
-              >
-                Închide
-              </button>
-            </div>
+              </div>
+            )}
           </div>
         </div>
       )}

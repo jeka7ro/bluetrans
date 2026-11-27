@@ -1,16 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   Bell,
   CheckCheck,
   ChevronRight,
-  MessageSquare,
-  Navigation,
-  Package,
-  Receipt,
-  Sparkles,
   X,
 } from 'lucide-react';
+import {
+  BtsAlertShieldIcon,
+  BtsCommsIcon,
+  BtsCorridorNavIcon,
+  BtsFrigoCargoIcon,
+  BtsLedgerIcon,
+  BtsPriorityTargetIcon,
+} from './BlueTransIcons';
 
 export type HeaderNotificationKind =
   | 'driver_message'
@@ -45,37 +47,37 @@ const KIND_META: Record<
 > = {
   driver_message: {
     label: 'Mesaj șofer',
-    icon: MessageSquare,
+    icon: BtsCommsIcon,
     toneClass: 'tps-notif-tone-blue',
   },
   admin_message: {
     label: 'Mesaj Admin',
-    icon: MessageSquare,
+    icon: BtsCommsIcon,
     toneClass: 'tps-notif-tone-blue',
   },
   driver_expense: {
     label: 'Bon / Factură șofer',
-    icon: Receipt,
+    icon: BtsLedgerIcon,
     toneClass: 'tps-notif-tone-emerald',
   },
   proposal: {
     label: 'Ofertă client',
-    icon: Sparkles,
+    icon: BtsPriorityTargetIcon,
     toneClass: 'tps-notif-tone-amber',
   },
   order: {
     label: 'Comandă nouă',
-    icon: Package,
-    toneClass: 'tps-notif-tone-purple',
+    icon: BtsFrigoCargoIcon,
+    toneClass: 'tps-notif-tone-blue',
   },
   trip_assigned: {
     label: 'Cursă alocată',
-    icon: Navigation,
+    icon: BtsCorridorNavIcon,
     toneClass: 'tps-notif-tone-emerald',
   },
   doc_expiry: {
     label: 'Expirare act',
-    icon: AlertTriangle,
+    icon: BtsAlertShieldIcon,
     toneClass: 'tps-notif-tone-rose',
   },
 };

@@ -381,8 +381,16 @@ export const ExpiryCalendarField: React.FC<ExpiryCalendarFieldProps> = ({
           role="status"
           aria-live="polite"
           title={badge.longTooltip}
-          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-extrabold tabular-nums whitespace-nowrap shrink-0 shadow-2xs"
-          style={{ backgroundColor: badge.bgHex, color: '#ffffff' }}
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold tabular-nums whitespace-nowrap shrink-0 ${
+            badge.tone === 'neutral'
+              ? 'bg-slate-500/12 border border-slate-400/25 text-white/70'
+              : 'shadow-2xs'
+          }`}
+          style={
+            badge.tone === 'neutral'
+              ? undefined
+              : { backgroundColor: badge.bgHex, color: '#ffffff' }
+          }
         >
           {badge.tone === 'ok' && (
             <CheckCircle2 className="w-3 h-3 shrink-0" style={{ color: '#ffffff' }} />
@@ -393,14 +401,14 @@ export const ExpiryCalendarField: React.FC<ExpiryCalendarFieldProps> = ({
           {badge.tone === 'expired' && (
             <AlertCircle className="w-3 h-3 shrink-0" style={{ color: '#ffffff' }} />
           )}
-          {badge.tone === 'neutral' && (
-            <Clock className="w-3 h-3 shrink-0" style={{ color: '#ffffff' }} />
-          )}
-          <span style={{ color: '#ffffff' }}>{badge.shortText}</span>
+          {badge.tone === 'neutral' && <Clock className="w-3 h-3 shrink-0 opacity-75" />}
+          <span style={badge.tone === 'neutral' ? undefined : { color: '#ffffff' }}>
+            {badge.shortText}
+          </span>
         </span>
       </div>
 
-      {/* Capsule Native Date Input + 1-Click Calendar Trigger */}
+      {/* Rounded-Rect Native Date Input + Subtle Neutral Calendar Trigger */}
       <div className="relative flex items-center">
         <input
           ref={inputRef}
@@ -412,9 +420,9 @@ export const ExpiryCalendarField: React.FC<ExpiryCalendarFieldProps> = ({
           value={isoValue}
           onChange={(e) => onChangeIso(e.target.value)}
           aria-describedby={helperNote ? `${statusId} ${helperId}` : statusId}
-          className={`tms-calendar-input w-full tahoe-card-inner rounded-full pl-3.5 ${
-            allowClear && isoValue ? 'pr-24' : 'pr-12'
-          } py-2 text-xs font-extrabold tabular-nums text-white border border-white/15 focus:outline-none focus:border-[#0A84FF] cursor-pointer`}
+          className={`tms-calendar-input w-full h-[38px] tahoe-card-inner rounded-xl pl-3 ${
+            allowClear && isoValue ? 'pr-20' : 'pr-11'
+          } text-xs font-semibold tabular-nums text-white border border-white/15 focus:outline-none focus:border-[#0A84FF] cursor-pointer`}
         />
 
         <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
@@ -424,7 +432,7 @@ export const ExpiryCalendarField: React.FC<ExpiryCalendarFieldProps> = ({
               onClick={() => onChangeIso('')}
               title={`Șterge data (${emptyStatusLabel})`}
               aria-label={`Șterge data pentru ${label}`}
-              className="w-6 h-6 rounded-full bg-white/10 hover:bg-red-500/25 text-white/70 hover:text-red-300 flex items-center justify-center transition cursor-pointer"
+              className="w-6 h-6 rounded-lg bg-white/10 hover:bg-red-500/20 text-white/70 hover:text-red-400 flex items-center justify-center transition cursor-pointer"
             >
               <X className="w-3 h-3" />
             </button>
@@ -434,10 +442,9 @@ export const ExpiryCalendarField: React.FC<ExpiryCalendarFieldProps> = ({
             onClick={openNativePicker}
             title={`Alege data din calendar (${label})`}
             aria-label={`Deschide calendarul pentru ${label}`}
-            className="h-7 px-2.5 rounded-full bg-[#0A84FF] hover:brightness-110 flex items-center justify-center gap-1 text-[10.5px] font-extrabold shadow-xs transition cursor-pointer"
-            style={{ color: '#ffffff' }}
+            className="tahoe-btn-secondary h-7 w-7 rounded-lg flex items-center justify-center transition cursor-pointer"
           >
-            <Calendar className="w-3.5 h-3.5 shrink-0" style={{ color: '#ffffff' }} />
+            <Calendar className="w-3.5 h-3.5 shrink-0" />
           </button>
         </div>
       </div>

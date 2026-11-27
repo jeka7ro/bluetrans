@@ -21,6 +21,9 @@ import {
   Download,
   Plus,
   Receipt,
+  ClipboardCheck,
+  Package,
+  Lock,
 } from 'lucide-react';
 import {
   TrailerUnit,
@@ -70,6 +73,102 @@ function normalizePlateKey(raw = ''): string {
     .replace(/[^A-Z0-9]/g, '');
 }
 
+function extractNormalizedPlate(raw = ''): string | null {
+  const match = String(raw || '')
+    .toUpperCase()
+    .match(/\b([A-Z]{1,2}\s*\d{2,3}\s*[A-Z]{2,3})\b/);
+  return match ? normalizePlateKey(match[1]) : null;
+}
+
+type DriverPalletType = 'Europallet' | 'Blokpallet' | 'CC TAG 6' | 'Eenmalige';
+
+type DriverPlanningCardMeta = HourlyPlanningCard & {
+  palletType?: DriverPalletType;
+  colli?: number;
+  tempMin?: number;
+  tempMax?: number;
+  stackable?: boolean;
+  palletExchange?: boolean;
+  loadingRef?: string;
+  deliveryRef?: string;
+  crossingInfo?: string;
+  subcontractorInfo?: string;
+};
+
+const DRIVER_PRETRIP_STORAGE_KEY = 'bluetrans_driver_pretrip_v1';
+
+const PRE_TRIP_8_POINTS = [
+  { key: 'frontWall', label: 'Front Wall (Perete frontal)' },
+  { key: 'leftSide', label: 'Left Side (Partea stângă)' },
+  { key: 'rightSide', label: 'Right Side (Partea dreaptă)' },
+  { key: 'floor', label: 'Floor (Podea)' },
+  { key: 'roof', label: 'Roof (Plafon)' },
+  { key: 'doors', label: 'Doors (Uși int./ext.)' },
+  { key: 'chassis', label: 'Chassis (Șasiu / Inferior)' },
+  { key: 'cleanDry', label: 'Clean/Dry (Curat, uscat, fără miros)' },
+] as const;
+
+type PreTripPointKey = (typeof PRE_TRIP_8_POINTS)[number]['key'];
+
+interface DriverPreTripRecord {
+  checks: Record<PreTripPointKey, boolean>;
+  sealNumber: string;
+}
+
+function createEmptyPreTripRecord(): DriverPreTripRecord {
+  return {
+    checks: {
+      frontWall: false,
+      leftSide: false,
+      rightSide: false,
+      floor: false,
+      roof: false,
+      doors: false,
+      chassis: false,
+      cleanDry: false,
+    },
+    sealNumber: '',
+  };
+}
+
+function loadDriverPreTripRecord(tenantId: string, trailerId: string): DriverPreTripRecord {
+  const empty = createEmptyPreTripRecord();
+  try {
+    const raw = localStorage.getItem(DRIVER_PRETRIP_STORAGE_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Record<string, Partial<DriverPreTripRecord>>;
+    const key = `${tenantId}:${trailerId}`;
+    const entry = parsed?.[key];
+    if (!entry || typeof entry !== 'object') return empty;
+    return {
+      checks: {
+        ...empty.checks,
+        ...(entry.checks && typeof entry.checks === 'object' ? entry.checks : {}),
+      },
+      sealNumber: typeof entry.sealNumber === 'string' ? entry.sealNumber : '',
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function saveDriverPreTripRecord(
+  tenantId: string,
+  trailerId: string,
+  record: DriverPreTripRecord
+): void {
+  try {
+    const raw = localStorage.getItem(DRIVER_PRETRIP_STORAGE_KEY);
+    const parsed: Record<string, DriverPreTripRecord> = raw
+      ? (JSON.parse(raw) as Record<string, DriverPreTripRecord>)
+      : {};
+    parsed[`${tenantId}:${trailerId}`] = record;
+    localStorage.setItem(DRIVER_PRETRIP_STORAGE_KEY, JSON.stringify(parsed));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 function stripCommercialEuroFromDriverText(text = ''): string {
   return String(text || '').replace(/\s*\(\+?\d[\d.,]*\s*€\)/g, '');
 }
@@ -82,6 +181,7 @@ interface DriverPortalViewProps {
   swapScenarios: TrailerSwapScenario[];
   onConfirmDriverSwap?: (scenarioId: string, side: 'A' | 'B') => void;
   authToken?: string;
+  driverToken?: string;
   tenantId?: string;
   podFiles?: PodFileRecord[];
   tripDocs?: TripDocRecord[];
@@ -279,6 +379,7 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
   swapScenarios,
   onConfirmDriverSwap,
   authToken = '',
+  driverToken = '',
   tenantId = 'blue-trans',
   podFiles = [],
   tripDocs = [],
@@ -313,21 +414,56 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
       (v) => normalizePlateKey(v.plate) === selectedNorm
     );
     const fleetMatch = fleetTrailer || fleetTractor;
+    const fallbackUnit: TrailerUnit = trailers[0] || {
+      id: fleetMatch?.plate || selectedDriverTrailerId || 'Fără remorcă',
+      tractorId: fleetTractor?.plate || fleetMatch?.plate || '-',
+      driver1: {
+        name: 'Neasignat',
+        phone: '',
+        remainingDailyDriveHours: 9,
+        remainingWeeklyDriveHours: 56,
+        nextRestRequiredInHours: 4.5,
+        tachoStatus: 'Disponibil',
+      },
+      isDoubleCrew: false,
+      trailerType: 'Frigo Bi-Temp (Schmitz Dual-Zone)',
+      status: 'Planificat',
+      corridorCode: 'EU',
+      routeSummary: [],
+      currentLocation: {
+        city: 'Oradea',
+        country: 'RO',
+        lat: 47.0465,
+        lng: 21.9189,
+        speedKmh: 0,
+        cargoTrackLastPing: '-',
+      },
+      totalLdm: 13.6,
+      occupiedLdm: 0,
+      freeLdm: 13.6,
+      softReservedLdm: 0,
+      zone1Temp: -18,
+      zone2Temp: 4,
+      currentWeightTons: 0,
+      maxWeightTons: 22,
+      segments: [],
+      schedule7Days: [],
+    };
     if (fleetMatch) {
       return {
-        ...trailers[0],
+        ...fallbackUnit,
         id: fleetMatch.plate,
         tractorId: fleetTractor ? fleetTractor.plate : fleetMatch.plate,
-        trailerType: trailers[0].trailerType,
+        trailerType: fallbackUnit.trailerType,
         driver1: {
-          ...trailers[0].driver1,
-          name: trailers[0].driver1.name,
+          ...fallbackUnit.driver1,
+          name: fallbackUnit.driver1.name,
         },
-        segments: trailers[0].segments,
+        segments: fallbackUnit.segments,
       };
     }
-    return trailers[0];
-  }, [trailers, realFleet, selectedNorm]);
+    return fallbackUnit;
+  }, [trailers, realFleet, selectedNorm, selectedDriverTrailerId]);
 
   const activeTractorPlate = activeTrailer.tractorId.split(' (')[0];
   const adminInfo =
@@ -420,6 +556,7 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
       if (alreadyMatched) continue;
       const tempMatch = String(load.temp || '+4').match(/-?\d+(?:\.\d+)?/);
       const tempNum = tempMatch ? parseFloat(tempMatch[0]) : 4;
+      const extLoad = load as ActiveLoadItem & Partial<DriverPlanningCardMeta>;
       matchedCards.push({
         id: `load-${load.id}`,
         weekOffset: currentWeekOff,
@@ -429,6 +566,20 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
         clientName: load.client,
         ldm: load.ldm,
         weightTons: load.weightTons,
+        pallets: extLoad.pallets,
+        palletType: extLoad.palletType,
+        colli: extLoad.colli,
+        tempMin: extLoad.tempMin,
+        tempMax: extLoad.tempMax,
+        stackable: extLoad.stackable,
+        palletExchange: extLoad.palletExchange,
+        pickupAddress: extLoad.pickupAddress,
+        deliveryAddress: extLoad.deliveryAddress,
+        clientRef: extLoad.clientRef,
+        loadingRef: extLoad.loadingRef,
+        deliveryRef: extLoad.deliveryRef,
+        crossingInfo: extLoad.crossingInfo,
+        subcontractorInfo: extLoad.subcontractorInfo,
         cargoSpec: load.cargoDesc,
         routeLabel: load.route.replace(/\s*\([^)]*\)/g, ''),
         kmDist: 'Coridor Activ',
@@ -439,7 +590,7 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
         colorTheme: 'blue',
         completed: load.status === 'Finalizată',
         linkedLoadId: load.id,
-      });
+      } as DriverPlanningCardMeta);
     }
 
     return matchedCards.sort((a, b) => {
@@ -593,14 +744,50 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
     pdfCatalog
   ).length;
 
+  // Interactive Driver Pre-Trip 8-Point Check + Seal Number persisted in localStorage per tenantId:trailerId
+  const [preTripState, setPreTripState] = useState<DriverPreTripRecord>(() =>
+    loadDriverPreTripRecord(tenantId, activeTrailer.id)
+  );
+
+  React.useEffect(() => {
+    setPreTripState(loadDriverPreTripRecord(tenantId, activeTrailer.id));
+  }, [tenantId, activeTrailer.id]);
+
+  const updatePreTripState = (
+    updater: (prev: DriverPreTripRecord) => DriverPreTripRecord
+  ) => {
+    setPreTripState((prev) => {
+      const next = updater(prev);
+      saveDriverPreTripRecord(tenantId, activeTrailer.id, next);
+      return next;
+    });
+  };
+
+  const preTripCheckedCount = PRE_TRIP_8_POINTS.filter(
+    (pt) => preTripState.checks[pt.key]
+  ).length;
+
   // Find if this driver's tractor/trailer is part of an active Trailer Swap Scenario
+  const activeTrailerPlateKey = normalizePlateKey(activeTrailer.id);
+  const activeTractorPlateKey = normalizePlateKey(activeTractorPlate);
+  const matchesDriverSwapSide = (sideInfo: {
+    currentTrailerId: string;
+    tractorId: string;
+  }) => {
+    const sideTrailerKey = extractNormalizedPlate(sideInfo.currentTrailerId);
+    const sideTractorKey = extractNormalizedPlate(sideInfo.tractorId);
+    return (
+      (sideTrailerKey !== null && sideTrailerKey === activeTrailerPlateKey) ||
+      (activeTractorPlateKey !== '' &&
+        sideTractorKey !== null &&
+        sideTractorKey === activeTractorPlateKey)
+    );
+  };
   const activeSwapScenario = swapScenarios.find(
-    (s) =>
-      s.tractorA.currentTrailerId === activeTrailer.id ||
-      s.tractorB.currentTrailerId === activeTrailer.id
+    (s) => matchesDriverSwapSide(s.tractorA) || matchesDriverSwapSide(s.tractorB)
   );
   const swapSide: 'A' | 'B' | null = activeSwapScenario
-    ? activeSwapScenario.tractorA.currentTrailerId === activeTrailer.id
+    ? matchesDriverSwapSide(activeSwapScenario.tractorA)
       ? 'A'
       : 'B'
     : null;
@@ -724,7 +911,7 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
                   ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
               }, 60);
             }}
-            className="px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-[11.5px] sm:text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition whitespace-nowrap"
+            className="min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-[11.5px] sm:text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition whitespace-nowrap"
             style={{ color: '#ffffff' }}
           >
             <Plus className="w-3.5 h-3.5 shrink-0" style={{ color: '#ffffff' }} />
@@ -740,7 +927,7 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
                 name="driverCabSelect"
                 value={activeTrailer.id}
                 onChange={(e) => onSelectDriverTrailerId(e.target.value)}
-                className="max-w-[105px] sm:max-w-[175px] px-2.5 py-1.5 rounded-full tahoe-card-inner text-white text-[11px] sm:text-xs font-bold border border-white/20 focus:outline-none focus:border-[#0A84FF] cursor-pointer truncate"
+                className="min-h-[44px] sm:min-h-0 max-w-[120px] sm:max-w-[175px] px-2.5 py-2 sm:py-1.5 rounded-full tahoe-card-inner text-white text-[11px] sm:text-xs font-bold border border-white/20 focus:outline-none focus:border-[#0A84FF] cursor-pointer truncate"
               >
                 {trailers.map((t) => (
                   <option key={t.id} value={t.id} className="bg-slate-900 text-white">
@@ -779,9 +966,11 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
 
       {/* Slim Single-Row Segmented Section Bar (Desktop + Admin preview; mobile SOFER uses bottom dock) */}
       <div
-        className={`${
+        role="group"
+        aria-label="Secțiuni portal șofer"
+        className={`tps-segmented-control ${
           showMobileBottomDock ? 'hidden lg:inline-flex' : 'inline-flex'
-        } max-w-full overflow-x-auto no-scrollbar items-center gap-1 p-1 rounded-full tahoe-card-inner border border-white/10`}
+        } max-w-full overflow-x-auto no-scrollbar items-center gap-0.5 rounded-full border border-white/10`}
       >
         {driverTabs.map((tab) => {
           const isAct = driverSectionTab === tab.id;
@@ -789,13 +978,11 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
             <button
               key={tab.id}
               type="button"
+              aria-pressed={isAct}
               onClick={() => setDriverSectionTab(tab.id)}
-              className={`px-3 py-1 rounded-full text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
-                isAct
-                  ? 'bg-[#0A84FF] text-white shadow-xs'
-                  : 'text-white/75 hover:text-white'
+              className={`tps-segmented-item px-3 py-1 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 border border-transparent ${
+                isAct ? 'text-white' : 'text-white/75 hover:text-white'
               }`}
-              style={isAct ? { color: '#ffffff' } : undefined}
             >
               {tab.label}
             </button>
@@ -999,7 +1186,7 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
               </div>
 
               <div className="px-3.5 py-1.5 rounded-full tahoe-card-inner text-xs font-bold text-white/85 tabular-nums">
-                Sigiliu: {adminInfo.sealNumber}
+                Sigiliu: {preTripState.sealNumber.trim() || adminInfo.sealNumber}
               </div>
             </div>
 
@@ -1179,10 +1366,15 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
                             `Segmentul ${seg.fromCity} → ${seg.toCity} a fost ${nextVal ? 'marcat ca finalizat' : 'redeschis'} de șoferul ${activeTrailer.driver1.name}.`
                           );
                         }}
-                        className={`px-3.5 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${isDone
-                            ? 'bg-[#30D158] text-slate-950'
-                            : 'tahoe-btn-primary text-white'
-                          }`}
+                        className="px-3.5 py-1.5 rounded-full tahoe-btn-primary hover:brightness-110 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                        style={
+                          isDone
+                            ? {
+                                backgroundColor: '#248A3D',
+                                borderColor: 'rgba(48, 209, 88, 0.4)',
+                              }
+                            : undefined
+                        }
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         <span>
@@ -1228,7 +1420,9 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
                           href={
                             authToken
                               ? `/api/tms/driver/pod/${encodeURIComponent(pod.fileName)}?tenantId=${encodeURIComponent(tenantId)}&token=${encodeURIComponent(authToken)}`
-                              : '#'
+                              : driverToken
+                                ? `/api/tms/driver/pod/${encodeURIComponent(pod.fileName)}?tenantId=${encodeURIComponent(tenantId)}&driverToken=${encodeURIComponent(driverToken)}`
+                                : '#'
                           }
                           target="_blank"
                           rel="noopener noreferrer"
@@ -1244,68 +1438,6 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
               })}
             </div>
           </div>
-
-          {/* Smart Trailer Swap Alert for This Driver (if applicable) */}
-          {activeSwapScenario && swapSide && (
-            <div className="tahoe-glass rounded-[26px] p-5 border border-[#FF9F0A]/40 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Repeat className="w-5 h-5 text-[#FF9F0A]" />
-                  <div>
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#FF9F0A]">
-                      INSTRUCȚIUNE SMART TRAILER SWAP PE TRASEUL TĂU ({activeSwapScenario.code})
-                    </span>
-                    <h3 className="text-base font-bold text-white">
-                      {activeSwapScenario.title} — Punct întâlnire: {activeSwapScenario.meetingPoint.name}
-                    </h3>
-                  </div>
-                </div>
-                <span className="px-3 py-1 rounded-full bg-[#FF9F0A]/20 text-[#FF9F0A] text-xs font-bold">
-                  Sync: {activeSwapScenario.meetingPoint.waitWindowMinutes} min
-                </span>
-              </div>
-
-              <p className="text-xs text-white/80 leading-relaxed">
-                {stripCommercialEuroFromDriverText(activeSwapScenario.description)}
-              </p>
-
-              <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
-                <div className="text-xs text-white/70 flex flex-wrap items-center gap-1.5">
-                  <span>Locație GPS parcare:</span>
-                  <a
-                    href={buildGoogleMapsPlaceUrl(
-                      activeSwapScenario.meetingPoint.coordinates ||
-                        activeSwapScenario.meetingPoint.name
-                    )}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title="Deschide parcarea în Google Maps"
-                    className="font-bold text-[#64D2FF] hover:underline inline-flex items-center gap-1"
-                  >
-                    <MapPin className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      {activeSwapScenario.meetingPoint.highway} ({activeSwapScenario.meetingPoint.coordinates})
-                    </span>
-                  </a>
-                </div>
-
-                <button
-                  onClick={() => {
-                    if (onConfirmDriverSwap) {
-                      onConfirmDriverSwap(activeSwapScenario.id, swapSide);
-                    }
-                    setStatusToast(
-                      `Acordul tău pentru ${activeSwapScenario.code} la ${activeSwapScenario.meetingPoint.name} a fost înregistrat și trimis către Adminul Cursei (${adminInfo.adminName})!`
-                    );
-                  }}
-                  className="px-4 py-2 rounded-full bg-[#FF9F0A] hover:bg-[#f59e0b] text-slate-950 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer"
-                >
-                  <UserCheck className="w-4 h-4" />
-                  <span>Confirmă Acordul Șoferului pt. Schimb Remorcă</span>
-                </button>
-              </div>
-            </div>
-          )}
         </div>
         )}
 
@@ -1380,7 +1512,7 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
                   <div
                     key={i}
                     className={`p-3 rounded-2xl text-xs space-y-1 ${msg.sender === 'DRIVER'
-                        ? 'bg-[#0A84FF]/20 border border-[#0A84FF]/35 ml-4'
+                        ? 'bg-[#0A84FF]/15 border border-[#0A84FF]/35 ml-4'
                         : 'tahoe-card-inner mr-4'
                       }`}
                   >
@@ -1404,6 +1536,7 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
                   type="text"
                   value={newMessageText}
                   onChange={(e) => setNewMessageText(e.target.value)}
+                  aria-label="Mesaj către Adminul Cursei sau Șofer"
                   placeholder={
                     isStrictDriverRole
                       ? 'Scrie raport către Adminul Cursei (rampă, sigiliu, temperatură)...'
@@ -1488,8 +1621,8 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
                     <a
                       key={doc.id}
                       href={
-                        authToken
-                          ? buildTripDocFileUrl(doc.fileName, tenantId, authToken)
+                        authToken || driverToken
+                          ? buildTripDocFileUrl(doc.fileName, tenantId, authToken, driverToken)
                           : doc.localDataUrl || '#'
                       }
                       target="_blank"
@@ -1528,7 +1661,11 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
                     }
                     setDeferredPwaPrompt(null);
                   }}
-                  className="px-3 py-1.5 rounded-full bg-[#30D158] text-white font-extrabold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  className="px-3.5 py-1.5 rounded-full tahoe-btn-primary hover:brightness-110 text-white text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  style={{
+                    backgroundColor: '#248A3D',
+                    borderColor: 'rgba(48, 209, 88, 0.4)',
+                  }}
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Instalează pe Telefon</span>
@@ -1585,6 +1722,401 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
         </div>
         )}
       </div>
+      )}
+
+      {/* ROW 2A-BIS: SMART TRAILER SWAP + LAADLIJST / LOSLIJST + PRE-TRIP 8 PUNCTE & SIGILIU (PLANNING & ROUTE) */}
+      {(driverSectionTab === 'PLANNING' || driverSectionTab === 'ROUTE') && (
+        <div className="space-y-4">
+          {activeSwapScenario && swapSide && (
+            <div className="tahoe-glass rounded-[26px] p-5 border border-[#FF9F0A]/40 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Repeat className="w-5 h-5 text-[#FF9F0A] shrink-0" />
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#FF9F0A]">
+                      INSTRUCȚIUNE SMART TRAILER SWAP PE TRASEUL TĂU ({activeSwapScenario.code})
+                    </span>
+                    <h3 className="text-base font-bold text-white">
+                      {activeSwapScenario.title} — Punct întâlnire: {activeSwapScenario.meetingPoint.name}
+                    </h3>
+                  </div>
+                </div>
+                <span className="px-3 py-1 rounded-full bg-[#FF9F0A]/20 text-[#FF9F0A] text-xs font-bold">
+                  Sync: {activeSwapScenario.meetingPoint.waitWindowMinutes} min
+                </span>
+              </div>
+
+              <p className="text-xs text-white/80 leading-relaxed">
+                {stripCommercialEuroFromDriverText(activeSwapScenario.description)}
+              </p>
+
+              <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-white/70 flex flex-wrap items-center gap-1.5">
+                  <span>Locație GPS parcare:</span>
+                  <a
+                    href={buildGoogleMapsPlaceUrl(
+                      activeSwapScenario.meetingPoint.coordinates ||
+                        activeSwapScenario.meetingPoint.name
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Deschide parcarea în Google Maps"
+                    className="font-bold text-[#64D2FF] hover:underline inline-flex items-center gap-1"
+                  >
+                    <MapPin className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {activeSwapScenario.meetingPoint.highway} ({activeSwapScenario.meetingPoint.coordinates})
+                    </span>
+                  </a>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onConfirmDriverSwap) {
+                      onConfirmDriverSwap(activeSwapScenario.id, swapSide);
+                    }
+                    setStatusToast(
+                      `Acordul tău pentru ${activeSwapScenario.code} la ${activeSwapScenario.meetingPoint.name} a fost înregistrat și trimis către Adminul Cursei (${adminInfo.adminName})!`
+                    );
+                  }}
+                  className="px-4 py-2 rounded-full bg-[#FF9F0A] hover:bg-[#f59e0b] text-slate-950 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer"
+                >
+                  <UserCheck className="w-4 h-4" />
+                  <span>Confirmă Acordul Șoferului pt. Schimb Remorcă</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Structured Laadlijst / Loslijst (Partide de Încărcat & Descărcat, ZERO prices) */}
+          <div
+            data-testid="driver-laadlijst-section"
+            className="tahoe-glass rounded-[22px] p-4 sm:p-5 border border-white/15 space-y-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+              <div className="flex items-center gap-2">
+                <Package className="w-4 h-4 text-[#64D2FF] shrink-0" />
+                <div>
+                  <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-[#64D2FF]">
+                    LAADLIJST / LOSLIJST · OPERATIV ȘOFER (FĂRĂ PREȚURI)
+                  </span>
+                  <h2 className="text-sm sm:text-base font-bold text-white">
+                    Partide de Încărcat &amp; Descărcat ({assignedPlanningCards.length})
+                  </h2>
+                </div>
+              </div>
+              <span className="px-2.5 py-1 rounded-full bg-white/10 border border-white/15 text-[11px] font-bold text-white/85 tabular-nums">
+                {activeTrailer.id}
+              </span>
+            </div>
+
+            {assignedPlanningCards.length === 0 ? (
+              <div className="tahoe-card-inner rounded-xl px-3.5 py-3 text-xs text-white/65">
+                Nu există partide de încărcare/descărcare alocate curent pentru {activeTrailer.id}.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                {/* Încărcări (Laadlijst) */}
+                <div className="space-y-2">
+                  <div className="text-xs font-extrabold uppercase tracking-wider text-emerald-300 flex items-center justify-between">
+                    <span>Încărcări (Laadlijst)</span>
+                    <span className="tabular-nums text-[11px] text-white/60">
+                      {assignedPlanningCards.length} opriri
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {assignedPlanningCards.map((rawCard, idx) => {
+                      const c = rawCard as DriverPlanningCardMeta;
+                      const [fromStop = '—'] = c.routeLabel
+                        .split('→')
+                        .map((s) => s.trim());
+                      const hasExactPallets =
+                        typeof c.pallets === 'number' &&
+                        Number.isFinite(c.pallets) &&
+                        c.pallets > 0;
+                      const palletsCount = hasExactPallets
+                        ? Math.round(c.pallets!)
+                        : Math.max(1, Math.round(Number(c.ldm || 0) * 2.5));
+                      const palletType: DriverPalletType = c.palletType || 'Europallet';
+                      const colliCount =
+                        typeof c.colli === 'number' &&
+                        Number.isFinite(c.colli) &&
+                        c.colli > 0
+                          ? Math.round(c.colli)
+                          : null;
+                      const formatTemp = (t: number) => `${t > 0 ? `+${t}` : t}°C`;
+                      const tempLabel =
+                        typeof c.tempMin === 'number' && typeof c.tempMax === 'number'
+                          ? `${formatTemp(c.tempMin)} ... ${formatTemp(c.tempMax)}`
+                          : typeof c.tempMin === 'number'
+                            ? formatTemp(c.tempMin)
+                            : typeof c.tempMax === 'number'
+                              ? formatTemp(c.tempMax)
+                              : formatTemp(c.tempCelsius);
+                      const refCode =
+                        c.loadingRef?.trim() ||
+                        c.clientRef?.trim() ||
+                        (c.linkedLoadId || c.id).toUpperCase();
+
+                      return (
+                        <div
+                          key={`load-${c.id}`}
+                          className="tahoe-card-inner rounded-2xl p-3 border border-emerald-500/25 space-y-1.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="text-xs font-extrabold text-white">
+                              #{idx + 1} · {fromStop} — {c.clientName}
+                            </span>
+                            <span className="text-[10.5px] font-bold text-emerald-300 tabular-nums">
+                              {c.isoDate ? `${c.isoDate} · ` : ''}
+                              {c.hourSlot}
+                            </span>
+                          </div>
+                          <div className="text-xs text-white/80 font-medium">
+                            {c.pickupAddress?.trim() || `Adresă încărcare: ${fromStop}`}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-bold pt-0.5">
+                            <span className="px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-white tabular-nums">
+                              Ref: {refCode}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-200 tabular-nums">
+                              {hasExactPallets ? '' : '~'}
+                              {palletsCount} {palletType}
+                              {colliCount !== null ? ` · ${colliCount} colli` : ''}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-[#0A84FF]/15 border border-[#0A84FF]/30 text-[#64D2FF] tabular-nums">
+                              {tempLabel}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-white/10 text-white/85 tabular-nums">
+                              {c.ldm.toFixed(1)} LDM · {c.weightTons.toFixed(1)} T
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-white/10 text-white/85">
+                              {c.stackable === false ? 'Nestivuibil' : 'Stivuibil'}
+                            </span>
+                            {typeof c.palletExchange === 'boolean' && (
+                              <span className="px-2 py-0.5 rounded-full bg-white/10 text-white/85">
+                                Schimb paleți: {c.palletExchange ? 'DA' : 'NU'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Descărcări (Loslijst) */}
+                <div className="space-y-2">
+                  <div className="text-xs font-extrabold uppercase tracking-wider text-[#64D2FF] flex items-center justify-between">
+                    <span>Descărcări (Loslijst)</span>
+                    <span className="tabular-nums text-[11px] text-white/60">
+                      {assignedPlanningCards.length} opriri
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {assignedPlanningCards.map((rawCard, idx) => {
+                      const c = rawCard as DriverPlanningCardMeta;
+                      const stops = c.routeLabel.split('→').map((s) => s.trim());
+                      const toStop = stops[stops.length - 1] || '—';
+                      const hasExactPallets =
+                        typeof c.pallets === 'number' &&
+                        Number.isFinite(c.pallets) &&
+                        c.pallets > 0;
+                      const palletsCount = hasExactPallets
+                        ? Math.round(c.pallets!)
+                        : Math.max(1, Math.round(Number(c.ldm || 0) * 2.5));
+                      const palletType: DriverPalletType = c.palletType || 'Europallet';
+                      const colliCount =
+                        typeof c.colli === 'number' &&
+                        Number.isFinite(c.colli) &&
+                        c.colli > 0
+                          ? Math.round(c.colli)
+                          : null;
+                      const formatTemp = (t: number) => `${t > 0 ? `+${t}` : t}°C`;
+                      const tempLabel =
+                        typeof c.tempMin === 'number' && typeof c.tempMax === 'number'
+                          ? `${formatTemp(c.tempMin)} ... ${formatTemp(c.tempMax)}`
+                          : typeof c.tempMin === 'number'
+                            ? formatTemp(c.tempMin)
+                            : typeof c.tempMax === 'number'
+                              ? formatTemp(c.tempMax)
+                              : formatTemp(c.tempCelsius);
+                      const refCode =
+                        c.deliveryRef?.trim() ||
+                        c.clientRef?.trim() ||
+                        (c.linkedLoadId || c.id).toUpperCase();
+
+                      return (
+                        <div
+                          key={`unload-${c.id}`}
+                          className="tahoe-card-inner rounded-2xl p-3 border border-[#0A84FF]/25 space-y-1.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="text-xs font-extrabold text-white">
+                              #{idx + 1} · {toStop} — {c.clientName}
+                            </span>
+                            <span
+                              className={`text-[10.5px] font-bold ${
+                                c.completed ? 'text-[#30D158]' : 'text-[#64D2FF]'
+                              }`}
+                            >
+                              {c.completed ? 'Descărcat' : `Programat · ${c.kmDist}`}
+                            </span>
+                          </div>
+                          <div className="text-xs text-white/80 font-medium">
+                            {c.deliveryAddress?.trim() || `Adresă descărcare: ${toStop}`}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-bold pt-0.5">
+                            <span className="px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-white tabular-nums">
+                              Ref: {refCode}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-[#0A84FF]/15 border border-[#0A84FF]/30 text-[#64D2FF] tabular-nums">
+                              {hasExactPallets ? '' : '~'}
+                              {palletsCount} {palletType}
+                              {colliCount !== null ? ` · ${colliCount} colli` : ''}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-white/10 text-white/85 tabular-nums">
+                              {tempLabel}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-white/10 text-white/85">
+                              {c.stackable === false ? 'Nestivuibil' : 'Stivuibil'}
+                            </span>
+                            {typeof c.palletExchange === 'boolean' && (
+                              <span className="px-2 py-0.5 rounded-full bg-white/10 text-white/85">
+                                Schimb paleți: {c.palletExchange ? 'DA' : 'NU'}
+                              </span>
+                            )}
+                            {c.crossingInfo?.trim() && (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-200">
+                                Crossing: {c.crossingInfo.trim()}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Interactive 8-Point Pre-Trip Trailer Check + Seal Number (persisted in localStorage per tenantId:trailerId) */}
+          <div
+            data-testid="driver-pretrip-card"
+            className="tahoe-glass rounded-[22px] p-4 sm:p-5 border border-white/15 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+              <div className="flex items-center gap-2">
+                <ClipboardCheck className="w-4 h-4 text-[#30D158] shrink-0" />
+                <div>
+                  <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-[#30D158]">
+                    PRE-TRIP CHECKLIST · 8 PUNCTE SEMIREMORCĂ
+                  </span>
+                  <h2 className="text-sm sm:text-base font-bold text-white">
+                    Verificare 8 Puncte Semiremorcă (Pre-Trip) + Nr. Sigiliu
+                  </h2>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold tabular-nums border ${
+                    preTripCheckedCount === PRE_TRIP_8_POINTS.length
+                      ? 'bg-[#30D158]/20 border-[#30D158]/40 text-[#30D158]'
+                      : 'bg-white/10 border-white/15 text-white/80'
+                  }`}
+                >
+                  {preTripCheckedCount}/8 verificate
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const allChecked = preTripCheckedCount === PRE_TRIP_8_POINTS.length;
+                    updatePreTripState((prev) => ({
+                      ...prev,
+                      checks: PRE_TRIP_8_POINTS.reduce(
+                        (acc, pt) => {
+                          acc[pt.key] = !allChecked;
+                          return acc;
+                        },
+                        {} as Record<PreTripPointKey, boolean>
+                      ),
+                    }));
+                  }}
+                  className="min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1 rounded-full tahoe-btn-secondary text-[11px] font-bold text-white cursor-pointer"
+                >
+                  {preTripCheckedCount === PRE_TRIP_8_POINTS.length
+                    ? 'Resetează'
+                    : 'Bifează toate 8'}
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              {PRE_TRIP_8_POINTS.map((pt) => {
+                const checked = Boolean(preTripState.checks[pt.key]);
+                return (
+                  <label
+                    key={pt.key}
+                    className={`min-h-[44px] flex items-center gap-2.5 px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer transition ${
+                      checked
+                        ? 'bg-[#30D158]/15 border-[#30D158]/40 text-white'
+                        : 'tahoe-card-inner border-white/12 text-white/80 hover:border-white/25'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        const nextVal = e.target.checked;
+                        updatePreTripState((prev) => ({
+                          ...prev,
+                          checks: {
+                            ...prev.checks,
+                            [pt.key]: nextVal,
+                          },
+                        }));
+                      }}
+                      className="w-4 h-4 accent-[#30D158] rounded cursor-pointer shrink-0"
+                    />
+                    <span className="leading-snug">{pt.label}</span>
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex items-center gap-2 flex-1 min-w-[220px] max-w-md">
+                <Lock className="w-4 h-4 text-[#FF9F0A] shrink-0" />
+                <label
+                  htmlFor="driver-pretrip-seal-input"
+                  className="text-xs font-bold text-white/85 whitespace-nowrap"
+                >
+                  Nr. Sigiliu:
+                </label>
+                <input
+                  id="driver-pretrip-seal-input"
+                  type="text"
+                  value={preTripState.sealNumber}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    updatePreTripState((prev) => ({
+                      ...prev,
+                      sealNumber: val,
+                    }));
+                  }}
+                  placeholder={adminInfo.sealNumber}
+                  className="flex-1 min-w-0 tahoe-card-inner rounded-full px-3.5 py-1.5 text-xs font-bold text-white placeholder-white/40 border border-white/15 focus:outline-none focus:border-[#0A84FF] tabular-nums"
+                />
+              </div>
+              <span className="text-[11px] text-white/55">
+                Salvat local automat pentru {activeTrailer.id}
+              </span>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* ROW 2B: BONURI BENZINĂ / MOTORINĂ & FACTURI CHELTUIELI CURSĂ (ATAȘARE POZĂ / DOCUMENT PDF) */}
@@ -1655,7 +2187,7 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
                 }}
                 className={`tps-nav-tab-btn tps-mobile-tab-item flex-1 min-w-0 min-h-[48px] flex flex-col items-center justify-center py-1 px-0.5 rounded-2xl border cursor-pointer ${
                   isActive
-                    ? 'bg-[#007AFF] border-[#007AFF] text-white shadow-sm shadow-[#007AFF]/35'
+                    ? 'tps-sidebar-item-active'
                     : 'border-transparent text-white/70 hover:text-white'
                 }`}
               >
@@ -1666,7 +2198,7 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
                       aria-hidden="true"
                       className={`tps-mobile-tab-badge absolute -top-1.5 -right-2.5 min-w-[14px] h-[14px] px-1 rounded-full text-[8.5px] font-extrabold tabular-nums leading-none flex items-center justify-center ${
                         isActive
-                          ? 'bg-white text-[#007AFF]'
+                          ? 'bg-[#007AFF] text-white'
                           : 'bg-[#FF9F0A] text-[#080d1a]'
                       }`}
                     >
@@ -1674,7 +2206,7 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
                     </span>
                   )}
                 </span>
-                <span className="text-[9.5px] sm:text-[10.5px] font-semibold mt-0.5 leading-tight tracking-[-0.015em] whitespace-nowrap max-w-full">
+                <span className="tps-sidebar-title text-[9.5px] sm:text-[10.5px] font-semibold mt-0.5 leading-tight tracking-[-0.015em] whitespace-nowrap max-w-full">
                   {tab.mobileLabel}
                 </span>
               </button>

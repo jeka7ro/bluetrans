@@ -363,7 +363,7 @@ export const PublicClientOfferView: React.FC<PublicClientOfferViewProps> = ({
                 )}
 
                 {submitError && (
-                  <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-200 font-semibold">
+                  <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-300 font-semibold">
                     {submitError}
                   </div>
                 )}

@@ -4,10 +4,10 @@ import {
   Truck,
   Search,
   ShieldCheck,
+  AlertTriangle,
   Gauge,
   Wrench,
   ThermometerSnowflake,
-  Sparkles,
   CheckCircle2,
   Palette,
   FileCheck2,
@@ -19,8 +19,10 @@ import {
   Navigation,
   Edit3,
   Layers,
+  Rows3,
   X,
 } from 'lucide-react';
+import { BtsPriorityTargetIcon } from './BlueTransIcons';
 import { TrailerUnit } from '../data/mockData';
 import { ExtendedFleetTechRecord } from './TmsOperationsView';
 import { EuroRoPlate } from './EuroRoPlate';
@@ -2755,24 +2757,7 @@ export const VehicleStudioRender: React.FC<{
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <span
-            className="inline-flex items-stretch rounded-[4px] overflow-hidden border border-slate-500 shadow-xs h-[20px]"
-            style={{ backgroundColor: '#ffffff' }}
-          >
-            <span
-              className="flex flex-col items-center justify-center bg-[#003399] font-extrabold leading-none px-1 text-[6px]"
-              style={{ backgroundColor: '#003399', color: '#ffffff' }}
-            >
-              <span style={{ color: '#ffcc00', fontSize: '5.5px' }}>★</span>
-              <span>RO</span>
-            </span>
-            <span
-              className="flex items-center font-black tracking-wider px-2 text-[11px]"
-              style={{ backgroundColor: '#ffffff', color: '#0f172a' }}
-            >
-              {plateNumber}
-            </span>
-          </span>
+          <EuroRoPlate plate={plateNumber} size="md" />
           {showCoupledRoadTrain &&
             partnerPlateNumber &&
             partnerPlateNumber !== plateNumber && (
@@ -2780,24 +2765,7 @@ export const VehicleStudioRender: React.FC<{
                 <span className="font-black text-xs" style={{ color: '#e2e8f0' }}>
                   +
                 </span>
-                <span
-                  className="inline-flex items-stretch rounded-[4px] overflow-hidden border border-slate-500 shadow-xs h-[20px]"
-                  style={{ backgroundColor: '#ffffff' }}
-                >
-                  <span
-                    className="flex flex-col items-center justify-center bg-[#003399] font-extrabold leading-none px-1 text-[6px]"
-                    style={{ backgroundColor: '#003399', color: '#ffffff' }}
-                  >
-                    <span style={{ color: '#ffcc00', fontSize: '5.5px' }}>★</span>
-                    <span>RO</span>
-                  </span>
-                  <span
-                    className="flex items-center font-black tracking-wider px-2 text-[11px]"
-                    style={{ backgroundColor: '#ffffff', color: '#0f172a' }}
-                  >
-                    {partnerPlateNumber}
-                  </span>
-                </span>
+                <EuroRoPlate plate={partnerPlateNumber} size="md" />
               </>
             )}
         </div>
@@ -2851,7 +2819,7 @@ export const VinLookupWidget: React.FC<{
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b border-white/10 pb-3.5">
         <div>
           <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#64D2FF] flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-[#0A84FF]" />
+            <BtsPriorityTargetIcon className="w-4 h-4 text-[#0A84FF]" />
             DECODOR SERIE ȘASIU (VIN ISO 3779) · MODEL, CULOARE, ASIGURĂRI & LEASING DIN FLOTA REALĂ
           </span>
           <h2 className="text-base sm:text-lg font-extrabold text-white mt-0.5">
@@ -3317,6 +3285,17 @@ export const VehicleDossierModal: React.FC<{
     }
   }, [activeTab]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (e.defaultPrevented || pdfViewerTarget || document.querySelector('dialog[open]')) return;
+      e.preventDefault();
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, pdfViewerTarget]);
+
   if (!trailer || !draftTech || !draftVinPair) return null;
 
   const isCarSingle = customItem?.kind === 'car';
@@ -3448,6 +3427,9 @@ export const VehicleDossierModal: React.FC<{
       className="modal-backdrop-lock fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overscroll-contain"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Dosar tehnic ${draftTech.tractorPlate}`}
         onClick={(e) => e.stopPropagation()}
         className="tahoe-glass-elevated rounded-[28px] w-[min(96vw,1024px)] h-[min(91dvh,845px)] p-3 sm:p-6 flex flex-col gap-3.5 shadow-2xl border border-white/20 overflow-clip"
       >
@@ -3455,7 +3437,7 @@ export const VehicleDossierModal: React.FC<{
         <div className="shrink-0 flex flex-nowrap items-start justify-between gap-3 border-b border-white/15 pb-3.5">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-extrabold uppercase tracking-wider bg-[#0A84FF]/20 text-[#64D2FF] border border-[#0A84FF]/40">
+              <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-extrabold uppercase tracking-wider bg-white/8 text-white/75 border border-white/15">
                 {isCarSingle
                   ? 'DOSAR TEHNIC COMPLET AUTOTURISM FLOTĂ M1 (CONFORM CIV RAR & VIN)'
                   : isExpressSingle
@@ -4276,9 +4258,9 @@ export const VehicleDossierModal: React.FC<{
                           subtitle: `${decodedTrailer.modelName} (${decodedTrailer.modelYear})`,
                         })
                       }
-                      className="flex-1 min-w-0 px-2.5 py-1 rounded-full bg-[#30D158]/15 hover:bg-[#30D158]/25 border border-[#30D158]/35 text-[10.5px] font-extrabold text-[#30D158] flex items-center justify-center gap-1 cursor-pointer transition"
+                      className="flex-1 min-w-0 px-2.5 py-1 rounded-full tahoe-btn-secondary text-[10.5px] font-extrabold text-white/90 hover:text-white flex items-center justify-center gap-1 cursor-pointer transition"
                     >
-                      <FileText className="w-3.5 h-3.5 shrink-0" />
+                      <FileText className="w-3.5 h-3.5 shrink-0 text-[#64D2FF]" />
                       <span className="truncate">CIV {activeTrailerPlate}</span>
                     </button>
                   )}
@@ -6873,6 +6855,26 @@ export const MasinileMeleFleetBoard: React.FC<{
   } | null>(null);
   const [docModalDraftIso, setDocModalDraftIso] = useState<string>('');
 
+  useEffect(() => {
+    if (!activeDocModal && !showBulkEditModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (e.defaultPrevented || document.querySelector('dialog[open]')) return;
+      if (showImportModal || showBulkDeleteModal) return;
+      if (activeDocModal) {
+        e.preventDefault();
+        setActiveDocModal(null);
+        return;
+      }
+      if (showBulkEditModal) {
+        e.preventDefault();
+        setShowBulkEditModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeDocModal, showBulkEditModal, showImportModal, showBulkDeleteModal]);
+
   const handleOpenDocModal = (item: MasinileMeleItem, docType: FleetDocType) => {
     setDocModalDraftIso(getDocIsoForFleetItem(item, docType));
     setActiveDocModal({ item, docType });
@@ -7441,7 +7443,7 @@ export const MasinileMeleFleetBoard: React.FC<{
                                 initialMode: 'add',
                               });
                             }}
-                            className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-400 text-xs font-black cursor-pointer transition"
+                            className="inline-flex items-center justify-center w-5 h-5 rounded-full tahoe-btn-secondary border border-white/15 text-white/85 hover:text-white text-xs font-black cursor-pointer transition"
                             title={`Adaugă document nou (Talon, RCA, CASCO, ITP...) pentru ${item.plate}`}
                             aria-label={`Adaugă document nou pentru ${item.plate}`}
                           >
@@ -7498,28 +7500,20 @@ export const MasinileMeleFleetBoard: React.FC<{
                 onClick={() =>
                   setFilterKind((prev) => (prev === 'with_pdf' ? 'all' : 'with_pdf'))
                 }
-                className={`px-2.5 sm:px-3 py-1 rounded-full border text-[11px] sm:text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition tabular-nums shrink-0 ${
+                className={`px-2.5 sm:px-3 py-1 rounded-full text-[11px] sm:text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition tabular-nums shrink-0 ${
                   filterKind === 'with_pdf'
-                    ? 'bg-[#0A84FF] border-[#0A84FF]'
-                    : 'bg-[#0A84FF]/12 border-[#0A84FF]/35 text-[#0A84FF] hover:bg-[#0A84FF]/20'
+                    ? 'tahoe-btn-primary text-white'
+                    : 'tahoe-btn-secondary border border-white/15 text-white/85 hover:text-white'
                 }`}
-                style={filterKind === 'with_pdf' ? { color: '#ffffff' } : undefined}
                 title="Filtrează doar vehiculele care au acte scanate atașate (CIV, Talon, RCA, CASCO, ITP...)"
               >
                 <FileCheck2
-                  className="w-3.5 h-3.5 shrink-0"
-                  style={filterKind === 'with_pdf' ? { color: '#ffffff' } : undefined}
+                  className={`w-3.5 h-3.5 shrink-0 ${filterKind === 'with_pdf' ? 'text-white' : 'text-[#0A84FF]'}`}
                 />
-                <span
-                  className="sm:hidden"
-                  style={filterKind === 'with_pdf' ? { color: '#ffffff' } : undefined}
-                >
+                <span className="sm:hidden">
                   {pdfCatalog.length} acte
                 </span>
-                <span
-                  className="hidden sm:inline"
-                  style={filterKind === 'with_pdf' ? { color: '#ffffff' } : undefined}
-                >
+                <span className="hidden sm:inline">
                   {pdfCatalog.length} acte atașate (CIV · Talon · RCA)
                 </span>
               </button>
@@ -7554,10 +7548,10 @@ export const MasinileMeleFleetBoard: React.FC<{
               aria-label="Ordine sortare flotă"
               className="min-w-0 w-full sm:w-auto tahoe-card-inner rounded-full px-3 sm:px-4 py-2 sm:py-2.5 text-[11px] sm:text-xs font-bold text-white border border-white/15 cursor-pointer truncate"
             >
-              <option value="default">⇅ Sortează: Implicit</option>
-              <option value="rca">⇅ Expirare RCA (Urgent)</option>
-              <option value="plate">⇅ Număr (A–Z)</option>
-              <option value="year">⇅ An (Nou → Vechi)</option>
+              <option value="default">Sortează: Implicit</option>
+              <option value="rca">Expirare RCA (Urgent)</option>
+              <option value="plate">Număr (A–Z)</option>
+              <option value="year">An (Nou → Vechi)</option>
             </select>
 
             <select
@@ -7588,14 +7582,16 @@ export const MasinileMeleFleetBoard: React.FC<{
           <div className="flex flex-wrap items-center justify-between gap-2 w-full sm:contents">
             <button
               type="button"
+              aria-pressed={compactMode}
               onClick={() => setCompactMode((p) => !p)}
-              className={`px-3.5 sm:px-4 py-1.5 sm:py-2.5 rounded-full text-[11px] sm:text-xs font-bold border transition cursor-pointer shrink-0 ${
+              className={`px-3.5 sm:px-4 py-1.5 sm:py-2.5 rounded-full text-[11px] sm:text-xs font-semibold border transition cursor-pointer shrink-0 inline-flex items-center gap-1.5 ${
                 compactMode
-                  ? 'bg-[#0A84FF] text-white border-[#0A84FF]'
+                  ? 'bg-[#0A84FF]/15 text-[#0A84FF] border-[#0A84FF]/35'
                   : 'tahoe-card-inner text-white border-white/15'
               }`}
             >
-              ▤ Compact
+              <Rows3 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Compact</span>
             </button>
 
             <ViewModeToggle
@@ -7738,13 +7734,7 @@ export const MasinileMeleFleetBoard: React.FC<{
                         </span>
                       )}
                       {item.companyName && (
-                        <span
-                          className={`px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border ${
-                            item.companyName === 'SCANDEXPRES'
-                              ? 'bg-purple-500/15 border-purple-500/35 text-purple-300'
-                              : 'bg-[#0A84FF]/15 border-[#0A84FF]/35 text-[#64D2FF]'
-                          }`}
-                        >
+                        <span className="px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border bg-white/10 border-white/15 text-white/80">
                           {item.companyName}
                         </span>
                       )}
@@ -7765,10 +7755,7 @@ export const MasinileMeleFleetBoard: React.FC<{
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                      <span
-                        className="px-2.5 py-0.5 rounded-full text-xs font-extrabold tabular-nums"
-                        style={{ backgroundColor: '#e0f2fe', color: '#0369a1' }}
-                      >
+                      <span className="px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15 text-white/85 text-xs font-extrabold tabular-nums">
                         {autoYear}
                       </span>
                       <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-white/70">
@@ -7822,7 +7809,7 @@ export const MasinileMeleFleetBoard: React.FC<{
                               initialMode: 'add',
                             });
                           }}
-                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-[10.5px] font-extrabold text-emerald-400 cursor-pointer transition"
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full tahoe-btn-secondary border border-white/15 text-[10.5px] font-extrabold text-white/85 hover:text-white cursor-pointer transition"
                           title={`Adaugă Talon, RCA, CASCO, CMR, ITP sau alt act pentru ${item.plate}`}
                         >
                           <FilePlus2 className="w-3 h-3 shrink-0" />
@@ -7881,6 +7868,19 @@ export const MasinileMeleFleetBoard: React.FC<{
         const rows = getFleetDocRows(previewItem, docType);
         const initialIso = getDocIsoForFleetItem(item, docType);
         const hasDateChanged = docModalDraftIso !== initialIso;
+        const isExpiredTone = info.color === FLEET_COLOR_EXPIRED;
+        const isWarnTone = info.color === FLEET_COLOR_WARN;
+        const isNeutralTone = info.color === FLEET_COLOR_NEUTRAL;
+        const isInfoTone = info.color === FLEET_COLOR_INFO;
+        const docHeaderIconClass = isExpiredTone
+          ? 'bg-rose-500/15 border border-rose-500/35 text-rose-400'
+          : isWarnTone
+            ? 'bg-[#FF9F0A]/15 border border-[#FF9F0A]/35 text-[#FF9F0A]'
+            : isNeutralTone
+              ? 'bg-white/10 border border-white/15 text-white/75'
+              : isInfoTone
+                ? 'bg-[#0A84FF]/15 border border-[#0A84FF]/35 text-[#64D2FF]'
+                : 'bg-[#30D158]/15 border border-[#30D158]/35 text-[#30D158]';
 
         return (
           <div
@@ -7888,16 +7888,22 @@ export const MasinileMeleFleetBoard: React.FC<{
             className="modal-backdrop-lock fixed inset-0 z-[9999] bg-black/65 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
           >
             <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`${FLEET_DOC_TITLES[docType]} — ${item.plate}`}
               onClick={(e) => e.stopPropagation()}
               className="tahoe-glass-elevated rounded-[28px] max-w-md w-full p-6 space-y-4 shadow-2xl border border-white/20 max-h-[92vh] overflow-y-auto overscroll-contain"
             >
               <div className="flex flex-nowrap items-start justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
                   <div
-                    className="w-11 h-11 rounded-2xl flex items-center justify-center font-black shrink-0"
-                    style={{ backgroundColor: '#dcfce7', color: '#15803d' }}
+                    className={`w-11 h-11 rounded-2xl flex items-center justify-center font-black shrink-0 ${docHeaderIconClass}`}
                   >
-                    <ShieldCheck className="w-6 h-6" />
+                    {isExpiredTone || isWarnTone ? (
+                      <AlertTriangle className="w-6 h-6" aria-hidden="true" />
+                    ) : (
+                      <ShieldCheck className="w-6 h-6" aria-hidden="true" />
+                    )}
                   </div>
                   <div className="min-w-0">
                     <h3 className="text-lg font-black text-white truncate">{FLEET_DOC_TITLES[docType]}</h3>
@@ -8018,11 +8024,10 @@ export const MasinileMeleFleetBoard: React.FC<{
                             initialUploadKind: docType,
                           });
                         }}
-                        className="w-full py-3 px-4 rounded-full bg-emerald-600 hover:brightness-110 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer transition shadow-sm"
-                        style={{ color: '#ffffff' }}
+                        className="w-full py-3 px-4 rounded-full tahoe-btn-primary text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer transition shadow-sm text-white"
                       >
-                        <FilePlus2 className="w-4 h-4" style={{ color: '#ffffff' }} />
-                        <span style={{ color: '#ffffff' }}>
+                        <FilePlus2 className="w-4 h-4" />
+                        <span>
                           + Atașează polița {docType} (PDF / Poză) — {item.plate}
                         </span>
                       </button>

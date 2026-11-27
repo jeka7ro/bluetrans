@@ -248,12 +248,145 @@ const EUROPEAN_STATION_SEEDS: StationSeed[] = [
 ];
 
 const WEATHER_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const WEATHER_BACKOFF_MS = 4 * 60 * 1000; // 4-minute cooldown on Open-Meteo 429/network errors
 const RADAR_TTL_MS = 10 * 60 * 1000; // 10 minutes (zero request burst)
+const WEATHER_CACHE_STORAGE_KEY = 'bluetrans_open_meteo_cache_v1';
+const WEATHER_BACKOFF_STORAGE_KEY = 'bluetrans_open_meteo_backoff_until_v1';
 
 let liveWeatherSnapshotCache: LiveEuropeanWeatherSnapshot | null = null;
+let liveWeatherBackoffUntilMs = 0;
 let liveWeatherInFlight: Promise<LiveEuropeanWeatherSnapshot | null> | null = null;
 const weatherSubscribers = new Set<(snap: LiveEuropeanWeatherSnapshot) => void>();
 let weatherRefreshInterval: ReturnType<typeof setInterval> | null = null;
+
+function readPersistedWeatherCache(): LiveEuropeanWeatherSnapshot | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(WEATHER_CACHE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LiveEuropeanWeatherSnapshot>;
+    if (
+      !parsed ||
+      typeof parsed.fetchedAtMs !== 'number' ||
+      parsed.fetchedAtMs <= 0 ||
+      !Array.isArray(parsed.stations) ||
+      parsed.stations.length === 0
+    ) {
+      return null;
+    }
+    const byId: Record<string, LiveWeatherStation> = {};
+    for (const st of parsed.stations) {
+      if (st?.id) byId[st.id] = st;
+    }
+    return {
+      fetchedAtMs: parsed.fetchedAtMs,
+      radarTimestampUnix:
+        typeof parsed.radarTimestampUnix === 'number' ? parsed.radarTimestampUnix : null,
+      stations: parsed.stations,
+      byId,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function persistWeatherCache(snapshot: LiveEuropeanWeatherSnapshot): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (snapshot.fetchedAtMs <= 0) return;
+    window.localStorage.setItem(WEATHER_CACHE_STORAGE_KEY, JSON.stringify(snapshot));
+  } catch {
+    // ignore quota / storage errors
+  }
+}
+
+function getWeatherBackoffUntil(): number {
+  if (liveWeatherBackoffUntilMs > Date.now()) {
+    return liveWeatherBackoffUntilMs;
+  }
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return 0;
+    const raw = window.localStorage.getItem(WEATHER_BACKOFF_STORAGE_KEY);
+    const parsed = raw ? Number(raw) : 0;
+    if (Number.isFinite(parsed) && parsed > liveWeatherBackoffUntilMs) {
+      liveWeatherBackoffUntilMs = parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return liveWeatherBackoffUntilMs;
+}
+
+function setWeatherBackoffUntil(untilMs: number): void {
+  liveWeatherBackoffUntilMs = untilMs;
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (untilMs <= Date.now()) {
+      window.localStorage.removeItem(WEATHER_BACKOFF_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(WEATHER_BACKOFF_STORAGE_KEY, String(untilMs));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function buildOfflineCorridorBaselineSnapshot(): LiveEuropeanWeatherSnapshot {
+  const stations: LiveWeatherStation[] = [];
+  const byId: Record<string, LiveWeatherStation> = {};
+
+  for (const seed of EUROPEAN_STATION_SEEDS) {
+    const tempC = Math.round(4 + (54 - seed.lat) * 0.45);
+    const windSpeedKmh = seed.lng < 14 && seed.lat > 51 ? 21 : 12;
+    const cloudCoverPct = seed.lat >= 50 || seed.lng < 12 ? 62 : 20;
+    const weatherCode = cloudCoverPct >= 40 ? 2 : 0;
+    const mapped = mapWmoCodeToWeather(weatherCode, windSpeedKmh, 0, 0, 0, 0, cloudCoverPct);
+
+    const station: LiveWeatherStation = {
+      id: seed.id,
+      city: seed.city,
+      lat: seed.lat,
+      lng: seed.lng,
+      pillAnchor: seed.pillAnchor,
+      minZoomForPill: seed.minZoomForPill,
+      tempC,
+      precipitationMm: 0,
+      rainMm: 0,
+      showersMm: 0,
+      snowfallCm: 0,
+      cloudCoverPct,
+      weatherCode,
+      weatherType: mapped.weatherType,
+      weatherDescRo: mapped.weatherDescRo,
+      windSpeedKmh,
+      windDirDeg: 255,
+      observedAt: '',
+    };
+    stations.push(station);
+    byId[station.id] = station;
+  }
+
+  return {
+    // fetchedAtMs = 0 keeps fallback eligible for immediate live Open-Meteo refresh once backoff ends
+    fetchedAtMs: 0,
+    radarTimestampUnix: rainViewerLatestCache?.radarTimestampUnix ?? null,
+    stations,
+    byId,
+  };
+}
+
+function notifyWeatherSubscribers(snapshot: LiveEuropeanWeatherSnapshot): void {
+  weatherSubscribers.forEach((cb) => cb(snapshot));
+}
+
+function resolveCachedOrBaselineWeather(): LiveEuropeanWeatherSnapshot {
+  const cached = getCachedLiveEuropeanWeather();
+  if (cached) return cached;
+  const baseline = buildOfflineCorridorBaselineSnapshot();
+  liveWeatherSnapshotCache = baseline;
+  notifyWeatherSubscribers(baseline);
+  return baseline;
+}
 
 function normalizeCityToken(value: string): string {
   return value
@@ -380,12 +513,17 @@ export function mapWmoCodeToWeather(
 export async function fetchLiveEuropeanWeather(
   force = false
 ): Promise<LiveEuropeanWeatherSnapshot | null> {
+  const cached = getCachedLiveEuropeanWeather();
   if (
     !force &&
-    liveWeatherSnapshotCache &&
-    Date.now() - liveWeatherSnapshotCache.fetchedAtMs < WEATHER_TTL_MS
+    cached &&
+    cached.fetchedAtMs > 0 &&
+    Date.now() - cached.fetchedAtMs < WEATHER_TTL_MS
   ) {
-    return liveWeatherSnapshotCache;
+    return cached;
+  }
+  if (Date.now() < getWeatherBackoffUntil()) {
+    return resolveCachedOrBaselineWeather();
   }
   if (liveWeatherInFlight) {
     return liveWeatherInFlight;
@@ -395,14 +533,39 @@ export async function fetchLiveEuropeanWeather(
     try {
       const lats = EUROPEAN_STATION_SEEDS.map((s) => s.lat.toFixed(4)).join(',');
       const lngs = EUROPEAN_STATION_SEEDS.map((s) => s.lng.toFixed(4)).join(',');
-      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lngs}&current=temperature_2m,precipitation,rain,showers,snowfall,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m&wind_speed_unit=kmh&timezone=auto`;
+      const proxyUrl = `/api/public/weather-europe?latitude=${lats}&longitude=${lngs}`;
+      const directUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lngs}&current=temperature_2m,precipitation,rain,showers,snowfall,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m&wind_speed_unit=kmh&timezone=auto`;
 
-      const res = await fetch(url);
-      if (!res.ok) return liveWeatherSnapshotCache;
-      const payload = await res.json();
+      let payload: unknown = null;
+      const proxyRes = await fetch(proxyUrl);
+      const proxyCt = proxyRes.headers.get('content-type') || '';
+      if (proxyRes.ok && proxyCt.includes('application/json')) {
+        const proxyData = (await proxyRes.json()) as {
+          ok?: boolean;
+          payload?: unknown;
+          throttled?: boolean;
+        };
+        if (!proxyData?.ok || !proxyData.payload) {
+          setWeatherBackoffUntil(Date.now() + WEATHER_BACKOFF_MS);
+          return resolveCachedOrBaselineWeather();
+        }
+        payload = proxyData.payload;
+      } else {
+        const res = await fetch(directUrl);
+        if (!res.ok) {
+          const retryAfterSec = Number(res.headers.get('retry-after') || '0');
+          const backoffDelay =
+            res.status === 429 && Number.isFinite(retryAfterSec) && retryAfterSec > 0
+              ? Math.min(Math.max(retryAfterSec * 1000, WEATHER_BACKOFF_MS), 15 * 60 * 1000)
+              : WEATHER_BACKOFF_MS;
+          setWeatherBackoffUntil(Date.now() + backoffDelay);
+          return resolveCachedOrBaselineWeather();
+        }
+        payload = await res.json();
+      }
       const list: unknown[] = Array.isArray(payload) ? payload : [payload];
       if (list.length !== EUROPEAN_STATION_SEEDS.length) {
-        return liveWeatherSnapshotCache;
+        return resolveCachedOrBaselineWeather();
       }
 
       const stations: LiveWeatherStation[] = [];
@@ -475,7 +638,7 @@ export async function fetchLiveEuropeanWeather(
         byId[station.id] = station;
       }
 
-      if (stations.length === 0) return liveWeatherSnapshotCache;
+      if (stations.length === 0) return resolveCachedOrBaselineWeather();
 
       const snapshot: LiveEuropeanWeatherSnapshot = {
         fetchedAtMs: Date.now(),
@@ -483,11 +646,14 @@ export async function fetchLiveEuropeanWeather(
         stations,
         byId,
       };
+      setWeatherBackoffUntil(0);
       liveWeatherSnapshotCache = snapshot;
-      weatherSubscribers.forEach((cb) => cb(snapshot));
+      persistWeatherCache(snapshot);
+      notifyWeatherSubscribers(snapshot);
       return snapshot;
     } catch {
-      return liveWeatherSnapshotCache;
+      setWeatherBackoffUntil(Date.now() + WEATHER_BACKOFF_MS);
+      return resolveCachedOrBaselineWeather();
     } finally {
       liveWeatherInFlight = null;
     }
@@ -497,15 +663,24 @@ export async function fetchLiveEuropeanWeather(
 }
 
 export function getCachedLiveEuropeanWeather(): LiveEuropeanWeatherSnapshot | null {
-  return liveWeatherSnapshotCache;
+  if (liveWeatherSnapshotCache) {
+    return liveWeatherSnapshotCache;
+  }
+  const persisted = readPersistedWeatherCache();
+  if (persisted) {
+    liveWeatherSnapshotCache = persisted;
+    return persisted;
+  }
+  return null;
 }
 
 export function subscribeLiveEuropeanWeather(
   callback: (snapshot: LiveEuropeanWeatherSnapshot) => void
 ): () => void {
   weatherSubscribers.add(callback);
-  if (liveWeatherSnapshotCache) {
-    callback(liveWeatherSnapshotCache);
+  const cached = getCachedLiveEuropeanWeather();
+  if (cached) {
+    callback(cached);
   }
   void fetchLiveEuropeanWeather(false);
 

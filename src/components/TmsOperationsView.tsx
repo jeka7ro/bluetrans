@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { EuroRoPlate } from './EuroRoPlate';
 import {
   Truck,
   Users,
@@ -17,18 +18,24 @@ import {
   Wrench,
   IdCard,
   Search,
+  Send,
   X,
   Download,
   PlugZap,
   Globe2,
   KeyRound,
   RefreshCw,
+  RotateCcw,
   Mail,
   Phone,
   User,
   ArrowRight,
   Eye,
+  Check,
+  CheckCircle2,
 } from 'lucide-react';
+import { Temporal } from 'temporal-polyfill';
+import { getRomaniaZonedNow } from '../utils/romaniaTime';
 import { DemoBadge } from './DemoBadge';
 import {
   BulkActionBar,
@@ -56,7 +63,14 @@ import { downloadRoEFacturaXml } from '../utils/eFacturaXml';
 import { exportRowsToExcel } from '../utils/exportExcel';
 import { estimateHgvRoadKm } from '../utils/smartLogisticsEngine';
 import {
+  convertEurToCurrency,
+  formatCurrencyValue,
+  useEcbRates,
+} from '../utils/ecbRates';
+import {
   apiCreateTenant,
+  apiIssueSmartBillInvoice,
+  apiResetWorkspaceToProduction,
   apiSaveIntegrationConfig,
   buildDriverExpenseFileUrl,
   type DriverExpenseRecord,
@@ -64,6 +78,7 @@ import {
   type OutboxEntry,
   type PodFileRecord,
   type TenantInfo,
+  type TmsWorkspacePayload,
 } from '../data/tmsSyncClient';
 import { DriverExpensesPanel, EXPENSE_CATEGORY_META } from './DriverExpensesPanel';
 import {
@@ -90,8 +105,34 @@ import { SpreadsheetImportModal } from './SpreadsheetImportModal';
 import {
   ExpiryCalendarField,
   extractIsoDateFromText,
+  parseIsoPlainDate,
   updateExpiryInPolicyString,
 } from './ExpiryCalendarField';
+
+function getBucharestDaysUntilDoc(raw?: string): number | null {
+  const iso = extractIsoDateFromText(raw);
+  if (!iso) return null;
+  const target = parseIsoPlainDate(iso);
+  if (!target) return null;
+  try {
+    const roToday = getRomaniaZonedNow().toPlainDate();
+    const targetPlain = Temporal.PlainDate.from(
+      `${String(target.year).padStart(4, '0')}-${String(target.month).padStart(2, '0')}-${String(target.day).padStart(2, '0')}`
+    );
+    const diff = roToday.until(targetPlain, { largestUnit: 'day' });
+    return typeof diff.days === 'number' ? diff.days : null;
+  } catch {
+    return null;
+  }
+}
+
+function getDocExpiryTextClass(raw?: string): string {
+  const days = getBucharestDaysUntilDoc(raw);
+  if (days === null) return 'text-white/75';
+  if (days <= 14) return 'text-rose-400';
+  if (days <= 30) return 'text-[#FF9F0A]';
+  return 'text-[#30D158]';
+}
 
 interface TmsOperationsViewProps {
   trailers: TrailerUnit[];
@@ -102,6 +143,7 @@ interface TmsOperationsViewProps {
   activeTenant?: TenantInfo;
   tenants?: TenantInfo[];
   integrationStatus?: IntegrationStatusPayload;
+  legalProfile?: IntegrationStatusPayload['legalProfile'];
   podFiles?: PodFileRecord[];
   driverExpenses?: DriverExpenseRecord[];
   outbox?: OutboxEntry[];
@@ -133,6 +175,8 @@ interface TmsOperationsViewProps {
     status: 'Înregistrat' | 'Validat Admin'
   ) => Promise<void>;
   onDeleteDriverExpense?: (id: string) => Promise<void>;
+  productionMode?: boolean;
+  onWorkspaceReplaced?: (workspace: TmsWorkspacePayload) => void;
 }
 
 export interface ExtendedFleetTechRecord {
@@ -321,7 +365,10 @@ export interface InvoiceRecord {
   groupageBonusEur: number;
   netProfitEur: number;
   marginPct: number;
-  status: 'Achitată' | 'Emisă (Scadentă 30 zile)' | 'Gata de facturare (CMR Semnat)';
+  status: 'Achitată' | 'Emisă (Scadentă 30 zile)' | 'Gata de facturare (CMR Semnat)' | 'Emisă';
+  smartBillStatus?: 'issued_live' | 'dry_run_preview';
+  smartBillSeries?: string;
+  smartBillNumber?: string;
 }
 
 export const INITIAL_INVOICES: InvoiceRecord[] = [
@@ -393,6 +440,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
   activeTenant,
   tenants = [],
   integrationStatus,
+  legalProfile,
   podFiles = [],
   driverExpenses = [],
   outbox = [],
@@ -417,6 +465,8 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
   onScanExchanges,
   onUpdateDriverExpenseStatus,
   onDeleteDriverExpense,
+  productionMode = false,
+  onWorkspaceReplaced,
 }) => {
   const [fleetSubSection, setFleetSubSection] = useState<'fleet' | 'integrations'>(() => {
     if (fleetJumpFilter) return 'fleet';
@@ -454,6 +504,9 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     whatsappPhoneId: '',
     anafCompanyCif: '',
     anafCompanyName: '',
+    anafRegCom: '',
+    anafCompanyAddress: '',
+    anafCompanyIban: '',
   });
   const [newTenantForm, setNewTenantForm] = useState({
     name: '',
@@ -653,9 +706,25 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
   >(null);
   const [viewingInvoice, setViewingInvoice] =
     useState<InvoiceRecord | null>(null);
+  const ecbRates = useEcbRates();
   const [printableDoc, setPrintableDoc] =
     useState<PrintableTripDocData | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [isIssuingSmartBill, setIsIssuingSmartBill] = useState(false);
+  const [smartBillResult, setSmartBillResult] = useState<{
+    invoiceNo: string;
+    ok: boolean;
+    mode?: 'issued_live' | 'dry_run_preview';
+    message?: string;
+    smartBillSeries?: string;
+    smartBillNumber?: string;
+    payloadPreview?: Record<string, unknown>;
+    error?: string;
+  } | null>(null);
+  const [showProductionResetModal, setShowProductionResetModal] = useState(false);
+  const [keepClientsOnReset, setKeepClientsOnReset] = useState(true);
+  const [isResettingProduction, setIsResettingProduction] = useState(false);
+  const [productionResetError, setProductionResetError] = useState<string | null>(null);
 
   // Acțiuni în masă (Bulk Select + Bulk Edit + Bulk Delete) — Șoferi, Clienți, Facturare
   const [showBulkEditDrivers, setShowBulkEditDrivers] = useState(false);
@@ -703,6 +772,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
         showBulkDeleteClients ||
         showBulkEditInvoices ||
         showBulkDeleteInvoices ||
+        showProductionResetModal ||
         Boolean(importModalEntity)
     );
     if (anyModal) {
@@ -725,6 +795,116 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     editingClient,
     viewingInvoice,
     printableDoc,
+    showBulkEditDrivers,
+    showBulkDeleteDrivers,
+    showBulkEditClients,
+    showBulkDeleteClients,
+    showBulkEditInvoices,
+    showBulkDeleteInvoices,
+    showProductionResetModal,
+    importModalEntity,
+  ]);
+
+  // Unified Escape key handler for whichever top custom modal is open
+  useEffect(() => {
+    const anyModal = Boolean(
+      selectedDossier ||
+        editingTechRecord ||
+        editingDriver ||
+        viewingDriver ||
+        viewingClient ||
+        editingClient ||
+        viewingInvoice ||
+        printableDoc ||
+        showBulkEditDrivers ||
+        showBulkDeleteDrivers ||
+        showBulkEditClients ||
+        showBulkDeleteClients ||
+        showBulkEditInvoices ||
+        showBulkDeleteInvoices ||
+        showProductionResetModal ||
+        Boolean(importModalEntity)
+    );
+    if (!anyModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (e.defaultPrevented || document.querySelector('dialog[open]')) return;
+      if (
+        importModalEntity ||
+        showBulkDeleteDrivers ||
+        showBulkDeleteClients ||
+        showBulkDeleteInvoices
+      ) {
+        return;
+      }
+      if (showProductionResetModal) {
+        if (!isResettingProduction) setShowProductionResetModal(false);
+        return;
+      }
+      if (showBulkEditDrivers) {
+        setShowBulkEditDrivers(false);
+        return;
+      }
+      if (showBulkEditClients) {
+        setShowBulkEditClients(false);
+        return;
+      }
+      if (showBulkEditInvoices) {
+        setShowBulkEditInvoices(false);
+        return;
+      }
+      if (printableDoc) {
+        setPrintableDoc(null);
+        return;
+      }
+      if (selectedDossier) {
+        setSelectedDossier(null);
+        return;
+      }
+      if (viewingInvoice) {
+        setViewingInvoice(null);
+        setSmartBillResult(null);
+        return;
+      }
+      if (editingTechRecord) {
+        setEditingTechRecord(null);
+        return;
+      }
+      if (editingDriver) {
+        setEditingDriver(null);
+        return;
+      }
+      if (viewingDriver) {
+        setViewingDriver(null);
+        return;
+      }
+      if (editingClient) {
+        setEditingClient(null);
+        return;
+      }
+      if (viewingClient) {
+        setViewingClient(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    selectedDossier,
+    editingTechRecord,
+    editingDriver,
+    viewingDriver,
+    viewingClient,
+    editingClient,
+    viewingInvoice,
+    printableDoc,
+    showBulkEditDrivers,
+    showBulkDeleteDrivers,
+    showBulkEditClients,
+    showBulkDeleteClients,
+    showBulkEditInvoices,
+    showBulkDeleteInvoices,
+    showProductionResetModal,
+    isResettingProduction,
     importModalEntity,
   ]);
 
@@ -766,31 +946,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     setSelectedDossier(null);
   };
 
-  const renderEuroRoPlate = (plate: string) => (
-    <span
-      className="inline-flex items-stretch rounded-[4px] overflow-hidden border border-slate-500/85 shadow-2xs shrink-0 whitespace-nowrap select-none h-[18px]"
-      style={{ backgroundColor: '#ffffff' }}
-    >
-      <span
-        className="flex flex-col items-center justify-center bg-[#003399] font-extrabold leading-none px-[3.5px] text-[6px]"
-        style={{ backgroundColor: '#003399', color: '#ffffff' }}
-      >
-        <span
-          className="euro-ro-plate-star"
-          style={{ color: '#ffcc00', fontSize: '5.5px', lineHeight: 1 }}
-        >
-          ★
-        </span>
-        <span style={{ color: '#ffffff', lineHeight: 1, marginTop: '1px' }}>RO</span>
-      </span>
-      <span
-        className="euro-ro-plate-num flex items-center font-black tracking-[0.03em] tabular-nums leading-none whitespace-nowrap px-1.5 text-[10px]"
-        style={{ backgroundColor: '#ffffff', color: '#0f172a' }}
-      >
-        {plate}
-      </span>
-    </span>
-  );
+  const renderEuroRoPlate = (plate: string) => <EuroRoPlate plate={plate} size="xs" />;
 
   const handleSaveTechRecord = (e: React.FormEvent) => {
     e.preventDefault();
@@ -863,6 +1019,181 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     setFeedback(
       `Factura ${invoiceNo} (cu anexă CMR și raport temperatură Bi-Temp) a fost generată și trimisă automat către client!`
     );
+  };
+
+  const resolvedLegalProfile = legalProfile || integrationStatus?.legalProfile;
+
+  const findMatchingClientForInvoice = (clientName: string): SavedClientRecord | undefined => {
+    const invClientLower = clientName.trim().toLowerCase();
+    if (!invClientLower) return undefined;
+    const exactOrSub = clientsList.find((c) => {
+      const cName = c.name.trim().toLowerCase();
+      return (
+        cName === invClientLower ||
+        invClientLower.includes(cName) ||
+        cName.includes(invClientLower)
+      );
+    });
+    if (exactOrSub) return exactOrSub;
+    const firstToken = invClientLower.split(/[\s+/]+/).find((w) => w.length >= 4);
+    if (!firstToken) return undefined;
+    return clientsList.find((c) => c.name.toLowerCase().includes(firstToken));
+  };
+
+  const handleIssueSmartBill = async (inv: InvoiceRecord) => {
+    if (!authToken) {
+      setSmartBillResult({
+        invoiceNo: inv.invoiceNo,
+        ok: false,
+        error: 'Autentificare necesară pentru emiterea SmartBill prin API.',
+      });
+      return;
+    }
+    setIsIssuingSmartBill(true);
+    setSmartBillResult(null);
+    try {
+      const matchedClient = findMatchingClientForInvoice(inv.client);
+      const resp = await apiIssueSmartBillInvoice(
+        authToken,
+        activeTenant?.id || 'blue-trans',
+        {
+          invoiceNo: inv.invoiceNo,
+          client: inv.client,
+          clientVat: matchedClient?.vatCode || undefined,
+          clientCountry: matchedClient?.countryCode || undefined,
+          route: inv.route,
+          amountEur: inv.revenueEur,
+          uitCode: uitCodes[inv.invoiceNo] || undefined,
+        }
+      );
+      if (resp.ok) {
+        setSmartBillResult({
+          invoiceNo: inv.invoiceNo,
+          ok: true,
+          mode: resp.mode,
+          message: resp.message,
+          smartBillSeries: resp.smartBillSeries,
+          smartBillNumber: resp.smartBillNumber,
+          payloadPreview: resp.payloadPreview,
+        });
+        if (resp.workspace) {
+          onWorkspaceReplaced?.(resp.workspace);
+        }
+        if (resp.mode === 'issued_live') {
+          const liveSeries = resp.smartBillSeries || 'BTS';
+          const liveNumber = resp.smartBillNumber || inv.invoiceNo;
+          if (!resp.workspace) {
+            commitInvoices(
+              invoices.map((item) =>
+                item.invoiceNo === inv.invoiceNo
+                  ? {
+                      ...item,
+                      status: 'Emisă',
+                      smartBillStatus: 'issued_live',
+                      smartBillSeries: liveSeries,
+                      smartBillNumber: liveNumber,
+                    }
+                  : item
+              ),
+              `Emisă în SmartBill ${inv.invoiceNo} (${liveSeries} ${liveNumber})`
+            );
+          }
+          setViewingInvoice((prev) =>
+            prev && prev.invoiceNo === inv.invoiceNo
+              ? {
+                  ...prev,
+                  status: 'Emisă',
+                  smartBillStatus: 'issued_live',
+                  smartBillSeries: liveSeries,
+                  smartBillNumber: liveNumber,
+                }
+              : prev
+          );
+          setFeedback(
+            `Factura ${inv.invoiceNo} a fost emisă live în SmartBill (${liveSeries} ${liveNumber}).`
+          );
+        }
+      } else {
+        setSmartBillResult({
+          invoiceNo: inv.invoiceNo,
+          ok: false,
+          error: resp.error || 'Nu s-a putut procesa emiterea SmartBill.',
+        });
+      }
+    } catch {
+      setSmartBillResult({
+        invoiceNo: inv.invoiceNo,
+        ok: false,
+        error: 'Eroare de rețea la comunicarea cu serverul SmartBill.',
+      });
+    } finally {
+      setIsIssuingSmartBill(false);
+    }
+  };
+
+  const handleDownloadWorkspaceBackup = () => {
+    const snapshot = {
+      exportedAt: new Date().toISOString(),
+      tenant: activeTenant || { id: 'blue-trans', name: 'Blue Trans Spedition' },
+      productionMode,
+      fleetItems: controlledFleetItems || [],
+      fleetTechMap,
+      fleetVinsMap,
+      driversList,
+      clientsList,
+      invoices,
+      uitCodes,
+      trailers,
+      integrationStatus: integrationStatus || null,
+    };
+    const json = JSON.stringify(snapshot, null, 2);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const tenantSlug = (activeTenant?.id || 'blue-trans').replace(/[^a-z0-9-_]/gi, '-');
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bluetrans-workspace-backup-${tenantSlug}-${dateStamp}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setFeedback(`Backup workspace descărcat (.json) pentru ${activeTenant?.name || 'Blue Trans Spedition'}.`);
+  };
+
+  const handleConfirmProductionReset = async () => {
+    if (!authToken) {
+      setProductionResetError('Autentificare necesară pentru inițializarea modului producție.');
+      return;
+    }
+    setIsResettingProduction(true);
+    setProductionResetError(null);
+    try {
+      const resp = await apiResetWorkspaceToProduction(
+        authToken,
+        activeTenant?.id || 'blue-trans',
+        { keepClients: keepClientsOnReset }
+      );
+      if (resp.ok && resp.workspace) {
+        onWorkspaceReplaced?.(resp.workspace);
+        setViewingInvoice(null);
+        setSmartBillResult(null);
+        setShowProductionResetModal(false);
+        setFeedback(
+          keepClientsOnReset
+            ? 'Mod Producție Curat activat: flota reală CIV, clienții, conturile și cheile API au fost păstrate.'
+            : 'Mod Producție Curat activat: flota reală CIV, conturile și cheile API au fost păstrate, iar datele demo au fost șterse.'
+        );
+      } else {
+        setProductionResetError(
+          resp.error || 'Nu s-a putut reseta workspace-ul în modul producție.'
+        );
+      }
+    } catch {
+      setProductionResetError('Eroare de conexiune la resetarea workspace-ului.');
+    } finally {
+      setIsResettingProduction(false);
+    }
   };
 
   const filteredDrivers = driversList.filter((drv) => {
@@ -1261,11 +1592,10 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     <div className="space-y-3 sm:space-y-6">
       {/* Admin-only sub-toggle inside Flotă (Flotă | Integrări & SaaS); Clienți, Șoferi & Facturare sunt direct în Sidebar */}
       {subTab === 'fleet' && userRole === 'ADMIN' && (
-        <div className="tahoe-glass rounded-full p-1.5 sm:p-2.5 w-full sm:w-fit">
-          <div
-            role="tablist"
-            aria-label="Secțiuni flotă și integrări"
-            className="tps-subtab-scroller grid grid-cols-2 gap-1 sm:flex sm:flex-nowrap sm:items-center sm:gap-2"
+        <div
+          role="tablist"
+          aria-label="Secțiuni flotă și integrări"
+          className="tps-subtab-scroller w-full sm:w-fit grid grid-cols-2 gap-1 sm:inline-flex sm:flex-nowrap sm:items-center sm:gap-1"
             onKeyDown={(e) => {
               const ids: Array<'fleet' | 'integrations'> = ['fleet', 'integrations'];
               const idx = ids.indexOf(fleetSubSection);
@@ -1302,7 +1632,6 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 </button>
               );
             })}
-          </div>
         </div>
       )}
 
@@ -1548,11 +1877,15 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                       <div className="grid grid-cols-2 gap-2 text-[11px] tabular-nums">
                         <div className="rounded-xl bg-white/5 p-2 border border-white/10">
                           <div className="text-white/55 text-[10px]">Permis {drv.licenseCategories}</div>
-                          <div className="font-bold text-[#30D158]">Exp: {drv.licenseExpiry}</div>
+                          <div className={`font-bold ${getDocExpiryTextClass(drv.licenseExpiry)}`}>
+                            Exp: {drv.licenseExpiry}
+                          </div>
                         </div>
                         <div className="rounded-xl bg-white/5 p-2 border border-white/10">
                           <div className="text-white/55 text-[10px]">Medical / Psiho</div>
-                          <div className="font-bold text-[#30D158] truncate">{drv.medicalPsychExpiry}</div>
+                          <div className={`font-bold truncate ${getDocExpiryTextClass(drv.medicalPsychExpiry)}`}>
+                            {drv.medicalPsychExpiry}
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -1676,7 +2009,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                           <div className="font-semibold text-white text-xs leading-tight">
                             {shortLicense}
                           </div>
-                          <div className="text-[10px] text-[#30D158] leading-tight">
+                          <div className={`text-[10px] font-semibold leading-tight ${getDocExpiryTextClass(drv.licenseExpiry)}`}>
                             Exp: {drv.licenseExpiry}
                           </div>
                         </td>
@@ -1696,7 +2029,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                           style={TAHOE_CELL_BORDER_STYLE}
                           title={drv.medicalPsychExpiry}
                         >
-                          <div className="text-[11px] text-[#30D158] font-semibold leading-tight">
+                          <div className={`text-[11px] font-semibold leading-tight ${getDocExpiryTextClass(drv.medicalPsychExpiry)}`}>
                             {shortMed}
                           </div>
                           <div className="text-[10px] text-white/55 leading-tight">Apt Med/Psiho</div>
@@ -1833,7 +2166,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                   <option value="ALL">Toate țările ({clientsList.length})</option>
                   {clientCountries.map((cc) => (
                     <option key={cc} value={cc}>
-                      {formatCountryBadge(cc)} · {cc}
+                      {cc}
                     </option>
                   ))}
                 </select>
@@ -2391,10 +2724,13 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                         type="button"
                         onClick={() => {
                           const parts = inv.route.split(' → ');
+                          const matchedClient = findMatchingClientForInvoice(inv.client);
                           setPrintableDoc({
                             docType: 'CMR',
                             referenceNo: inv.tripRef,
                             clientName: inv.client,
+                            clientVat: matchedClient?.vatCode,
+                            clientCountry: matchedClient?.countryCode,
                             fromCity: parts[0] || 'Oradea',
                             toCity: parts[parts.length - 1] || 'Rotterdam',
                             cargoDesc: 'Partidă Frigo Bi-Temp (FTL + Grupaj)',
@@ -2418,10 +2754,13 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                         type="button"
                         onClick={() => {
                           const parts = inv.route.split(' → ');
+                          const matchedClient = findMatchingClientForInvoice(inv.client);
                           setPrintableDoc({
                             docType: 'INVOICE',
                             referenceNo: inv.invoiceNo.replace('BTS-2026-', ''),
                             clientName: inv.client,
+                            clientVat: matchedClient?.vatCode,
+                            clientCountry: matchedClient?.countryCode,
                             fromCity: parts[0] || 'Oradea',
                             toCity: parts[parts.length - 1] || 'Rotterdam',
                             cargoDesc: 'Transport internațional marfă + Grupaj',
@@ -2452,7 +2791,14 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                         }
                         className="px-2.5 py-1 rounded-full tahoe-btn-secondary text-white/80 hover:text-white font-semibold text-[11px] flex items-center gap-1 cursor-pointer"
                       >
-                        <span>{uitCodes[inv.invoiceNo]?.trim() ? 'UIT ✓' : '+ UIT'}</span>
+                        {uitCodes[inv.invoiceNo]?.trim() ? (
+                          <>
+                            <Check className="w-3 h-3 text-[#30D158]" aria-hidden="true" />
+                            <span>UIT Configurat</span>
+                          </>
+                        ) : (
+                          <span>+ UIT</span>
+                        )}
                       </button>
                     </div>
                   </div>
@@ -2623,10 +2969,13 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                               type="button"
                               onClick={() => {
                                 const parts = inv.route.split(' → ');
+                                const matchedClient = findMatchingClientForInvoice(inv.client);
                                 setPrintableDoc({
                                   docType: 'CMR',
                                   referenceNo: inv.tripRef,
                                   clientName: inv.client,
+                                  clientVat: matchedClient?.vatCode,
+                                  clientCountry: matchedClient?.countryCode,
                                   fromCity: parts[0] || 'Oradea',
                                   toCity: parts[parts.length - 1] || 'Rotterdam',
                                   cargoDesc: 'Partidă Frigo Bi-Temp (FTL + Grupaj)',
@@ -2650,10 +2999,13 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                               type="button"
                               onClick={() => {
                                 const parts = inv.route.split(' → ');
+                                const matchedClient = findMatchingClientForInvoice(inv.client);
                                 setPrintableDoc({
                                   docType: 'INVOICE',
                                   referenceNo: inv.invoiceNo.replace('BTS-2026-', ''),
                                   clientName: inv.client,
+                                  clientVat: matchedClient?.vatCode,
+                                  clientCountry: matchedClient?.countryCode,
                                   fromCity: parts[0] || 'Oradea',
                                   toCity: parts[parts.length - 1] || 'Rotterdam',
                                   cargoDesc: 'Transport internațional marfă + Grupaj',
@@ -2681,13 +3033,20 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                                   ? `Cod UIT RO e-Transport: ${uitCodes[inv.invoiceNo]} (click pentru editare)`
                                   : 'Adaugă cod UIT RO e-Transport'
                               }
-                              className={`px-2.5 py-1 rounded-full tahoe-btn-secondary text-[10.5px] cursor-pointer shrink-0 transition ${
+                              className={`px-2.5 py-1 rounded-full tahoe-btn-secondary text-[10.5px] inline-flex items-center gap-1 cursor-pointer shrink-0 transition ${
                                 hasUit
                                   ? 'font-bold text-white'
                                   : 'font-medium text-white/70 hover:text-white'
                               }`}
                             >
-                              {hasUit ? 'UIT ✓' : '+ UIT'}
+                              {hasUit ? (
+                                <>
+                                  <Check className="w-3 h-3 text-[#30D158]" aria-hidden="true" />
+                                  <span>UIT Configurat</span>
+                                </>
+                              ) : (
+                                '+ UIT'
+                              )}
                             </button>
                           </div>
                         </td>
@@ -2779,7 +3138,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onSwitchTenant(ten.id)}
-                          className="w-full py-1.5 rounded-full tahoe-btn-secondary text-xs font-bold text-[#64D2FF] cursor-pointer"
+                          className="w-full py-1.5 rounded-full tahoe-btn-secondary text-xs font-bold text-white/90 hover:text-white cursor-pointer"
                         >
                           Comută pe {ten.name} →
                         </button>
@@ -2859,7 +3218,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                   <button
                     type="button"
                     onClick={onSyncCargoTrack}
-                    className="px-3 py-1.5 rounded-full bg-[#0A84FF]/20 border border-[#0A84FF]/40 text-[#64D2FF] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    className="px-3 py-1.5 rounded-full tahoe-btn-secondary text-white/90 hover:text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     <span>Sync GPS CargoTrack</span>
@@ -2869,7 +3228,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                   <button
                     type="button"
                     onClick={onScanExchanges}
-                    className="px-3 py-1.5 rounded-full bg-[#30D158]/20 border border-[#30D158]/40 text-[#30D158] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    className="px-3 py-1.5 rounded-full tahoe-btn-secondary text-white/90 hover:text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     <span>Scanează TimoCom / 123Cargo</span>
@@ -2951,6 +3310,9 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                       whatsappPhoneId: '',
                       anafCompanyCif: '',
                       anafCompanyName: '',
+                      anafRegCom: '',
+                      anafCompanyAddress: '',
+                      anafCompanyIban: '',
                     });
                     setFeedback('Cheile API (CargoTrack, TimoCom, 123Cargo, SmartBill) au fost salvate pe server.');
                   } else {
@@ -3025,6 +3387,34 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 onChange={(e) => setApiCfgForm((p) => ({ ...p, anafCompanyCif: e.target.value }))}
                 className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
               />
+              <input
+                type="text"
+                placeholder="Denumire Firmă ANAF (ex: BLUE TRANS SPEDITION SRL)"
+                value={apiCfgForm.anafCompanyName}
+                onChange={(e) => setApiCfgForm((p) => ({ ...p, anafCompanyName: e.target.value }))}
+                className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
+              />
+              <input
+                type="text"
+                placeholder="Nr. Reg. Com. ANAF (ex: J05/1142/2018)"
+                value={apiCfgForm.anafRegCom}
+                onChange={(e) => setApiCfgForm((p) => ({ ...p, anafRegCom: e.target.value }))}
+                className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
+              />
+              <input
+                type="text"
+                placeholder="Sediu Social ANAF (ex: Calea Borșului nr. 45, Oradea)"
+                value={apiCfgForm.anafCompanyAddress}
+                onChange={(e) => setApiCfgForm((p) => ({ ...p, anafCompanyAddress: e.target.value }))}
+                className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
+              />
+              <input
+                type="text"
+                placeholder="IBAN EUR Firmă (ex: RO49 BTRL ...)"
+                value={apiCfgForm.anafCompanyIban}
+                onChange={(e) => setApiCfgForm((p) => ({ ...p, anafCompanyIban: e.target.value }))}
+                className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
+              />
               <div className="sm:col-span-2 lg:col-span-3 flex justify-end">
                 <button
                   type="submit"
@@ -3057,6 +3447,82 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
               </div>
             )}
           </div>
+
+          {/* Production Readiness & Workspace Backup (ADMIN ONLY) */}
+          <div className="tahoe-glass rounded-[26px] p-4 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+              <div>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-white/60 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Pregătire Producție &amp; Backup Workspace
+                </span>
+                <h2 className="text-base sm:text-lg font-bold text-white mt-0.5">
+                  Export Stare &amp; Inițializare Mod Producție Curat
+                </h2>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                  productionMode
+                    ? 'bg-[#30D158]/15 text-[#30D158] border-[#30D158]/30'
+                    : 'bg-white/10 text-white/75 border-white/15'
+                }`}
+              >
+                {productionMode ? 'Mod Producție Activ (Curat)' : 'Mod Demo / Evaluare'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              <div className="tahoe-card-inner rounded-2xl p-3 border border-white/10">
+                <div className="text-[10.5px] text-white/55">Flotă Reală CIV</div>
+                <div className="font-extrabold text-white mt-0.5 tabular-nums">
+                  {controlledFleetItems ? controlledFleetItems.length : trailers.length} unități (păstrate)
+                </div>
+              </div>
+              <div className="tahoe-card-inner rounded-2xl p-3 border border-white/10">
+                <div className="text-[10.5px] text-white/55">Clienți în Bază</div>
+                <div className="font-extrabold text-white mt-0.5 tabular-nums">
+                  {clientsList.length} companii
+                </div>
+              </div>
+              <div className="tahoe-card-inner rounded-2xl p-3 border border-white/10">
+                <div className="text-[10.5px] text-white/55">Facturi / Curse Active</div>
+                <div className="font-extrabold text-white mt-0.5 tabular-nums">
+                  {invoices.length} facturi
+                </div>
+              </div>
+            </div>
+
+            <p className="text-xs text-white/65 leading-relaxed">
+              Descarcă o copie JSON a stării curente (flotă, clienți, facturi și setări) înainte de curățare sau inițializează modul de producție curat păstrând flota CIV, conturile de utilizatori și cheile API.
+            </p>
+
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={handleDownloadWorkspaceBackup}
+                className="px-4 py-2 rounded-full tahoe-btn-secondary text-white/90 hover:text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Descarcă Backup Workspace (.json)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setKeepClientsOnReset(true);
+                  setProductionResetError(null);
+                  setShowProductionResetModal(true);
+                }}
+                className="px-4 py-2 rounded-full tahoe-btn-secondary text-white/90 hover:text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>
+                  {productionMode
+                    ? 'Re-inițializează Mod Producție Curat'
+                    : 'Inițializează Mod Producție Curat'}
+                </span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -3076,17 +3542,51 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
           </p>
         </div>
 
-        <div className="tahoe-glass rounded-[20px] sm:rounded-[24px] p-3 sm:p-4 space-y-1 sm:space-y-2">
-          <div className="flex items-center gap-1.5 sm:gap-2 text-[10.5px] sm:text-xs font-bold text-emerald-400 uppercase">
-            <BarChart3 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            <span className="sm:hidden truncate">Câștig Grupaj</span>
-            <span className="hidden sm:inline">Creștere Medie Venit / Cursă prin Grupaj Dinamic</span>
-          </div>
-          <div className="text-lg sm:text-2xl font-extrabold text-emerald-400">+410 € / cursă</div>
-          <p className="hidden sm:block text-xs text-slate-400">
-            Valorificarea segmentelor eliberate după descărcările intermediare (ex. Viena → Rotterdam sau München → Almere) crește marja netă cu 14–18%.
-          </p>
-        </div>
+        {(() => {
+          const avgGroupageGainEur = (() => {
+            if (invoices.length === 0) return null;
+            const totalBonus = invoices.reduce(
+              (acc, inv) => acc + (Number(inv.groupageBonusEur) || 0),
+              0
+            );
+            const avgBonus = Math.round(totalBonus / invoices.length);
+            if (avgBonus > 0) return avgBonus;
+            const totalProfit = invoices.reduce(
+              (acc, inv) => acc + (Number(inv.netProfitEur) || 0),
+              0
+            );
+            const avgProfit = Math.round(totalProfit / invoices.length);
+            return avgProfit > 0 ? avgProfit : null;
+          })();
+          const avgMarginPct =
+            invoices.length > 0
+              ? (
+                  invoices.reduce((acc, inv) => acc + (Number(inv.marginPct) || 0), 0) /
+                  invoices.length
+                ).toFixed(1)
+              : null;
+          const loadedTrailersCount = trailers.filter((t) => t.occupiedLdm > 0).length;
+
+          return (
+            <div className="tahoe-glass rounded-[20px] sm:rounded-[24px] p-3 sm:p-4 space-y-1 sm:space-y-2">
+              <div className="flex items-center gap-1.5 sm:gap-2 text-[10.5px] sm:text-xs font-bold text-emerald-400 uppercase">
+                <BarChart3 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                <span className="sm:hidden truncate">Câștig Grupaj</span>
+                <span className="hidden sm:inline">Creștere Medie Venit / Cursă prin Grupaj Dinamic</span>
+              </div>
+              <div className="text-lg sm:text-2xl font-extrabold text-emerald-400 tabular-nums">
+                {avgGroupageGainEur !== null
+                  ? `+${avgGroupageGainEur.toLocaleString('ro-RO')} € / cursă`
+                  : '—'}
+              </div>
+              <p className="hidden sm:block text-xs text-slate-400">
+                {invoices.length > 0
+                  ? `Media câștigului pe ${invoices.length} ${invoices.length === 1 ? 'cursă facturată' : 'curse facturate'} (${loadedTrailersCount}/${trailers.length} remorci încărcate · marjă medie ${avgMarginPct}%).`
+                  : 'Media câștigului pe grupaj se calculează automat din facturile și cursele active.'}
+              </p>
+            </div>
+          );
+        })()}
 
         <div className="col-span-2 md:col-span-1 tahoe-glass rounded-[20px] sm:rounded-[24px] p-3 sm:p-4 space-y-1 sm:space-y-2">
           <div className="flex items-center gap-1.5 sm:gap-2 text-[10.5px] sm:text-xs font-bold text-amber-400 uppercase">
@@ -3111,6 +3611,9 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
           className="modal-backdrop-lock fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Fișa tehnică ${editingTechRecord.tractorPlate} + ${editingTechRecord.trailerId}`}
             onClick={(e) => e.stopPropagation()}
             className="tahoe-glass-elevated rounded-[26px] max-w-xl w-full p-6 space-y-4 shadow-2xl border border-white/20 max-h-[92vh] overflow-y-auto overscroll-contain"
           >
@@ -3342,6 +3845,9 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
           className="modal-backdrop-lock fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Editare șofer ${editingDriver.name}`}
             onClick={(e) => e.stopPropagation()}
             className="tahoe-glass-elevated rounded-[26px] max-w-lg w-full p-6 space-y-4 shadow-2xl border border-white/20 max-h-[92vh] overflow-y-auto overscroll-contain"
           >
@@ -3527,6 +4033,9 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
           className="modal-backdrop-lock fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Detalii șofer ${viewingDriver.name}`}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-2xl rounded-[28px] tahoe-glass-elevated border border-white/15 p-5 sm:p-6 space-y-4 my-auto"
           >
@@ -3569,7 +4078,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 <div className="font-extrabold text-white text-sm">
                   {viewingDriver.licenseCategories}
                 </div>
-                <div className="text-[#30D158] font-bold">
+                <div className={`font-bold ${getDocExpiryTextClass(viewingDriver.licenseExpiry)}`}>
                   Expiră: {viewingDriver.licenseExpiry}
                 </div>
               </div>
@@ -3577,7 +4086,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 <div className="text-[10.5px] font-bold uppercase text-white/55">
                   Atestat CPI / CPC Marfă
                 </div>
-                <div className="font-extrabold text-white text-sm">
+                <div className={`font-extrabold text-sm ${getDocExpiryTextClass(viewingDriver.cpiCpcCertExpiry)}`}>
                   {viewingDriver.cpiCpcCertExpiry}
                 </div>
               </div>
@@ -3585,7 +4094,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 <div className="text-[10.5px] font-bold uppercase text-white/55">
                   Card Tahograf Digital
                 </div>
-                <div className="font-extrabold text-white text-sm">
+                <div className={`font-extrabold text-sm ${getDocExpiryTextClass(viewingDriver.tachoCardExpiry)}`}>
                   {viewingDriver.tachoCardExpiry}
                 </div>
               </div>
@@ -3593,7 +4102,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 <div className="text-[10.5px] font-bold uppercase text-white/55">
                   Aviz Medical &amp; Psihologic
                 </div>
-                <div className="font-extrabold text-[#30D158] text-sm">
+                <div className={`font-extrabold text-sm ${getDocExpiryTextClass(viewingDriver.medicalPsychExpiry)}`}>
                   {viewingDriver.medicalPsychExpiry}
                 </div>
               </div>
@@ -3617,13 +4126,6 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
             <div className="pt-2 flex items-center justify-end gap-2 border-t border-white/15">
               <button
                 type="button"
-                onClick={() => setViewingDriver(null)}
-                className="px-4 py-2 rounded-full tahoe-btn-secondary text-white font-bold text-xs cursor-pointer"
-              >
-                Închide
-              </button>
-              <button
-                type="button"
                 onClick={() => {
                   const copy = { ...viewingDriver };
                   setViewingDriver(null);
@@ -3645,11 +4147,21 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
       {viewingInvoice && (() => {
         const trObj =
           trailers.find((t) => t.id === viewingInvoice.trailerId) || trailers[0];
-        const trPlate = trObj.tractorId.split(' (')[0];
+        const trPlate = trObj ? trObj.tractorId.split(' (')[0] : '—';
         const isReady = viewingInvoice.status === 'Gata de facturare (CMR Semnat)';
+        const activeSmartBillRes =
+          smartBillResult?.invoiceNo === viewingInvoice.invoiceNo
+            ? smartBillResult
+            : null;
+        const hasPersistedLiveSmartBill =
+          viewingInvoice.smartBillStatus === 'issued_live';
+        const closeViewingInvoice = () => {
+          setViewingInvoice(null);
+          setSmartBillResult(null);
+        };
         return (
           <div
-            onClick={() => setViewingInvoice(null)}
+            onClick={closeViewingInvoice}
             className="modal-backdrop-lock fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
           >
             <div
@@ -3686,7 +4198,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setViewingInvoice(null)}
+                  onClick={closeViewingInvoice}
                   aria-label="Închide detalii factură"
                   className="w-8 h-8 rounded-full tahoe-btn-secondary flex items-center justify-center text-white/80 cursor-pointer shrink-0"
                 >
@@ -3700,25 +4212,85 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                   <div className="text-base font-extrabold text-white mt-0.5">
                     {viewingInvoice.revenueEur} €
                   </div>
+                  {(() => {
+                    const ron = convertEurToCurrency(
+                      viewingInvoice.revenueEur,
+                      'RON',
+                      ecbRates
+                    );
+                    return ron !== null ? (
+                      <div className="text-[10px] text-white/55 mt-0.5 font-medium">
+                        ≈ {formatCurrencyValue(ron)} RON
+                      </div>
+                    ) : null;
+                  })()}
                 </div>
                 <div className="tahoe-card-inner rounded-2xl p-3 border border-white/10">
                   <div className="text-[10.5px] text-white/55">Bonus Grupaj</div>
                   <div className="text-base font-extrabold text-[#30D158] mt-0.5">
                     +{viewingInvoice.groupageBonusEur} €
                   </div>
+                  {(() => {
+                    const ron = convertEurToCurrency(
+                      viewingInvoice.groupageBonusEur,
+                      'RON',
+                      ecbRates
+                    );
+                    return ron !== null ? (
+                      <div className="text-[10px] text-white/55 mt-0.5 font-medium">
+                        ≈ +{formatCurrencyValue(ron)} RON
+                      </div>
+                    ) : null;
+                  })()}
                 </div>
                 <div className="tahoe-card-inner rounded-2xl p-3 border border-white/10">
                   <div className="text-[10.5px] text-white/55">Cost Direct</div>
                   <div className="text-base font-extrabold text-white/85 mt-0.5">
                     -{viewingInvoice.directCostsEur} €
                   </div>
+                  {(() => {
+                    const ron = convertEurToCurrency(
+                      viewingInvoice.directCostsEur,
+                      'RON',
+                      ecbRates
+                    );
+                    return ron !== null ? (
+                      <div className="text-[10px] text-white/55 mt-0.5 font-medium">
+                        ≈ -{formatCurrencyValue(ron)} RON
+                      </div>
+                    ) : null;
+                  })()}
                 </div>
                 <div className="tahoe-card-inner rounded-2xl p-3 border border-white/10">
                   <div className="text-[10.5px] text-white/55">Profit Net</div>
                   <div className="text-base font-extrabold text-[#30D158] mt-0.5">
                     +{viewingInvoice.netProfitEur} € ({viewingInvoice.marginPct}%)
                   </div>
+                  {(() => {
+                    const ron = convertEurToCurrency(
+                      viewingInvoice.netProfitEur,
+                      'RON',
+                      ecbRates
+                    );
+                    return ron !== null ? (
+                      <div className="text-[10px] text-white/55 mt-0.5 font-medium">
+                        ≈ +{formatCurrencyValue(ron)} RON
+                      </div>
+                    ) : null;
+                  })()}
                 </div>
+              </div>
+              <div
+                data-testid="invoice-ecb-rate-caption"
+                className="text-[10.5px] text-white/50 flex flex-wrap items-center justify-between gap-2 px-1"
+              >
+                <span>
+                  Echivalent informativ RON la curs BCE ({ecbRates.date}): 1 EUR ={' '}
+                  <strong className="text-white/75 tabular-nums">
+                    {ecbRates.rates.RON.toFixed(4)} RON
+                  </strong>
+                </span>
+                <span>Baza de facturare &amp; XML e-Factura rămâne EUR</span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -3808,6 +4380,53 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 </div>
               </div>
 
+              {(activeSmartBillRes || hasPersistedLiveSmartBill) && (
+                <div>
+                  {activeSmartBillRes && !activeSmartBillRes.ok ? (
+                    <div className="tahoe-card-inner rounded-2xl p-3 border border-rose-500/30 text-xs text-rose-300">
+                      {activeSmartBillRes.error}
+                    </div>
+                  ) : activeSmartBillRes?.mode === 'issued_live' || hasPersistedLiveSmartBill ? (
+                    <div className="tahoe-card-inner rounded-2xl p-3 border border-white/15 space-y-1 text-xs">
+                      <div className="flex items-center gap-1.5 font-bold text-[#30D158]">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>
+                          SmartBill Live: Seria{' '}
+                          {activeSmartBillRes?.smartBillSeries || viewingInvoice.smartBillSeries || 'BTS'}{' '}
+                          Nr.{' '}
+                          {activeSmartBillRes?.smartBillNumber ||
+                            viewingInvoice.smartBillNumber ||
+                            viewingInvoice.invoiceNo}
+                        </span>
+                      </div>
+                      {activeSmartBillRes?.message && (
+                        <div className="text-[11px] text-white/70">{activeSmartBillRes.message}</div>
+                      )}
+                    </div>
+                  ) : activeSmartBillRes?.mode === 'dry_run_preview' ? (
+                    <div className="tahoe-card-inner rounded-2xl p-3 border border-white/15 space-y-2 text-xs">
+                      <div className="flex items-center gap-1.5 font-bold text-white">
+                        <FileCheck2 className="w-4 h-4 shrink-0 text-[#0A84FF]" />
+                        <span>
+                          {activeSmartBillRes.message ||
+                            'Payload SmartBill validat — introduceți Email & API Token SmartBill pentru emitere live.'}
+                        </span>
+                      </div>
+                      {activeSmartBillRes.payloadPreview && (
+                        <details className="rounded-xl bg-black/30 border border-white/10 px-3 py-2 text-[11px]">
+                          <summary className="cursor-pointer font-semibold text-white/85 select-none">
+                            Previzualizare JSON SmartBill validat
+                          </summary>
+                          <pre className="mt-2 max-h-48 overflow-auto text-[10.5px] leading-relaxed text-white/75 font-mono whitespace-pre-wrap break-all">
+                            {JSON.stringify(activeSmartBillRes.payloadPreview, null, 2)}
+                          </pre>
+                        </details>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+              )}
+
               <div className="pt-2 flex flex-wrap items-center justify-end gap-2 border-t border-white/15">
                 {isReady && (
                   <button
@@ -3820,13 +4439,35 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 )}
                 <button
                   type="button"
+                  disabled={isIssuingSmartBill}
                   onClick={() => {
+                    void handleIssueSmartBill(viewingInvoice);
+                  }}
+                  className="px-3.5 py-2 rounded-full tahoe-btn-secondary text-white/90 hover:text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{isIssuingSmartBill ? 'Se trimite...' : 'Trimite SmartBill'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const matchedClient = findMatchingClientForInvoice(viewingInvoice.client);
                     downloadRoEFacturaXml({
                       invoiceNo: viewingInvoice.invoiceNo,
-                      supplierName: activeTenant?.name,
-                      supplierVat: activeTenant?.vatCode,
+                      supplierName:
+                        resolvedLegalProfile?.companyName ||
+                        integrationStatus?.eFactura?.companyName ||
+                        activeTenant?.name,
+                      supplierVat:
+                        resolvedLegalProfile?.companyCif ||
+                        integrationStatus?.eFactura?.companyCif ||
+                        activeTenant?.vatCode,
                       supplierCity: activeTenant?.city,
+                      supplierAddress: resolvedLegalProfile?.address,
+                      supplierRegCom: resolvedLegalProfile?.regCom,
                       customerName: viewingInvoice.client,
+                      customerVat: matchedClient?.vatCode || undefined,
+                      customerCountry: matchedClient?.countryCode || undefined,
                       tripRef: viewingInvoice.tripRef,
                       route: viewingInvoice.route,
                       trailerId: viewingInvoice.trailerId,
@@ -3848,20 +4489,25 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                   onClick={() => {
                     const parts = viewingInvoice.route.split(' → ');
                     const inv = viewingInvoice;
-                    setViewingInvoice(null);
+                    const matchedClient = findMatchingClientForInvoice(inv.client);
+                    closeViewingInvoice();
                     setPrintableDoc({
                       docType: 'INVOICE',
                       referenceNo: inv.invoiceNo.replace('BTS-2026-', ''),
                       clientName: inv.client,
+                      clientVat: matchedClient?.vatCode,
+                      clientCountry: matchedClient?.countryCode,
                       fromCity: parts[0] || 'Oradea',
                       toCity: parts[parts.length - 1] || 'Rotterdam',
                       cargoDesc: 'Transport internațional marfă + Grupaj',
-                      ldm: trObj.occupiedLdm,
-                      weightTons: trObj.currentWeightTons,
-                      tempRegime: `Z1: ${trObj.zone1Temp}°C / Z2: +${trObj.zone2Temp}°C`,
+                      ldm: trObj?.occupiedLdm ?? 0,
+                      weightTons: trObj?.currentWeightTons ?? 0,
+                      tempRegime: trObj
+                        ? `Z1: ${trObj.zone1Temp}°C / Z2: +${trObj.zone2Temp}°C`
+                        : 'Bi-Temp',
                       tractorPlate: trPlate,
-                      trailerPlate: trObj.id,
-                      driverName: trObj.driver1.name,
+                      trailerPlate: trObj?.id || inv.trailerId,
+                      driverName: trObj?.driver1.name || '—',
                       revenueEur: inv.revenueEur,
                     });
                   }}
@@ -3872,7 +4518,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setViewingInvoice(null)}
+                  onClick={closeViewingInvoice}
                   className="px-4 py-2 rounded-full tahoe-btn-secondary text-white font-bold text-xs cursor-pointer"
                 >
                   Închide
@@ -3926,6 +4572,9 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
             className="modal-backdrop-lock fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
           >
             <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Detalii client ${viewingClient.name}`}
               onClick={(e) => e.stopPropagation()}
               className="tahoe-glass-elevated rounded-[26px] max-w-2xl w-full p-5 sm:p-6 space-y-4 shadow-2xl border border-white/20 max-h-[92vh] overflow-y-auto overscroll-contain"
             >
@@ -4133,13 +4782,6 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setViewingClient(null)}
-                    className="px-4 py-2 rounded-full tahoe-btn-secondary text-white font-bold text-xs cursor-pointer"
-                  >
-                    Închide
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => {
                       const copy = { ...viewingClient };
                       setViewingClient(null);
@@ -4166,6 +4808,9 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
           className="modal-backdrop-lock fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={editingClient.name ? `Editare client ${editingClient.name}` : 'Adaugă client nou'}
             onClick={(e) => e.stopPropagation()}
             className="tahoe-glass-elevated rounded-[26px] max-w-lg w-full p-6 space-y-4 shadow-2xl border border-white/20 max-h-[92vh] overflow-y-auto overscroll-contain"
           >
@@ -4485,6 +5130,23 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
       {/* Printable CMR & Fiscal Invoice Modal */}
       <CmrAndInvoiceModal
         docData={printableDoc}
+        supplierProfile={
+          resolvedLegalProfile
+            ? {
+                name: resolvedLegalProfile.companyName,
+                cif: resolvedLegalProfile.companyCif,
+                regCom: resolvedLegalProfile.regCom,
+                address: resolvedLegalProfile.address,
+                ibanEur: resolvedLegalProfile.ibanEur,
+                swift: resolvedLegalProfile.swift,
+              }
+            : activeTenant
+              ? {
+                  name: activeTenant.name,
+                  cif: activeTenant.vatCode,
+                }
+              : undefined
+        }
         onClose={() => setPrintableDoc(null)}
       />
 
@@ -4880,6 +5542,93 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
             );
           }}
         />
+      )}
+
+      {/* Modal intern Apple HIG: Inițializare Mod Producție Curat (ADMIN) */}
+      {showProductionResetModal && userRole === 'ADMIN' && (
+        <div
+          onClick={() => {
+            if (!isResettingProduction) setShowProductionResetModal(false);
+          }}
+          className="modal-backdrop-lock fixed inset-0 z-[2200] bg-black/70 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="production-reset-modal-title"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-[26px] tahoe-glass-elevated border border-white/15 p-5 sm:p-6 shadow-2xl space-y-4 my-auto"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-white/10 pb-3">
+              <div>
+                <div className="text-[10.5px] font-bold uppercase tracking-wider text-white/60">
+                  Pregătire Producție
+                </div>
+                <h3
+                  id="production-reset-modal-title"
+                  className="text-base sm:text-lg font-extrabold text-white mt-0.5"
+                >
+                  Inițializează Mod Producție Curat
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={isResettingProduction}
+                onClick={() => setShowProductionResetModal(false)}
+                aria-label="Închide fereastra"
+                className="w-8 h-8 rounded-full tahoe-btn-secondary flex items-center justify-center text-white/80 cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="tahoe-card-inner rounded-2xl p-3.5 border border-white/10 space-y-2 text-xs text-white/75 leading-relaxed">
+              <p>
+                <strong className="text-white">Se păstrează:</strong> flota reală CIV (43+ unități, fișe tehnice, VIN-uri), conturile de utilizatori, cheile API și codurile PIN ale șoferilor.
+              </p>
+              <p>
+                <strong className="text-white">Se șterg datele demo:</strong> cursele, comenzile, ofertele, facturile, codurile UIT, cheltuielile și mesajele de test; semiremorcile revin la capacitate liberă.
+              </p>
+            </div>
+
+            <label className="tahoe-card-inner rounded-2xl px-3.5 py-2.5 border border-white/10 flex items-center gap-2.5 text-xs text-white cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={keepClientsOnReset}
+                onChange={(e) => setKeepClientsOnReset(e.target.checked)}
+                className="w-4 h-4 rounded accent-[#007AFF] cursor-pointer"
+              />
+              <span className="font-semibold">Păstrează lista de clienți actuali ({clientsList.length})</span>
+            </label>
+
+            {productionResetError && (
+              <div className="rounded-xl bg-rose-500/15 border border-rose-500/30 px-3 py-2 text-xs font-semibold text-rose-300">
+                {productionResetError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isResettingProduction}
+                onClick={() => setShowProductionResetModal(false)}
+                className="px-4 py-2 rounded-full tahoe-btn-secondary text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+              >
+                Anulează
+              </button>
+              <button
+                type="button"
+                disabled={isResettingProduction}
+                onClick={() => {
+                  void handleConfirmProductionReset();
+                }}
+                className="px-5 py-2 rounded-full tahoe-btn-primary text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+              >
+                {isResettingProduction ? 'Se inițializează...' : 'Confirmă Mod Producție'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

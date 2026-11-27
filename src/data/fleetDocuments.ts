@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { loadStoredAuthSession } from './authClient';
 
 export type FleetPdfDocKind =
   | 'CIV'
@@ -337,8 +338,7 @@ export function parseFleetPdfFileEntry(
 
   const baseStaticUrl = `/acte-flota/${encodeURIComponent(fileName)}`;
   const versionedUrl =
-    entry.blobUrl ||
-    (updatedAt ? `${baseStaticUrl}?v=${encodeURIComponent(updatedAt)}` : baseStaticUrl);
+    entry.blobUrl || buildAuthenticatedFleetDocUrl(fileName, updatedAt);
 
   return {
     id: `doc-${fileName}`,
@@ -359,6 +359,31 @@ export function parseFleetPdfFileEntry(
 }
 
 const sessionBlobUrls = new Map<string, string>();
+let activeDriverToken = '';
+
+function getActiveFleetDocsAuth(): { bearer: string; driverToken: string } {
+  const bearer = loadStoredAuthSession()?.token || '';
+  return {
+    bearer,
+    driverToken: activeDriverToken,
+  };
+}
+
+function buildAuthenticatedFleetDocUrl(fileName: string, updatedAt?: string): string {
+  const baseStaticUrl = `/acte-flota/${encodeURIComponent(fileName)}`;
+  const params = new URLSearchParams();
+  if (updatedAt) {
+    params.set('v', updatedAt);
+  }
+  const { bearer, driverToken } = getActiveFleetDocsAuth();
+  if (bearer) {
+    params.set('token', bearer);
+  } else if (driverToken) {
+    params.set('driverToken', driverToken);
+  }
+  const qs = params.toString();
+  return qs ? `${baseStaticUrl}?${qs}` : baseStaticUrl;
+}
 
 function buildCatalog(
   entries: RawActeFileEntry[],
@@ -418,6 +443,8 @@ let lastServerMeta: Record<string, RawActeDocMeta> = {};
 let cachedCatalog: FleetPdfDocument[] = buildCatalog([], {}, false);
 const listeners = new Set<(docs: FleetPdfDocument[]) => void>();
 let initialFetchStarted = false;
+let inflightCatalogPromise: Promise<FleetPdfDocument[]> | null = null;
+let lastFetchedAuthKey = '';
 
 function notifyCatalogListeners(next: FleetPdfDocument[]) {
   cachedCatalog = next;
@@ -445,21 +472,68 @@ function applyServerPayload(
   return merged;
 }
 
-export async function refreshFleetPdfCatalog(): Promise<FleetPdfDocument[]> {
-  try {
-    const res = await fetch('/acte-flota/index.json', { cache: 'no-store' });
-    if (!res.ok) return cachedCatalog;
-    const data = (await res.json()) as {
-      files?: RawActeFileEntry[];
-      meta?: Record<string, RawActeDocMeta>;
-    };
-    if (Array.isArray(data.files)) {
-      return applyServerPayload(data.files, data.meta);
-    }
-  } catch {
-    // fallback pe lista locală
+export function setFleetDocsDriverToken(token: string): void {
+  const clean = (token || '').trim();
+  if (!clean) {
+    clearFleetDocsDriverToken();
+    return;
   }
-  return cachedCatalog;
+  const changed = activeDriverToken !== clean;
+  activeDriverToken = clean;
+  notifyCatalogListeners(buildCatalog(lastServerFiles, lastServerMeta, serverSynced));
+  if (changed || !initialFetchStarted) {
+    void refreshFleetPdfCatalog();
+  }
+}
+
+export function clearFleetDocsDriverToken(): void {
+  activeDriverToken = '';
+  initialFetchStarted = false;
+  lastFetchedAuthKey = '';
+  notifyCatalogListeners(buildCatalog(lastServerFiles, lastServerMeta, serverSynced));
+}
+
+export async function refreshFleetPdfCatalog(): Promise<FleetPdfDocument[]> {
+  const { bearer, driverToken } = getActiveFleetDocsAuth();
+  if (!bearer && !driverToken) {
+    return cachedCatalog;
+  }
+  const authKey = bearer ? `b:${bearer}` : `d:${driverToken}`;
+  if (inflightCatalogPromise && lastFetchedAuthKey === authKey) {
+    return inflightCatalogPromise;
+  }
+  lastFetchedAuthKey = authKey;
+  initialFetchStarted = true;
+  // Ensure existing cached entries carry current auth query params immediately
+  notifyCatalogListeners(buildCatalog(lastServerFiles, lastServerMeta, serverSynced));
+  const run = (async () => {
+    try {
+      const url = bearer
+        ? '/acte-flota/index.json'
+        : `/acte-flota/index.json?driverToken=${encodeURIComponent(driverToken)}`;
+      const headers: HeadersInit = bearer ? { Authorization: `Bearer ${bearer}` } : {};
+      const res = await fetch(url, { cache: 'no-store', headers });
+      if (res.status === 401 || res.status === 403 || !res.ok) {
+        return cachedCatalog;
+      }
+      const data = (await res.json()) as {
+        files?: RawActeFileEntry[];
+        meta?: Record<string, RawActeDocMeta>;
+      };
+      if (Array.isArray(data.files)) {
+        return applyServerPayload(data.files, data.meta);
+      }
+    } catch {
+      // fallback pe lista locală
+    } finally {
+      if (lastFetchedAuthKey === authKey) {
+        inflightCatalogPromise = null;
+      }
+    }
+    return cachedCatalog;
+  })();
+  inflightCatalogPromise = run;
+  return run;
 }
 
 export function getFleetPdfCatalogSnapshot(): FleetPdfDocument[] {
@@ -472,7 +546,9 @@ export function useFleetPdfCatalog(): FleetPdfDocument[] {
   useEffect(() => {
     const listener = (next: FleetPdfDocument[]) => setDocs(next);
     listeners.add(listener);
-    if (!initialFetchStarted) {
+    setDocs(cachedCatalog);
+    const { bearer, driverToken } = getActiveFleetDocsAuth();
+    if (!initialFetchStarted && (bearer || driverToken)) {
       initialFetchStarted = true;
       void refreshFleetPdfCatalog();
     }
@@ -619,9 +695,13 @@ export async function uploadVehiclePdfDocument(
   const dataUrl = await fileToDataUrl(opts.file);
 
   try {
+    const { bearer } = getActiveFleetDocsAuth();
     const res = await fetch('/api/acte-flota/upload', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      },
       body: JSON.stringify({
         fileName: desiredFileName,
         replaceFileName: opts.replaceFileName,
@@ -759,9 +839,13 @@ export async function updateVehiclePdfDocument(
     : undefined;
 
   try {
+    const { bearer } = getActiveFleetDocsAuth();
     const res = await fetch('/api/acte-flota/update', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      },
       body: JSON.stringify({
         fileName: opts.fileName,
         newFileName: desiredNewFileName,
@@ -823,9 +907,13 @@ export async function updateVehiclePdfDocument(
 
 export async function deleteVehiclePdfDocument(fileName: string): Promise<void> {
   try {
+    const { bearer } = getActiveFleetDocsAuth();
     const res = await fetch('/api/acte-flota/delete', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      },
       body: JSON.stringify({ fileName }),
     });
     if (res.ok) {

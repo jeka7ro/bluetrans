@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
   Download,
   ExternalLink,
   FileCheck2,
@@ -363,7 +364,7 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                     : `Dosar Acte Vehicul (${docs.length} documente)`}
                 </h2>
                 {activeDoc && (
-                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-extrabold text-emerald-400 tabular-nums shrink-0">
+                  <span className="px-2.5 py-0.5 rounded-full tahoe-card-inner border border-white/15 text-[10.5px] font-bold text-white/75 tabular-nums shrink-0">
                     {activeDoc.mediaType === 'image' ? 'Imagine' : 'PDF'}
                     {activeDoc.sizeBytes ? ` · ${formatPdfSize(activeDoc.sizeBytes)}` : ''}
                   </span>
@@ -390,96 +391,83 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
             type="button"
             onClick={() => dialogRef.current?.close()}
             aria-label="Închide fereastra documente"
-            className="w-9 h-9 rounded-full tahoe-card-inner border border-white/15 hover:bg-white/15 flex items-center justify-center text-white cursor-pointer shrink-0 transition"
+            className="tps-modal-close w-9 h-9 rounded-full flex items-center justify-center cursor-pointer shrink-0 transition"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Rândul 2 (Toolbar documente + Adaugă / Editează / Șterge / Descarcă — toate rounded-full) */}
+        {/* Rândul 2 (Segmented Control documente + acțiuni ierarhizate: maxim 1 CTA primar #007AFF) */}
         <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-            {docs.map((doc) => {
-              const isSelected = doc.fileName === activeDoc?.fileName && panelMode !== 'add';
-              const docBadge = doc.expiryDate
-                ? getExpiryBadgeSummary(doc.expiryDate)
-                : null;
-              const pillLabel = doc.customTitle
-                ? `${doc.shortLabel}: ${doc.customTitle}`
-                : doc.shortLabel;
+            {docs.length > 0 && (
+              <div
+                role="tablist"
+                aria-label="Documente vehicul"
+                className="tps-segmented-control inline-flex flex-wrap items-center gap-1 rounded-full border border-white/15"
+              >
+                {docs.map((doc) => {
+                  const isSelected = doc.fileName === activeDoc?.fileName && panelMode !== 'add';
+                  const docBadge = doc.expiryDate
+                    ? getExpiryBadgeSummary(doc.expiryDate)
+                    : null;
+                  const pillLabel = doc.customTitle
+                    ? `${doc.shortLabel}: ${doc.customTitle}`
+                    : doc.shortLabel;
 
-              return (
-                <button
-                  key={doc.fileName}
-                  type="button"
-                  onClick={() => {
-                    setSelectedFileName(doc.fileName);
-                    setConfirmDelete(false);
-                    if (panelMode !== 'view') setPanelMode('view');
-                  }}
-                  title={`${doc.title} (${doc.fileName})`}
-                  className={`px-3 py-1.5 rounded-full text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition border ${
-                    isSelected
-                      ? 'bg-[#0A84FF] border-[#0A84FF] shadow-sm'
-                      : 'tahoe-card-inner border-white/15 text-white/85 hover:text-white hover:border-[#0A84FF]/60'
-                  }`}
-                  style={isSelected ? { color: '#ffffff' } : undefined}
-                >
-                  {doc.mediaType === 'image' ? (
-                    <ImageIcon
-                      className="w-3.5 h-3.5 shrink-0"
-                      style={isSelected ? { color: '#ffffff' } : undefined}
-                    />
-                  ) : (
-                    <FileCheck2
-                      className="w-3.5 h-3.5 shrink-0"
-                      style={isSelected ? { color: '#ffffff' } : undefined}
-                    />
-                  )}
-                  <span
-                    className="max-w-[180px] truncate"
-                    style={isSelected ? { color: '#ffffff' } : undefined}
-                  >
-                    {pillLabel}
-                  </span>
-                  {docBadge && docBadge.days !== null && (
-                    <span
-                      className="px-1.5 py-0.2 rounded-full text-[9.5px] font-black tabular-nums"
-                      style={{
-                        backgroundColor: isSelected
-                          ? 'rgba(0,0,0,0.28)'
-                          : docBadge.bgHex,
-                        color: '#ffffff',
+                  return (
+                    <button
+                      key={doc.fileName}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      onClick={() => {
+                        setSelectedFileName(doc.fileName);
+                        setConfirmDelete(false);
+                        if (panelMode !== 'view') setPanelMode('view');
                       }}
+                      title={`${doc.title} (${doc.fileName})`}
+                      className={`tps-segmented-item px-3 py-1 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer border border-transparent transition ${
+                        isSelected ? 'text-white' : 'text-white/75 hover:text-white'
+                      }`}
                     >
-                      {docBadge.days < 0
-                        ? `exp.`
-                        : `${docBadge.days}z`}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                      {doc.mediaType === 'image' ? (
+                        <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <FileCheck2 className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span className="max-w-[180px] truncate">{pillLabel}</span>
+                      {docBadge && docBadge.days !== null && (
+                        <span
+                          className="px-1.5 py-0.2 rounded-full text-[9.5px] font-extrabold tabular-nums"
+                          style={{
+                            backgroundColor: docBadge.bgHex,
+                            color: '#ffffff',
+                          }}
+                        >
+                          {docBadge.days < 0 ? 'exp.' : `${docBadge.days}z`}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             <button
               type="button"
               onClick={() =>
                 panelMode === 'add' ? closeFormPanel() : openAddPanel()
               }
-              className={`px-3.5 py-1.5 rounded-full text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition border ${
+              aria-pressed={panelMode === 'add'}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition ${
                 panelMode === 'add'
-                  ? 'bg-emerald-600 border-emerald-500 shadow-sm'
-                  : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/25'
+                  ? 'bg-[#0A84FF]/15 border border-[#0A84FF]/45 text-[#0A84FF]'
+                  : 'tahoe-btn-secondary text-white/85 hover:text-white'
               }`}
-              style={panelMode === 'add' ? { color: '#ffffff' } : undefined}
             >
-              <FilePlus2
-                className="w-3.5 h-3.5 shrink-0"
-                style={panelMode === 'add' ? { color: '#ffffff' } : undefined}
-              />
-              <span style={panelMode === 'add' ? { color: '#ffffff' } : undefined}>
-                + Adaugă document
-              </span>
+              <FilePlus2 className="w-3.5 h-3.5 shrink-0" />
+              <span>+ Adaugă document</span>
             </button>
           </div>
 
@@ -490,20 +478,15 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                 onClick={() =>
                   panelMode === 'edit' ? closeFormPanel() : openEditPanel(activeDoc)
                 }
-                className={`px-3 py-1.5 rounded-full text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition border ${
+                aria-pressed={panelMode === 'edit'}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition ${
                   panelMode === 'edit'
-                    ? 'bg-[#0A84FF] border-[#0A84FF]'
-                    : 'tahoe-card-inner border-white/15 hover:border-[#0A84FF] text-white'
+                    ? 'bg-[#0A84FF]/15 border border-[#0A84FF]/45 text-[#0A84FF]'
+                    : 'tahoe-btn-secondary text-white/85 hover:text-white'
                 }`}
-                style={panelMode === 'edit' ? { color: '#ffffff' } : undefined}
               >
-                <Pencil
-                  className="w-3.5 h-3.5 shrink-0"
-                  style={panelMode === 'edit' ? { color: '#ffffff' } : undefined}
-                />
-                <span style={panelMode === 'edit' ? { color: '#ffffff' } : undefined}>
-                  Editează
-                </span>
+                <Pencil className="w-3.5 h-3.5 shrink-0" />
+                <span>Editează</span>
               </button>
 
               <button
@@ -512,10 +495,10 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                   setPanelMode('view');
                   setConfirmDelete((prev) => !prev);
                 }}
-                className={`px-3 py-1.5 rounded-full text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition border ${
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition ${
                   confirmDelete
-                    ? 'bg-red-600 border-red-500'
-                    : 'bg-red-500/12 border-red-500/35 text-red-400 hover:bg-red-500/20'
+                    ? 'bg-red-600 border border-red-500 text-white'
+                    : 'tahoe-btn-secondary text-red-400 hover:text-red-500'
                 }`}
                 style={confirmDelete ? { color: '#ffffff' } : undefined}
               >
@@ -532,20 +515,29 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                 href={activeDoc.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="px-3 py-1.5 rounded-full tahoe-card-inner border border-white/15 hover:border-[#0A84FF] text-xs font-extrabold text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+                className="tahoe-btn-secondary px-3 py-1.5 rounded-full text-xs font-semibold text-white/90 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
               >
-                <ExternalLink className="w-3.5 h-3.5 text-[#64D2FF] shrink-0" />
+                <ExternalLink className="w-3.5 h-3.5 opacity-75 shrink-0" />
                 <span>Filă nouă</span>
               </a>
 
               <a
                 href={activeDoc.url}
                 download={activeDoc.fileName}
-                className="px-3.5 py-1.5 rounded-full bg-[#0A84FF] hover:brightness-110 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition shadow-sm"
-                style={{ color: '#ffffff' }}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
+                  panelMode === 'view'
+                    ? 'tahoe-btn-primary text-white shadow-sm'
+                    : 'tahoe-btn-secondary text-white/90'
+                }`}
+                style={panelMode === 'view' ? { color: '#ffffff' } : undefined}
               >
-                <Download className="w-3.5 h-3.5 shrink-0" style={{ color: '#ffffff' }} />
-                <span style={{ color: '#ffffff' }}>Descarcă</span>
+                <Download
+                  className="w-3.5 h-3.5 shrink-0"
+                  style={panelMode === 'view' ? { color: '#ffffff' } : undefined}
+                />
+                <span style={panelMode === 'view' ? { color: '#ffffff' } : undefined}>
+                  Descarcă
+                </span>
               </a>
             </div>
           )}
@@ -586,62 +578,61 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
         {panelMode !== 'view' && (
           <form
             onSubmit={handleSubmitForm}
-            className="tahoe-card-inner rounded-2xl p-3.5 sm:p-4 border border-[#0A84FF]/45 space-y-3 shrink-0"
+            className="tahoe-card-inner rounded-2xl p-3.5 sm:p-4 border border-white/15 space-y-3 shrink-0"
           >
             <div className="flex items-center justify-between gap-2">
-              <div className="text-xs sm:text-sm font-black text-white flex items-center gap-2">
+              <div className="text-xs sm:text-sm font-bold text-white flex items-center gap-2 min-w-0">
                 {panelMode === 'add' ? (
                   <>
-                    <FilePlus2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>
-                      Adaugă document nou pentru {plate} (Talon, RCA, CASCO, ITP, CMR, CIV...)
+                    <FilePlus2 className="w-4 h-4 text-[#007AFF] shrink-0" />
+                    <span className="truncate">
+                      Adaugă document nou pentru {plate}
                     </span>
                   </>
                 ) : (
                   <>
-                    <Pencil className="w-4 h-4 text-[#64D2FF] shrink-0" />
-                    <span>
+                    <Pencil className="w-4 h-4 text-[#007AFF] shrink-0" />
+                    <span className="truncate">
                       Editează documentul: {activeDoc?.fileName}
                     </span>
                   </>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={closeFormPanel}
-                className="px-3 py-1 rounded-full tahoe-card-inner border border-white/15 text-[11px] font-bold text-white/80 hover:text-white cursor-pointer"
-              >
-                Închide formularul
-              </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-start">
-              <div className="space-y-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+              <div className="space-y-1.5 min-w-0">
                 <label
                   htmlFor={`${baseId}-doc-kind`}
-                  className="block text-[11px] font-extrabold text-white/75"
+                  className="min-h-[22px] flex items-center text-xs font-bold text-white/85"
                 >
                   Tip document
                 </label>
-                <select
-                  id={`${baseId}-doc-kind`}
-                  name="docKind"
-                  value={draftKind}
-                  onChange={(e) => setDraftKind(e.target.value as FleetPdfDocKind)}
-                  className="w-full tahoe-card-inner rounded-full px-3.5 py-2 text-xs font-bold text-white border border-white/15 focus:outline-none focus:border-[#0A84FF] cursor-pointer"
-                >
-                  {FLEET_DOC_KIND_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+                <div className="relative">
+                  <select
+                    id={`${baseId}-doc-kind`}
+                    name="docKind"
+                    value={draftKind}
+                    onChange={(e) => setDraftKind(e.target.value as FleetPdfDocKind)}
+                    className="w-full h-[38px] appearance-none tahoe-card-inner rounded-xl pl-3 pr-8 text-xs font-semibold text-white border border-white/15 focus:outline-none focus:border-[#0A84FF] cursor-pointer"
+                  >
+                    {FLEET_DOC_KIND_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown
+                    aria-hidden="true"
+                    className="w-4 h-4 opacity-60 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2"
+                  />
+                </div>
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1.5 min-w-0">
                 <label
                   htmlFor={`${baseId}-doc-title`}
-                  className="block text-[11px] font-extrabold text-white/75"
+                  className="min-h-[22px] flex items-center text-xs font-bold text-white/85"
                 >
                   Denumire / Etichetă (opțional)
                 </label>
@@ -652,11 +643,11 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                   value={draftCustomTitle}
                   onChange={(e) => setDraftCustomTitle(e.target.value)}
                   placeholder="ex: Talon față-verso / Poliță RCA 2026"
-                  className="w-full tahoe-card-inner rounded-full px-3.5 py-2 text-xs font-semibold text-white border border-white/15 focus:outline-none focus:border-[#0A84FF]"
+                  className="w-full h-[38px] tahoe-card-inner rounded-xl px-3 text-xs font-semibold text-white border border-white/15 focus:outline-none focus:border-[#0A84FF]"
                 />
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <ExpiryCalendarField
                   label="Data expirării (opțional)"
                   name="docExpiryIso"
@@ -667,10 +658,10 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                 />
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1.5 min-w-0">
                 <label
                   htmlFor={`${baseId}-doc-note`}
-                  className="block text-[11px] font-extrabold text-white/75"
+                  className="min-h-[22px] flex items-center text-xs font-bold text-white/85"
                 >
                   Nr. poliță / Observații (opțional)
                 </label>
@@ -681,12 +672,12 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                   value={draftNote}
                   onChange={(e) => setDraftNote(e.target.value)}
                   placeholder="ex: Omniasig #408897 / Anexă..."
-                  className="w-full tahoe-card-inner rounded-full px-3.5 py-2 text-xs font-semibold text-white border border-white/15 focus:outline-none focus:border-[#0A84FF]"
+                  className="w-full h-[38px] tahoe-card-inner rounded-xl px-3 text-xs font-semibold text-white border border-white/15 focus:outline-none focus:border-[#0A84FF]"
                 />
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-white/10">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t border-white/10">
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   ref={formFileInputRef}
@@ -700,10 +691,10 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                 <button
                   type="button"
                   onClick={() => formFileInputRef.current?.click()}
-                  className={`px-4 py-2 rounded-full text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition border ${
+                  className={`h-9 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition ${
                     selectedFile
-                      ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-400'
-                      : 'tahoe-card-inner border-white/20 hover:border-[#0A84FF] text-white'
+                      ? 'bg-[#0A84FF]/14 border border-[#0A84FF]/45 text-[#0A84FF]'
+                      : 'tahoe-btn-secondary text-white/90'
                   }`}
                 >
                   {panelMode === 'edit' ? (
@@ -724,7 +715,7 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setSelectedFile(null)}
-                    className="px-2.5 py-1 rounded-full tahoe-card-inner border border-white/15 text-[11px] font-bold text-white/70 hover:text-white cursor-pointer"
+                    className="tahoe-btn-secondary px-2.5 h-8 rounded-full text-[11px] font-semibold cursor-pointer"
                   >
                     Elimină fișierul ales
                   </button>
@@ -736,14 +727,14 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                   type="button"
                   disabled={busy}
                   onClick={closeFormPanel}
-                  className="px-4 py-2 rounded-full tahoe-card-inner border border-white/15 text-xs font-extrabold text-white cursor-pointer"
+                  className="tahoe-btn-secondary px-4 h-9 rounded-full text-xs font-semibold text-white cursor-pointer"
                 >
                   Anulează
                 </button>
                 <button
                   type="submit"
                   disabled={busy}
-                  className="px-5 py-2 rounded-full bg-[#0A84FF] hover:brightness-110 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition shadow-sm disabled:opacity-50"
+                  className="tahoe-btn-primary px-5 h-9 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition shadow-sm disabled:opacity-50"
                   style={{ color: '#ffffff' }}
                 >
                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" style={{ color: '#ffffff' }} />

@@ -5,6 +5,7 @@ import {
   Download,
   FileSpreadsheet,
   RefreshCw,
+  SkipForward,
   Upload,
   X,
 } from 'lucide-react';
@@ -18,6 +19,11 @@ import {
   type ImportEntityType,
   type ParsedSpreadsheet,
 } from '../utils/importSpreadsheet';
+import {
+  TAHOE_CELL_BORDER_STYLE,
+  TAHOE_HEADER_STICKY_STYLE,
+  TAHOE_TABLE_STYLE,
+} from './ListViewControls';
 
 export interface SpreadsheetImportApplyPayload<T> {
   mergedRecords: T[];
@@ -139,7 +145,7 @@ export function SpreadsheetImportModal<T extends Record<string, any>>({
             type="button"
             onClick={onClose}
             aria-label="Închide importul"
-            className="w-8 h-8 rounded-full tahoe-btn-secondary flex items-center justify-center shrink-0 cursor-pointer"
+            className="tps-modal-close"
           >
             <X className="w-4 h-4" />
           </button>
@@ -223,7 +229,7 @@ export function SpreadsheetImportModal<T extends Record<string, any>>({
           )}
 
           {parseError && (
-            <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/35 text-xs font-semibold text-rose-200 flex items-start gap-2">
+            <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/35 text-xs font-semibold text-rose-300 flex items-start gap-2">
               <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
               <span>{parseError}</span>
             </div>
@@ -326,34 +332,37 @@ export function SpreadsheetImportModal<T extends Record<string, any>>({
                 <span className="px-3 py-1 rounded-full bg-[#30D158]/20 border border-[#30D158]/40 text-[#30D158] font-extrabold tabular-nums">
                   + {importPreview.addedCount} noi
                 </span>
-                <span className="px-3 py-1 rounded-full bg-[#0A84FF]/20 border border-[#0A84FF]/40 text-[#64D2FF] font-extrabold tabular-nums">
-                  ↻ {importPreview.updatedCount} actualizate
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#0A84FF]/20 border border-[#0A84FF]/40 text-[#64D2FF] font-extrabold tabular-nums">
+                  <RefreshCw className="w-3 h-3 shrink-0" />
+                  <span>{importPreview.updatedCount} actualizate</span>
                 </span>
                 {importPreview.skippedCount > 0 && (
-                  <span className="px-3 py-1 rounded-full bg-white/10 border border-white/15 text-white/75 font-bold tabular-nums">
-                    ↷ {importPreview.skippedCount} duplicate omise
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-white/75 font-bold tabular-nums">
+                    <SkipForward className="w-3 h-3 shrink-0" />
+                    <span>{importPreview.skippedCount} duplicate omise</span>
                   </span>
                 )}
                 {importPreview.invalidCount > 0 && (
-                  <span className="px-3 py-1 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-300 font-bold tabular-nums">
-                    ! {importPreview.invalidCount} incomplete
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-300 font-bold tabular-nums">
+                    <AlertCircle className="w-3 h-3 shrink-0" />
+                    <span>{importPreview.invalidCount} incomplete</span>
                   </span>
                 )}
               </div>
 
               {/* Preview Table */}
-              <div className="tahoe-card-inner rounded-2xl border border-white/15 overflow-hidden">
-                <div className="overflow-x-auto max-h-60 overflow-y-auto">
-                  <table className="w-full text-left text-xs" style={{ borderCollapse: 'separate', borderSpacing: 0 }}>
+              <div className="tps-tahoe-table-wrap tahoe-card-inner rounded-2xl border border-white/15 overflow-hidden">
+                <div className="tps-tahoe-table-scroll overflow-x-auto max-h-60 overflow-y-auto">
+                  <table className="w-full text-left" style={{ ...TAHOE_TABLE_STYLE, fontSize: 12 }}>
                     <thead>
-                      <tr className="bg-black/35 text-[10.5px] uppercase text-white/65">
-                        <th className="px-3 py-2 font-bold">#</th>
-                        <th className="px-3 py-2 font-bold">Status</th>
+                      <tr className="text-[10.5px] uppercase">
+                        <th className="fleet-list-th px-3 py-2 font-semibold" style={TAHOE_HEADER_STICKY_STYLE}>#</th>
+                        <th className="fleet-list-th px-3 py-2 font-semibold" style={TAHOE_HEADER_STICKY_STYLE}>Status</th>
                         {schema.fields
                           .filter((f) => columnMap[f.key] !== null && columnMap[f.key] !== undefined)
                           .slice(0, 6)
                           .map((f) => (
-                            <th key={f.key} className="px-3 py-2 font-bold whitespace-nowrap">
+                            <th key={f.key} className="fleet-list-th px-3 py-2 font-semibold whitespace-nowrap" style={TAHOE_HEADER_STICKY_STYLE}>
                               {f.label}
                             </th>
                           ))}
@@ -361,9 +370,9 @@ export function SpreadsheetImportModal<T extends Record<string, any>>({
                     </thead>
                     <tbody>
                       {importPreview.previewRows.slice(0, 12).map((row) => (
-                        <tr key={row.rowNumber} className="border-t border-white/10">
-                          <td className="px-3 py-2 text-white/50 tabular-nums">{row.rowNumber}</td>
-                          <td className="px-3 py-2 whitespace-nowrap">
+                        <tr key={row.rowNumber}>
+                          <td className="px-3 py-2 text-white/50 tabular-nums" style={TAHOE_CELL_BORDER_STYLE}>{row.rowNumber}</td>
+                          <td className="px-3 py-2 whitespace-nowrap" style={TAHOE_CELL_BORDER_STYLE}>
                             {row.status === 'new' && (
                               <span className="px-2 py-0.5 rounded-full bg-[#30D158]/20 text-[#30D158] text-[10px] font-bold">
                                 Nou

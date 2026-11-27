@@ -1,4 +1,5 @@
 import { exportRowsToExcel, type ExcelColumn } from './exportExcel';
+import type { CargoOrder } from '../data/mockData';
 
 export type ImportEntityType = 'fleet' | 'drivers' | 'clients' | 'orders';
 
@@ -794,6 +795,36 @@ export const IMPORT_SCHEMAS: Record<ImportEntityType, ImportEntitySchema> = {
         sampleValue: '8',
       },
       {
+        key: 'palletType',
+        label: 'Tip Palet',
+        aliases: ['tip palet', 'tip paleti', 'pallet type', 'pallet', 'ambalaj'],
+        sampleValue: 'Europallet',
+      },
+      {
+        key: 'colli',
+        label: 'Nr. Colete',
+        aliases: ['nr colete', 'colete', 'colli', 'baxuri', 'cartons'],
+        sampleValue: '24',
+      },
+      {
+        key: 'pickupAddress',
+        label: 'Adresă Încărcare',
+        aliases: ['adresa incarcare', 'adresa exacta incarcare', 'pickup address', 'strada incarcare', 'punct incarcare'],
+        sampleValue: 'IZ NÖ-Süd, Straße 3, 2355 Wiener Neudorf',
+      },
+      {
+        key: 'deliveryAddress',
+        label: 'Adresă Descărcare',
+        aliases: ['adresa descarcare', 'adresa exacta descarcare', 'delivery address', 'strada descarcare', 'punct descarcare'],
+        sampleValue: 'Waalhaven Noordzijde 48, 3087 BL Rotterdam',
+      },
+      {
+        key: 'clientRef',
+        label: 'Referință Client',
+        aliases: ['referinta client', 'ref client', 'ref comanda client', 'client ref', 'po', 'referinta', 'comanda nr'],
+        sampleValue: 'PO-88412',
+      },
+      {
         key: 'tempReq',
         label: 'Temperatură (°C)',
         aliases: ['temperatura', 'temp'],
@@ -893,6 +924,15 @@ export function downloadImportTemplateExcel(entityType: ImportEntityType): void 
     rows: [sampleRow],
     columns,
   });
+}
+
+function normalizeImportedPalletType(raw: string): CargoOrder['palletType'] | undefined {
+  const s = String(raw || '').trim();
+  if (!s) return undefined;
+  if (/blok/i.test(s)) return 'Blokpallet';
+  if (/cc|tag\s*6/i.test(s)) return 'CC TAG 6';
+  if (/eenmal|one\s*way|unic/i.test(s)) return 'Eenmalige';
+  return 'Europallet';
 }
 
 function inferVehicleKind(rawKind: string, rawBrand: string, rawModel: string): 'tractor' | 'semitrailer' | 'express' | 'car' {
@@ -1149,6 +1189,9 @@ function createEntityRecord(
     };
   }
 
+  const palletType = normalizeImportedPalletType(m.palletType);
+  const parsedColli = m.colli?.trim() ? Math.round(parseLocaleNumber(m.colli, 0)) : 0;
+  const tempReq = parseLocaleNumber(m.tempReq, 4);
   return {
     id: `CMD-IMP-${stamp}`,
     client: m.client,
@@ -1158,11 +1201,21 @@ function createEntityRecord(
     toCountry: (m.toCountry || 'DE').toUpperCase().slice(0, 2),
     ldm: Math.min(13.6, Math.max(0.4, parseLocaleNumber(m.ldm, 3.2))),
     weightTons: parseLocaleNumber(m.weightTons, 5.0),
-    tempReq: parseLocaleNumber(m.tempReq, 4),
+    tempReq,
+    tempZone: tempReq <= -10 ? 'Zona 1 (Față)' : 'Zona 2 (Spate)',
     pallets: Math.max(1, Math.round(parseLocaleNumber(m.pallets, 8))),
+    ...(palletType ? { palletType } : {}),
+    ...(parsedColli > 0 ? { colli: parsedColli } : {}),
+    ...(m.pickupAddress?.trim() ? { pickupAddress: m.pickupAddress.trim() } : {}),
+    ...(m.deliveryAddress?.trim() ? { deliveryAddress: m.deliveryAddress.trim() } : {}),
+    ...(m.clientRef?.trim() ? { clientRef: m.clientRef.trim() } : {}),
     cargoType: m.cargoType || 'Marfă Frigo Controlată',
+    status: 'Nealocat',
     loadingWindow: m.loadingWindow || 'Azi / Mâine',
+    deliveryDeadline: m.latestDelivery || '48h',
     latestDelivery: m.latestDelivery || '48h',
+    stackable: true,
+    palletExchange: false,
     revenueEur: Math.max(50, Math.round(parseLocaleNumber(m.revenueEur, 600))),
   };
 }
@@ -1245,6 +1298,12 @@ function mergeEntityPatch(entityType: ImportEntityType, cur: any, m: Record<stri
     ...cur,
     ...(nonEmpty(m.ldm) ? { ldm: parseLocaleNumber(m.ldm, cur.ldm) } : {}),
     ...(nonEmpty(m.weightTons) ? { weightTons: parseLocaleNumber(m.weightTons, cur.weightTons) } : {}),
+    ...(nonEmpty(m.pallets) ? { pallets: Math.max(1, Math.round(parseLocaleNumber(m.pallets, cur.pallets || 8))) } : {}),
+    ...(nonEmpty(m.palletType) ? { palletType: normalizeImportedPalletType(m.palletType) } : {}),
+    ...(nonEmpty(m.colli) ? { colli: Math.max(1, Math.round(parseLocaleNumber(m.colli, cur.colli || 1))) } : {}),
+    ...(nonEmpty(m.pickupAddress) ? { pickupAddress: m.pickupAddress.trim() } : {}),
+    ...(nonEmpty(m.deliveryAddress) ? { deliveryAddress: m.deliveryAddress.trim() } : {}),
+    ...(nonEmpty(m.clientRef) ? { clientRef: m.clientRef.trim() } : {}),
     ...(nonEmpty(m.tempReq) ? { tempReq: parseLocaleNumber(m.tempReq, cur.tempReq) } : {}),
     ...(nonEmpty(m.revenueEur) ? { revenueEur: Math.round(parseLocaleNumber(m.revenueEur, cur.revenueEur)) } : {}),
   };

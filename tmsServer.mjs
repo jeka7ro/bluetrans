@@ -1,19 +1,102 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { authenticateApiRequest } from './authServer.mjs'
+import {
+  authenticateApiRequest,
+  issueDriverPortalToken,
+  verifyDriverPortalToken,
+} from './authServer.mjs'
 import {
   buildRealisticCargoTrackTick,
   computeServerDetourKm,
   computeServerIncrementalCost,
+  lookupHubCountry,
   scanExchangeOpportunitiesForFleet,
 } from './sharedLogisticsCore.mjs'
 
 const ALLOWED_POD_EXTS = new Set(['.pdf', '.jpg', '.jpeg', '.png', '.webp'])
 const MAX_POD_BYTES = 12 * 1024 * 1024
 
-// Active SSE subscribers: Set<{ res, tenantId, userId, keepaliveTimer }>
+// Active SSE subscribers: Set<{ res, tenantId, userId, role, driverTrailerId, keepaliveTimer }>
 const sseClients = new Set()
+
+const DRIVER_PIN_WINDOW_MS = 5 * 60 * 1000
+const DRIVER_PIN_MAX_ATTEMPTS = 10
+const DRIVER_PIN_IP_MAX_ATTEMPTS = 30
+const driverPinRateMap = new Map()
+
+const SERVER_WEATHER_TTL_MS = 15 * 60 * 1000
+const SERVER_WEATHER_BACKOFF_MS = 5 * 60 * 1000
+let serverWeatherCache = null
+let serverWeatherBackoffUntilMs = 0
+let serverWeatherInFlight = null
+
+async function fetchEuropeWeatherCached(dataDir, lats, lngs) {
+  const now = Date.now()
+  if (serverWeatherCache && now - serverWeatherCache.fetchedAtMs < SERVER_WEATHER_TTL_MS) {
+    return { ok: true, payload: serverWeatherCache.payload, source: 'memory-cache' }
+  }
+
+  const diskPath = path.join(dataDir, '_open_meteo_europe_cache.json')
+  if (!serverWeatherCache) {
+    const disk = readJsonSafe(diskPath, null)
+    if (disk && typeof disk.fetchedAtMs === 'number' && Array.isArray(disk.payload)) {
+      serverWeatherCache = disk
+      if (now - disk.fetchedAtMs < SERVER_WEATHER_TTL_MS) {
+        return { ok: true, payload: disk.payload, source: 'disk-cache' }
+      }
+    }
+  }
+
+  if (now < serverWeatherBackoffUntilMs) {
+    if (serverWeatherCache?.payload) {
+      return { ok: true, payload: serverWeatherCache.payload, source: 'stale-cache' }
+    }
+    return { ok: false, throttled: true }
+  }
+
+  if (serverWeatherInFlight) {
+    return serverWeatherInFlight
+  }
+
+  serverWeatherInFlight = (async () => {
+    try {
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lngs}&current=temperature_2m,precipitation,rain,showers,snowfall,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m&wind_speed_unit=kmh&timezone=auto`
+      const upstream = await fetch(url, { signal: AbortSignal.timeout(4500) })
+      if (!upstream.ok) {
+        serverWeatherBackoffUntilMs = Date.now() + SERVER_WEATHER_BACKOFF_MS
+        if (serverWeatherCache?.payload) {
+          return { ok: true, payload: serverWeatherCache.payload, source: 'stale-cache' }
+        }
+        return { ok: false, throttled: upstream.status === 429 }
+      }
+      const payload = await upstream.json()
+      const list = Array.isArray(payload) ? payload : [payload]
+      if (list.length > 0) {
+        const entry = { fetchedAtMs: Date.now(), payload: list }
+        serverWeatherCache = entry
+        serverWeatherBackoffUntilMs = 0
+        try {
+          writeJsonAtomic(diskPath, entry)
+        } catch {
+          // ignore read-only fs errors
+        }
+        return { ok: true, payload: list, source: 'open-meteo' }
+      }
+      return { ok: false, throttled: false }
+    } catch {
+      serverWeatherBackoffUntilMs = Date.now() + SERVER_WEATHER_BACKOFF_MS
+      if (serverWeatherCache?.payload) {
+        return { ok: true, payload: serverWeatherCache.payload, source: 'stale-cache' }
+      }
+      return { ok: false, throttled: true }
+    } finally {
+      serverWeatherInFlight = null
+    }
+  })()
+
+  return serverWeatherInFlight
+}
 
 export function closeAllTmsSseClients() {
   for (const client of Array.from(sseClients)) {
@@ -58,6 +141,9 @@ function sendJson(res, statusCode, payload) {
   res.statusCode = statusCode
   res.setHeader('Content-Type', 'application/json; charset=utf-8')
   res.setHeader('Cache-Control', 'no-store')
+  if (statusCode === 413) {
+    res.setHeader('Connection', 'close')
+  }
   res.end(JSON.stringify(payload))
 }
 
@@ -65,20 +151,29 @@ function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let total = 0
-    let tooLarge = false
+    let settled = false
     req.on('data', (chunk) => {
+      if (settled) return
       total += chunk.length
       if (total > maxBytes) {
-        tooLarge = true
+        settled = true
+        req.pause?.()
+        reject(Object.assign(new Error('Payload prea mare.'), { statusCode: 413 }))
+        const timer = setTimeout(() => {
+          try {
+            req.destroy?.()
+          } catch {
+            // ignore teardown errors
+          }
+        }, 50)
+        timer.unref?.()
         return
       }
       chunks.push(chunk)
     })
     req.on('end', () => {
-      if (tooLarge) {
-        reject(Object.assign(new Error('Payload prea mare.'), { statusCode: 413 }))
-        return
-      }
+      if (settled) return
+      settled = true
       try {
         const raw = Buffer.concat(chunks).toString('utf8')
         resolve(JSON.parse(raw || '{}'))
@@ -86,8 +181,191 @@ function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
         reject(Object.assign(new Error('JSON invalid.'), { statusCode: 400 }))
       }
     })
-    req.on('error', reject)
+    req.on('error', (err) => {
+      if (settled) return
+      settled = true
+      reject(err)
+    })
   })
+}
+
+function getClientIp(req) {
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
+  return xff || req.socket?.remoteAddress || 'unknown'
+}
+
+function isDriverPinRateLimited(ip, plateKey) {
+  const now = Date.now()
+  if (driverPinRateMap.size > 500) {
+    for (const [k, entry] of driverPinRateMap.entries()) {
+      if (!entry || now >= entry.resetAt) driverPinRateMap.delete(k)
+    }
+  }
+  const pairKey = `${ip}::${plateKey || '*'}`
+  const pairEntry = driverPinRateMap.get(pairKey)
+  if (pairEntry && now < pairEntry.resetAt && pairEntry.count >= DRIVER_PIN_MAX_ATTEMPTS) {
+    return true
+  }
+  const ipKey = `${ip}::__ip__`
+  const ipEntry = driverPinRateMap.get(ipKey)
+  if (ipEntry && now < ipEntry.resetAt && ipEntry.count >= DRIVER_PIN_IP_MAX_ATTEMPTS) {
+    return true
+  }
+  return false
+}
+
+function recordDriverPinFailure(ip, plateKey) {
+  const now = Date.now()
+  for (const key of [`${ip}::${plateKey || '*'}`, `${ip}::__ip__`]) {
+    const cur = driverPinRateMap.get(key)
+    if (!cur || now >= cur.resetAt) {
+      driverPinRateMap.set(key, { count: 1, resetAt: now + DRIVER_PIN_WINDOW_MS })
+    } else {
+      cur.count += 1
+    }
+  }
+}
+
+function clearDriverPinFailures(ip, plateKey) {
+  driverPinRateMap.delete(`${ip}::${plateKey || '*'}`)
+}
+
+function isSafeExternalUrl(rawUrl) {
+  let parsed
+  try {
+    parsed = new URL(String(rawUrl || '').trim())
+  } catch {
+    return false
+  }
+  if (!/^https?:$/i.test(parsed.protocol)) return false
+  if (process.env.CARGO_TRACK_ALLOW_PRIVATE === '1') return true
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (!host) return false
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '::'
+  ) {
+    return false
+  }
+  if (/^(fc|fd)[0-9a-f]{2}:/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host)) {
+    return false
+  }
+  const v4Mapped = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i)
+  const ipv4Candidate = v4Mapped ? v4Mapped[1] : host
+  const ipv4Match = ipv4Candidate.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1])
+    const b = Number(ipv4Match[2])
+    if (a === 0 || a === 10 || a === 127) return false
+    if (a === 169 && b === 254) return false
+    if (a === 172 && b >= 16 && b <= 31) return false
+    if (a === 192 && b === 168) return false
+    if (a === 100 && b >= 64 && b <= 127) return false
+  }
+  return true
+}
+
+const ISO_TO_SMARTBILL_COUNTRY = {
+  DE: 'Germany',
+  NL: 'Netherlands',
+  AT: 'Austria',
+  HU: 'Hungary',
+  SE: 'Sweden',
+  FR: 'France',
+  IT: 'Italy',
+  PL: 'Poland',
+  BE: 'Belgium',
+  ES: 'Spain',
+  DK: 'Denmark',
+  CZ: 'Czechia',
+  SK: 'Slovakia',
+  RO: 'Romania',
+  GB: 'United Kingdom',
+  UK: 'United Kingdom',
+  CH: 'Switzerland',
+  NO: 'Norway',
+  BG: 'Bulgaria',
+  PT: 'Portugal',
+  SI: 'Slovenia',
+  HR: 'Croatia',
+  LU: 'Luxembourg',
+  FI: 'Finland',
+  GR: 'Greece',
+  IE: 'Ireland',
+  LT: 'Lithuania',
+  LV: 'Latvia',
+  EE: 'Estonia',
+}
+
+function resolveSmartBillClientFiscal({ ws, client, clientVatRaw, clientCountryRaw, route }) {
+  const clientLower = String(client || '').trim().toLowerCase()
+  const clientsArr = Array.isArray(ws.clients) ? ws.clients : []
+  const matchedClient =
+    clientsArr.find((c) => c && String(c.name || '').trim().toLowerCase() === clientLower) ||
+    clientsArr.find((c) => {
+      const cName = String(c?.name || '').trim().toLowerCase()
+      return cName.length >= 3 && (clientLower.includes(cName) || cName.includes(clientLower))
+    })
+
+  const clientVat =
+    clientVatRaw ||
+    String(matchedClient?.vatCode || matchedClient?.cif || matchedClient?.cui || '')
+      .replace(/^-$/, '')
+      .trim()
+  const explicitCountry = String(clientCountryRaw || '').trim().toUpperCase()
+  const matchedCountry = String(matchedClient?.countryCode || '').trim().toUpperCase()
+  const vatPrefixMatch = clientVat.toUpperCase().match(/^([A-Z]{2})/)
+  const vatPrefix = vatPrefixMatch ? vatPrefixMatch[1] : ''
+  let clientCountryCode = (explicitCountry || matchedCountry || vatPrefix || '').slice(0, 2)
+
+  let isDomesticRo = false
+  if (clientVat.toUpperCase().startsWith('RO')) {
+    isDomesticRo = true
+    clientCountryCode = 'RO'
+  } else if (vatPrefix && vatPrefix !== 'RO') {
+    isDomesticRo = false
+    clientCountryCode = explicitCountry || matchedCountry || vatPrefix
+  } else if (clientCountryCode === 'RO') {
+    isDomesticRo = true
+  } else if (clientCountryCode) {
+    isDomesticRo = false
+  } else {
+    const stops = String(route || '')
+      .split(/→|->|—|–/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const stopCountries = stops.map((s) => lookupHubCountry(s, '')).filter(Boolean)
+    if (
+      stops.length >= 2 &&
+      stopCountries.length === stops.length &&
+      stopCountries.every((c) => c === 'RO')
+    ) {
+      isDomesticRo = true
+      clientCountryCode = 'RO'
+    } else {
+      isDomesticRo = false
+      const nonRoStop = [...stopCountries].reverse().find((c) => c && c !== 'RO')
+      if (nonRoStop) {
+        clientCountryCode = nonRoStop
+      }
+    }
+  }
+
+  const countryName = isDomesticRo
+    ? 'Romania'
+    : ISO_TO_SMARTBILL_COUNTRY[clientCountryCode] || 'Germany'
+
+  return {
+    matchedClient,
+    clientVat,
+    clientCountryCode: isDomesticRo ? 'RO' : clientCountryCode || 'DE',
+    countryName,
+    isDomesticRo,
+  }
 }
 
 function sanitizeSafeSlug(raw = 'blue-trans') {
@@ -143,6 +421,8 @@ function defaultTenants() {
       plan: 'Enterprise SaaS',
       maxTrucks: 60,
       primaryColor: '#0A84FF',
+      slogan: 'Always On The Right Way',
+      seedMode: 'demo',
       createdAt: '2026-11-09T08:00:00.000Z',
     },
     {
@@ -153,9 +433,22 @@ function defaultTenants() {
       plan: 'Pro Fleet',
       maxTrucks: 25,
       primaryColor: '#30D158',
+      slogan: 'Nordic Refrigerated Express',
+      seedMode: 'demo',
       createdAt: '2026-11-10T09:00:00.000Z',
     },
   ]
+}
+
+function normalizeTenantHex(rawHex) {
+  const s = String(rawHex || '').trim()
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toUpperCase() : '#0A84FF'
+}
+
+function isGlobalTenantAdmin(session) {
+  if (!session?.user || session.user.role !== 'ADMIN') return false
+  const userTenant = String(session.user.tenantId || '').trim().toLowerCase()
+  return userTenant === 'all' || (!userTenant && session.user.id === 'usr-admin-1')
 }
 
 function loadTenants(dataDir) {
@@ -173,10 +466,63 @@ function saveTenants(dataDir, tenants) {
   writeJsonAtomic(path.join(dataDir, 'tenants.json'), tenants)
 }
 
+function validateTenantAccess(dataDir, tenantId, session, res) {
+  const tenants = loadTenants(dataDir)
+  const found = tenants.find((t) => t.id === tenantId)
+  if (!found) {
+    sendJson(res, 404, { ok: false, error: 'Organizația solicitată nu există.' })
+    return null
+  }
+  if (!isGlobalTenantAdmin(session)) {
+    const userTenantId = sanitizeSafeSlug(session?.user?.tenantId || 'blue-trans')
+    if (userTenantId !== found.id) {
+      sendJson(res, 403, { ok: false, error: 'Acces restricționat la această organizație.' })
+      return null
+    }
+  }
+  return { tenant: found, tenants }
+}
+
+function safeUnlinkTenantFile(dataDir, subDir, tenantId, rawFileName) {
+  const safeName = sanitizeSafeFileName(rawFileName)
+  if (!safeName) return
+  const targetDir = path.resolve(dataDir, subDir, sanitizeSafeSlug(tenantId))
+  const filePath = path.resolve(targetDir, safeName)
+  if (!filePath.startsWith(targetDir + path.sep)) return
+  try {
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath)
+    }
+  } catch {
+    // ignore unlink failures
+  }
+}
+
+function sweepTenantUploadDir(dataDir, subDir, tenantId) {
+  const targetDir = path.resolve(dataDir, subDir, sanitizeSafeSlug(tenantId))
+  try {
+    if (!fs.existsSync(targetDir)) return
+    for (const name of fs.readdirSync(targetDir)) {
+      const filePath = path.resolve(targetDir, name)
+      if (!filePath.startsWith(targetDir + path.sep)) continue
+      try {
+        if (fs.statSync(filePath).isFile()) {
+          fs.unlinkSync(filePath)
+        }
+      } catch {
+        // ignore per-file errors
+      }
+    }
+  } catch {
+    // ignore dir errors
+  }
+}
+
 function createEmptyWorkspace(tenantId) {
   return {
     tenantId,
     initialized: false,
+    productionMode: false,
     rev: 0,
     updatedAt: new Date().toISOString(),
     updatedBy: 'Sistem',
@@ -224,13 +570,20 @@ function createEmptyWorkspace(tenantId) {
       tachoApiUrl: '',
       tachoToken: '',
       timoComApiKey: '',
-      transEuApiKey: '',
+      cargo123ApiKey: '',
+      smartBillEmail: '',
+      smartBillToken: '',
+      smartBillSeries: 'BTS',
       resendApiKey: '',
       senderEmail: 'dispecerat@bluetrans.ro',
       whatsappToken: '',
       whatsappPhoneId: '',
       anafCompanyCif: 'RO31894510',
       anafCompanyName: 'BLUE TRANS SPEDITION SRL',
+      anafRegCom: 'J05/1142/2018',
+      anafCompanyAddress: 'Calea Borșului nr. 45, Oradea, Jud. Bihor, România',
+      anafCompanyIban: 'RO49 BTRL EURC RT04 8291 0401 (Banca Transilvania)',
+      anafCompanySwift: 'BTRLRO22',
     },
   }
 }
@@ -275,6 +628,14 @@ function buildPublicIntegrationStatus(ws) {
   const envTimo = Boolean(process.env.TIMOCOM_API_KEY)
   const envCargo123 = Boolean(process.env.CARGO123_API_KEY)
   const envSmartBill = Boolean(process.env.SMARTBILL_API_TOKEN)
+  const legalProfile = {
+    companyName: s.anafCompanyName || 'BLUE TRANS SPEDITION SRL',
+    companyCif: s.anafCompanyCif || 'RO31894510',
+    regCom: s.anafRegCom || 'J05/1142/2018',
+    address: s.anafCompanyAddress || 'Calea Borșului nr. 45, Oradea, Jud. Bihor, România',
+    ibanEur: s.anafCompanyIban || 'RO49 BTRL EURC RT04 8291 0401 (Banca Transilvania)',
+    swift: s.anafCompanySwift || 'BTRLRO22',
+  }
 
   return {
     cargoTrack: {
@@ -294,17 +655,15 @@ function buildPublicIntegrationStatus(ws) {
     burse: {
       timoComConfigured: Boolean(s.timoComApiKey || envTimo),
       cargo123Configured: Boolean(s.cargo123ApiKey || envCargo123),
-      transEuConfigured: Boolean(s.transEuApiKey),
       maskedTimoCom: maskSecret(s.timoComApiKey || process.env.TIMOCOM_API_KEY || ''),
       masked123Cargo: maskSecret(s.cargo123ApiKey || process.env.CARGO123_API_KEY || ''),
-      maskedTransEu: maskSecret(s.transEuApiKey || ''),
       lastScanAt: ws.lastExchangeScanAt || '',
       matchesCount: Array.isArray(ws.exchangeMatches) ? ws.exchangeMatches.length : 0,
     },
     smartBill: {
       configured: Boolean(s.smartBillToken || envSmartBill),
-      email: s.smartBillEmail || '',
-      series: s.smartBillSeries || 'BTS',
+      email: s.smartBillEmail || process.env.SMARTBILL_EMAIL || '',
+      series: s.smartBillSeries || process.env.SMARTBILL_SERIES || 'BTS',
       maskedToken: maskSecret(s.smartBillToken || process.env.SMARTBILL_API_TOKEN || ''),
     },
     notificari: {
@@ -316,10 +675,11 @@ function buildPublicIntegrationStatus(ws) {
       outboxCount: Array.isArray(ws.outbox) ? ws.outbox.length : 0,
     },
     eFactura: {
-      companyCif: s.anafCompanyCif || 'RO31894510',
-      companyName: s.anafCompanyName || 'BLUE TRANS SPEDITION SRL',
+      companyCif: legalProfile.companyCif,
+      companyName: legalProfile.companyName,
       ublVersion: 'UBL 2.1 CIUS-RO ANAF',
     },
+    legalProfile,
   }
 }
 
@@ -340,14 +700,13 @@ function normalizeTrailerKey(raw = '') {
 }
 
 function assertDriverScope(session, trailerId, res, message) {
-  if (
-    session?.user?.role === 'SOFER' &&
-    session.user.driverTrailerId &&
-    trailerId &&
-    normalizeTrailerKey(session.user.driverTrailerId) !== normalizeTrailerKey(trailerId)
-  ) {
-    sendJson(res, 403, { ok: false, error: message })
-    return false
+  if (session?.user?.role === 'SOFER') {
+    const scopeKey = normalizeTrailerKey(session.user.driverTrailerId)
+    const targetKey = normalizeTrailerKey(trailerId)
+    if (!scopeKey || !targetKey || scopeKey !== targetKey) {
+      sendJson(res, 403, { ok: false, error: message })
+      return false
+    }
   }
   return true
 }
@@ -403,31 +762,155 @@ function serveDriverUploadedFile({
   invalidMsg,
   notFoundMsg,
 }) {
-  const authTokenParam = String(queryParams.get('token') || '').trim()
-  const session = authenticateApiRequest(req, authDbPath, authTokenParam)
-  if (!session) {
-    sendJson(res, 401, { ok: false, error: authErrorMsg })
+  let decodedName = ''
+  try {
+    decodedName = decodeURIComponent(reqPath.slice(prefix.length) || '').trim()
+  } catch {
+    sendJson(res, 400, { ok: false, error: invalidMsg })
     return true
   }
-  const tenantId = sanitizeSafeSlug(queryParams.get('tenantId') || 'blue-trans')
-  const rawName = decodeURIComponent(reqPath.slice(prefix.length))
-  const safeName = sanitizeSafeFileName(rawName)
+  const safeName = sanitizeSafeFileName(decodedName)
   const ext = path.extname(safeName).toLowerCase()
   if (!safeName || !ALLOWED_POD_EXTS.has(ext)) {
     sendJson(res, 400, { ok: false, error: invalidMsg })
     return true
   }
+
+  const authTokenParam = String(queryParams.get('token') || '').trim()
+  const session = authenticateApiRequest(req, authDbPath, authTokenParam)
+  const driverTokenParam = String(
+    queryParams.get('driverToken') || req.headers['x-driver-token'] || ''
+  ).trim()
+  const driverTokenPayload =
+    !session && subDir === 'trip-docs' && driverTokenParam
+      ? verifyDriverPortalToken(authDbPath, driverTokenParam)
+      : null
+
+  if (!session && !driverTokenPayload) {
+    sendJson(res, 401, { ok: false, error: authErrorMsg })
+    return true
+  }
+
+  const tenantId = sanitizeSafeSlug(
+    queryParams.get('tenantId') || driverTokenPayload?.tenantId || 'blue-trans'
+  )
+  if (
+    driverTokenPayload?.tenantId &&
+    sanitizeSafeSlug(driverTokenPayload.tenantId) !== tenantId
+  ) {
+    sendJson(res, 403, { ok: false, error: 'Acces restricționat la această organizație.' })
+    return true
+  }
+  const tenantCheck = validateTenantAccess(
+    dataDir,
+    tenantId,
+    session || { user: { role: 'SOFER' } },
+    res
+  )
+  if (!tenantCheck) return true
+
   const uploadDir = path.resolve(dataDir, subDir, tenantId)
   const filePath = path.resolve(uploadDir, safeName)
-  if (!filePath.startsWith(uploadDir + path.sep) || !fs.existsSync(filePath)) {
+  const pathSafe = filePath.startsWith(uploadDir + path.sep)
+
+  if (subDir === 'trip-docs' || session?.user?.role === 'SOFER') {
+    const ws = loadWorkspace(dataDir, tenantId)
+    if (subDir === 'trip-docs') {
+      const docMeta = (ws.tripDocs || []).find(
+        (d) => d && sanitizeSafeFileName(d.fileName) === safeName
+      )
+      if ((session?.user?.role === 'SOFER' || driverTokenPayload) && docMeta?.dispatchOnly) {
+        sendJson(res, 403, {
+          ok: false,
+          error: 'Document confidențial destinat exclusiv dispeceratului.',
+        })
+        return true
+      }
+      if (driverTokenPayload) {
+        if (ws.driverPortalSecurity?.pinRequired && !driverTokenPayload.pinVerified) {
+          sendJson(res, 401, { ok: false, error: authErrorMsg })
+          return true
+        }
+        if (!docMeta) {
+          if (pathSafe && fs.existsSync(filePath)) {
+            sendJson(res, 403, { ok: false, error: 'Acces permis doar pentru camionul asignat.' })
+          } else {
+            sendJson(res, 404, { ok: false, error: notFoundMsg })
+          }
+          return true
+        }
+        const tokenPlateKey = normalizeTrailerKey(driverTokenPayload.plate)
+        if (driverTokenPayload.pinVerified && !tokenPlateKey) {
+          sendJson(res, 403, { ok: false, error: 'Acces permis doar pentru camionul asignat.' })
+          return true
+        }
+        if (tokenPlateKey && normalizeTrailerKey(docMeta.trailerId) !== tokenPlateKey) {
+          sendJson(res, 403, { ok: false, error: 'Acces permis doar pentru camionul asignat.' })
+          return true
+        }
+      } else if (session?.user?.role === 'SOFER') {
+        const scopeKey = normalizeTrailerKey(session.user.driverTrailerId)
+        if (!scopeKey) {
+          sendJson(res, 403, { ok: false, error: 'Acces permis doar pentru camionul asignat.' })
+          return true
+        }
+        if (!docMeta) {
+          if (pathSafe && fs.existsSync(filePath)) {
+            sendJson(res, 403, { ok: false, error: 'Acces permis doar pentru camionul asignat.' })
+          } else {
+            sendJson(res, 404, { ok: false, error: notFoundMsg })
+          }
+          return true
+        }
+        if (normalizeTrailerKey(docMeta.trailerId) !== scopeKey) {
+          sendJson(res, 403, { ok: false, error: 'Acces permis doar pentru camionul asignat.' })
+          return true
+        }
+      }
+    } else if (session?.user?.role === 'SOFER') {
+      const scopeKey = normalizeTrailerKey(session.user.driverTrailerId)
+      if (!scopeKey) {
+        sendJson(res, 403, { ok: false, error: 'Acces permis doar pentru camionul asignat.' })
+        return true
+      }
+      const records = subDir === 'pod-uploads' ? ws.podFiles || [] : ws.driverExpenses || []
+      const meta = records.find(
+        (item) => item?.fileName && sanitizeSafeFileName(item.fileName) === safeName
+      )
+      if (!meta) {
+        if (pathSafe && fs.existsSync(filePath)) {
+          sendJson(res, 403, { ok: false, error: 'Acces permis doar pentru camionul asignat.' })
+        } else {
+          sendJson(res, 404, { ok: false, error: notFoundMsg })
+        }
+        return true
+      }
+      if (normalizeTrailerKey(meta.trailerId) !== scopeKey) {
+        sendJson(res, 403, { ok: false, error: 'Acces permis doar pentru camionul asignat.' })
+        return true
+      }
+    }
+  }
+
+  if (decodedName !== safeName) {
+    sendJson(res, 400, { ok: false, error: invalidMsg })
+    return true
+  }
+  if (!pathSafe || !fs.existsSync(filePath)) {
     sendJson(res, 404, { ok: false, error: notFoundMsg })
     return true
   }
   const stat = fs.statSync(filePath)
+  const encodedDispositionName = encodeURIComponent(safeName).replace(
+    /['()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
+  )
   res.statusCode = 200
   res.setHeader('Content-Type', getMimeForExt(ext))
   res.setHeader('Content-Length', String(stat.size))
   res.setHeader('Cache-Control', 'no-cache')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodedDispositionName}`)
   if (req.method === 'HEAD') {
     res.end()
     return true
@@ -453,9 +936,12 @@ function toClientWorkspacePayload(ws, userRole = 'ADMIN', driverTrailerId = '') 
   const { integrationSecrets: _hidden, ...rest } = ws
   if (userRole === 'SOFER') {
     const scopeKey = normalizeTrailerKey(driverTrailerId)
-    const matchedTrailer = (rest.trailers || []).find(
-      (t) => normalizeTrailerKey(t.id) === scopeKey
-    )
+    const matchedTrailers = scopeKey
+      ? (Array.isArray(rest.trailers) ? rest.trailers : []).filter(
+          (t) => normalizeTrailerKey(t?.id) === scopeKey
+        )
+      : []
+    const matchedTrailer = matchedTrailers[0] || null
     const tractorKey = matchedTrailer
       ? normalizeTrailerKey(String(matchedTrailer.tractorId || '').split(' (')[0])
       : ''
@@ -478,18 +964,20 @@ function toClientWorkspacePayload(ws, userRole = 'ADMIN', driverTrailerId = '') 
     )
 
     const scopedFleetTech = {}
-    if (rest.fleetTechMap && typeof rest.fleetTechMap === 'object') {
+    if (scopeKey && rest.fleetTechMap && typeof rest.fleetTechMap === 'object') {
       for (const [k, v] of Object.entries(rest.fleetTechMap)) {
-        if (!scopeKey || normalizeTrailerKey(k) === scopeKey) {
+        const kNorm = normalizeTrailerKey(k)
+        if (kNorm === scopeKey || (tractorKey && kNorm === tractorKey)) {
           scopedFleetTech[k] = v
         }
       }
     }
 
     const scopedFleetVins = {}
-    if (rest.fleetVinsMap && typeof rest.fleetVinsMap === 'object') {
+    if (scopeKey && rest.fleetVinsMap && typeof rest.fleetVinsMap === 'object') {
       for (const [k, v] of Object.entries(rest.fleetVinsMap)) {
-        if (!scopeKey || normalizeTrailerKey(k) === scopeKey) {
+        const kNorm = normalizeTrailerKey(k)
+        if (kNorm === scopeKey || (tractorKey && kNorm === tractorKey)) {
           scopedFleetVins[k] = v
         }
       }
@@ -501,30 +989,97 @@ function toClientWorkspacePayload(ws, userRole = 'ADMIN', driverTrailerId = '') 
       return dKey === scopeKey
     })
 
+    const scopedDriverExpenses = scopeKey
+      ? (Array.isArray(rest.driverExpenses) ? rest.driverExpenses : []).filter(
+          (exp) => normalizeTrailerKey(exp?.trailerId) === scopeKey
+        )
+      : []
+
+    const scopedPodFiles = scopeKey
+      ? (Array.isArray(rest.podFiles) ? rest.podFiles : []).filter(
+          (pod) => normalizeTrailerKey(pod?.trailerId) === scopeKey
+        )
+      : []
+
+    const scopedDriverMessages = {}
+    if (scopeKey && rest.driverMessages && typeof rest.driverMessages === 'object') {
+      for (const [k, v] of Object.entries(rest.driverMessages)) {
+        if (normalizeTrailerKey(k) === scopeKey) {
+          scopedDriverMessages[k] = v
+        }
+      }
+    }
+
+    const allowedSegIds = new Set(
+      (Array.isArray(matchedTrailer?.segments) ? matchedTrailer.segments : [])
+        .map((s) => String(s?.id || ''))
+        .filter(Boolean)
+    )
+    const scopedDriverCheckins = {}
+    if (scopeKey && rest.driverCheckins && typeof rest.driverCheckins === 'object') {
+      for (const [k, v] of Object.entries(rest.driverCheckins)) {
+        if (allowedSegIds.has(k)) {
+          scopedDriverCheckins[k] = v
+        }
+      }
+    }
+
+    const scopedSwapScenarios = scopeKey
+      ? (Array.isArray(rest.swapScenarios) ? rest.swapScenarios : []).filter((sc) => {
+          const keys = [
+            normalizeTrailerKey(sc?.tractorA?.currentTrailerId),
+            normalizeTrailerKey(sc?.tractorB?.currentTrailerId),
+            normalizeTrailerKey(String(sc?.tractorA?.tractorId || '').split(' (')[0]),
+            normalizeTrailerKey(String(sc?.tractorB?.tractorId || '').split(' (')[0]),
+          ].filter(Boolean)
+          return keys.includes(scopeKey) || (tractorKey && keys.includes(tractorKey))
+        })
+      : []
+
+    const scopedPlanningCards = scopeKey
+      ? (Array.isArray(rest.planningCards) ? rest.planningCards : [])
+          .filter((c) => {
+            const cTr = normalizeTrailerKey(c?.trailerId)
+            const cTractor = normalizeTrailerKey(c?.tractorPlate)
+            return cTr === scopeKey || (tractorKey && (cTractor === tractorKey || cTr === tractorKey))
+          })
+          .map(stripRevenueFromItem)
+      : []
+
+    const scopedActiveLoads = scopeKey
+      ? (Array.isArray(rest.activeLoads) ? rest.activeLoads : [])
+          .filter((l) => normalizeTrailerKey(l?.trailerId) === scopeKey)
+          .map(stripRevenueFromItem)
+      : []
+
     return {
       ...rest,
+      trailers: matchedTrailers.map(stripRevenueFromItem),
+      unassignedOrders: [],
       invoices: [],
       uitCodes: {},
       proposals: [],
       clients: [],
+      offerLinks: [],
       exchangeMatches: [],
       outbox: [],
+      auditLog: [],
       fleetItems: scopedFleetItems,
       driversDocs: scopedDriversDocs,
       fleetTechMap: scopedFleetTech,
       fleetVinsMap: scopedFleetVins,
       tripDocs: scopedTripDocs,
+      podFiles: scopedPodFiles,
+      driverMessages: scopedDriverMessages,
+      driverCheckins: scopedDriverCheckins,
+      swapScenarios: scopedSwapScenarios,
       driverPortalSecurity: {
         pinRequired: Boolean(rest.driverPortalSecurity?.pinRequired),
         pinsByTrailer: {},
       },
-      planningCards: Array.isArray(rest.planningCards)
-        ? rest.planningCards.map(stripRevenueFromItem)
-        : [],
-      activeLoads: Array.isArray(rest.activeLoads)
-        ? rest.activeLoads.map(stripRevenueFromItem)
-        : [],
-      driverExpenses: Array.isArray(rest.driverExpenses) ? rest.driverExpenses : [],
+      planningCards: scopedPlanningCards,
+      activeLoads: scopedActiveLoads,
+      driverExpenses: scopedDriverExpenses,
       integrationStatus: buildPublicIntegrationStatus(ws),
     }
   }
@@ -541,11 +1096,17 @@ function saveWorkspace(dataDir, ws) {
 }
 
 function broadcastTenantUpdate(tenantId, eventPayload) {
-  const serialized = `event: tms-update\ndata: ${JSON.stringify(eventPayload)}\n\n`
+  const fullSerialized = `event: tms-update\ndata: ${JSON.stringify(eventPayload)}\n\n`
+  const driverSafePayload = {
+    type: eventPayload?.type,
+    rev: eventPayload?.rev,
+    updatedBy: eventPayload?.updatedBy,
+  }
+  const driverSerialized = `event: tms-update\ndata: ${JSON.stringify(driverSafePayload)}\n\n`
   for (const client of Array.from(sseClients)) {
     if (client.tenantId !== tenantId) continue
     try {
-      client.res.write(serialized)
+      client.res.write(client.role === 'SOFER' ? driverSerialized : fullSerialized)
     } catch {
       clearInterval(client.keepaliveTimer)
       sseClients.delete(client)
@@ -658,13 +1219,27 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
 
   const isPublicOfferApi = reqPath.startsWith('/api/public/offer')
   const isPublicDriverApi = reqPath.startsWith('/api/public/driver-')
+  const isPublicWeatherApi = reqPath === '/api/public/weather-europe'
   const isTmsApi = reqPath.startsWith('/api/tms/')
-  if (!isPublicOfferApi && !isPublicDriverApi && !isTmsApi) {
+  if (!isPublicOfferApi && !isPublicDriverApi && !isPublicWeatherApi && !isTmsApi) {
     return false
   }
 
   const dataDir = resolveTmsDataDir(rootDir)
   const queryParams = new URLSearchParams(rawQuery)
+
+  if (req.method === 'GET' && isPublicWeatherApi) {
+    const lats = String(queryParams.get('latitude') || '').trim()
+    const lngs = String(queryParams.get('longitude') || '').trim()
+    if (!/^[0-9.,-]+$/.test(lats) || !/^[0-9.,-]+$/.test(lngs)) {
+      sendJson(res, 400, { ok: false, error: 'Coordonate meteo invalide.' })
+      return true
+    }
+    void fetchEuropeWeatherCached(dataDir, lats, lngs).then((result) => {
+      sendJson(res, 200, result)
+    })
+    return true
+  }
 
   // =========================================================================
   // A. PUBLIC UN-AUTHENTICATED CLIENT OFFER PORTAL (`/api/public/offer*`)
@@ -829,11 +1404,20 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
     const tenantId = sanitizeSafeSlug(queryParams.get('tenantId') || 'blue-trans')
     const plate = String(queryParams.get('plate') || '').trim()
     const ws = loadWorkspace(dataDir, tenantId)
-    sendJson(res, 200, {
+    const pinRequired = Boolean(ws.driverPortalSecurity?.pinRequired)
+    const payload = {
       ok: true,
-      pinRequired: Boolean(ws.driverPortalSecurity?.pinRequired),
+      pinRequired,
       plate,
-    })
+    }
+    if (!pinRequired) {
+      payload.driverToken = issueDriverPortalToken(authDbPath, {
+        tenantId,
+        plate,
+        pinVerified: false,
+      })
+    }
+    sendJson(res, 200, payload)
     return true
   }
 
@@ -847,35 +1431,72 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
         const ws = loadWorkspace(dataDir, tenantId)
         const sec = ws.driverPortalSecurity || { pinRequired: false, pinsByTrailer: {} }
         if (!sec.pinRequired) {
-          sendJson(res, 200, { ok: true, unlocked: true, plate })
+          const driverToken = issueDriverPortalToken(authDbPath, {
+            tenantId,
+            plate,
+            pinVerified: false,
+          })
+          sendJson(res, 200, { ok: true, unlocked: true, plate, driverToken })
+          return
+        }
+        const clientIp = getClientIp(req)
+        const plateKey = normalizeTrailerKey(plate)
+        if (isDriverPinRateLimited(clientIp, plateKey)) {
+          sendJson(res, 429, {
+            ok: false,
+            error: 'Prea multe încercări eșuate. Așteaptă 5 minute și încearcă din nou.',
+          })
           return
         }
         const pinsMap = sec.pinsByTrailer || {}
-        const plateKey = normalizeTrailerKey(plate)
+        const uniformPinError = 'Cod PIN incorect. Solicită codul de cabină de la Dispecerat.'
+        const safePinMatches = (a, b) => {
+          if (!a || !b) return false
+          const ha = crypto.createHash('sha256').update(String(a)).digest()
+          const hb = crypto.createHash('sha256').update(String(b)).digest()
+          return crypto.timingSafeEqual(ha, hb)
+        }
+        if (!pin) {
+          recordDriverPinFailure(clientIp, plateKey)
+          sendJson(res, 401, { ok: false, error: uniformPinError })
+          return
+        }
         if (plateKey) {
           const entry = Object.entries(pinsMap).find(
             ([k]) => normalizeTrailerKey(k) === plateKey
           )
           const expectedPin = entry ? String(entry[1] || '').trim() : ''
-          if (!expectedPin || pin !== expectedPin) {
-            sendJson(res, 401, {
-              ok: false,
-              error: 'Cod PIN incorect. Solicită codul de cabină de la Dispecerat.',
-            })
+          if (!expectedPin || !safePinMatches(pin, expectedPin)) {
+            recordDriverPinFailure(clientIp, plateKey)
+            sendJson(res, 401, { ok: false, error: uniformPinError })
             return
           }
-          sendJson(res, 200, { ok: true, unlocked: true, plate: entry ? entry[0] : plate })
-          return
-        }
-        const matched = Object.entries(pinsMap).find(([, v]) => String(v || '').trim() === pin)
-        if (!matched) {
-          sendJson(res, 401, {
-            ok: false,
-            error: 'Cod PIN incorect pentru niciun camion.',
+          clearDriverPinFailures(clientIp, plateKey)
+          const resolvedPlate = entry ? entry[0] : plate
+          const driverToken = issueDriverPortalToken(authDbPath, {
+            tenantId,
+            plate: resolvedPlate,
+            pinVerified: true,
           })
+          sendJson(res, 200, { ok: true, unlocked: true, plate: resolvedPlate, driverToken })
           return
         }
-        sendJson(res, 200, { ok: true, unlocked: true, plate: matched[0] })
+        const matched = Object.entries(pinsMap).find(([, v]) =>
+          safePinMatches(pin, String(v || '').trim())
+        )
+        if (!matched) {
+          recordDriverPinFailure(clientIp, plateKey)
+          sendJson(res, 401, { ok: false, error: uniformPinError })
+          return
+        }
+        clearDriverPinFailures(clientIp, plateKey)
+        const resolvedPlate = matched[0]
+        const driverToken = issueDriverPortalToken(authDbPath, {
+          tenantId,
+          plate: resolvedPlate,
+          pinVerified: true,
+        })
+        sendJson(res, 200, { ok: true, unlocked: true, plate: resolvedPlate, driverToken })
       } catch (err) {
         sendJson(res, err?.statusCode || 500, {
           ok: false,
@@ -931,18 +1552,6 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
     (req.method === 'GET' || req.method === 'HEAD') &&
     reqPath.startsWith('/api/tms/trip-doc/')
   ) {
-    const tokenHint = String(queryParams.get('token') || '').trim()
-    const checkSession = authenticateApiRequest(req, authDbPath, tokenHint)
-    if (checkSession?.user?.role === 'SOFER') {
-      const requestedName = decodeURIComponent(reqPath.slice('/api/tms/trip-doc/'.length) || '').trim()
-      const tenantIdHint = sanitizeSafeSlug(queryParams.get('tenantId') || 'blue-trans')
-      const wsCheck = loadWorkspace(dataDir, tenantIdHint)
-      const docMeta = (wsCheck.tripDocs || []).find((d) => d.fileName === requestedName)
-      if (docMeta?.dispatchOnly) {
-        sendJson(res, 403, { ok: false, error: 'Document confidențial destinat exclusiv dispeceratului.' })
-        return true
-      }
-    }
     return serveDriverUploadedFile({
       req,
       res,
@@ -969,6 +1578,8 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
       return true
     }
     const tenantId = sanitizeSafeSlug(queryParams.get('tenantId') || 'blue-trans')
+    const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+    if (!tenantAccess) return true
 
     res.statusCode = 200
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8')
@@ -1000,6 +1611,8 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
       res,
       tenantId,
       userId: session.user.id,
+      role: session.user.role,
+      driverTrailerId: session.user.driverTrailerId || '',
       keepaliveTimer,
     }
     sseClients.add(entry)
@@ -1027,22 +1640,31 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
   // 1. Multi-Tenant SaaS Endpoints
   if (req.method === 'GET' && reqPath === '/api/tms/tenants') {
     const tenants = loadTenants(dataDir)
-    sendJson(res, 200, { ok: true, tenants })
+    if (isGlobalTenantAdmin(session)) {
+      sendJson(res, 200, { ok: true, tenants })
+    } else {
+      const userTenantId = sanitizeSafeSlug(session.user.tenantId || 'blue-trans')
+      const scoped = tenants.filter((t) => t.id === userTenantId)
+      sendJson(res, 200, { ok: true, tenants: scoped })
+    }
     return true
   }
 
   if (req.method === 'POST' && reqPath === '/api/tms/tenants') {
-    if (session.user.role !== 'ADMIN') {
-      sendJson(res, 403, { ok: false, error: 'Doar administratorul SaaS poate gestiona companiile.' })
+    if (!isGlobalTenantAdmin(session)) {
+      sendJson(res, 403, { ok: false, error: 'Doar administratorul global SaaS poate crea companii.' })
       return true
     }
     void (async () => {
       try {
         const body = await readJsonBody(req)
-        const name = String(body.name || '').trim()
-        const vatCode = String(body.vatCode || '').trim().toUpperCase()
-        const city = String(body.city || 'Oradea, RO').trim()
-        const plan = String(body.plan || 'Pro Fleet').trim()
+        const name = String(body.name || '').trim().slice(0, 120)
+        const vatCode = String(body.vatCode || '').trim().toUpperCase().slice(0, 40)
+        const city = String(body.city || 'Oradea, RO').trim().slice(0, 80)
+        const plan = String(body.plan || 'Pro Fleet').trim().slice(0, 50)
+        const slogan = String(body.slogan || 'Transport & Logistică Frigo').trim().slice(0, 90)
+        const primaryColor = normalizeTenantHex(body.primaryColor)
+        const seedMode = body.seedMode === 'demo' ? 'demo' : 'clean'
         const maxTrucks = Math.max(5, Math.min(500, Number(body.maxTrucks) || 25))
         if (!name || !vatCode) {
           sendJson(res, 400, { ok: false, error: 'Numele companiei și CUI/VAT sunt obligatorii.' })
@@ -1061,7 +1683,9 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           city,
           plan,
           maxTrucks,
-          primaryColor: String(body.primaryColor || '#0A84FF'),
+          primaryColor,
+          slogan,
+          seedMode,
           createdAt: new Date().toISOString(),
         }
         const nextTenants = [...tenants, newTenant]
@@ -1069,19 +1693,119 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
         const ws = loadWorkspace(dataDir, id)
         ws.integrationSecrets.anafCompanyCif = vatCode
         ws.integrationSecrets.anafCompanyName = name
+        ws.integrationSecrets.anafCompanyAddress = city
+        if (seedMode === 'clean') {
+          ws.initialized = true
+          ws.productionMode = true
+          ws.rev = 1
+          ws.updatedBy = session.user.name
+          ws.masterSeeds = {
+            fleet: true,
+            tech: true,
+            vins: true,
+            drivers: true,
+            clients: true,
+            invoices: true,
+          }
+          ws.auditLog = [
+            {
+              id: `a-${Date.now()}`,
+              at: new Date().toISOString(),
+              who: session.user.name,
+              action: `Companie nouă "${name}" creată în Mod Producție Curat`,
+            },
+          ]
+        }
         saveWorkspace(dataDir, ws)
         sendJson(res, 201, { ok: true, tenant: newTenant, tenants: nextTenants })
       } catch (err) {
-        sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare tenant.' })
+        sendJson(res, err?.statusCode || 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare tenant.',
+        })
       }
     })()
     return true
   }
 
+  if (req.method === 'PATCH' && reqPath.startsWith('/api/tms/tenants/')) {
+    if (!isGlobalTenantAdmin(session)) {
+      sendJson(res, 403, { ok: false, error: 'Doar administratorul global SaaS poate modifica companiile.' })
+      return true
+    }
+    const targetSlug = sanitizeSafeSlug(reqPath.slice('/api/tms/tenants/'.length))
+    void (async () => {
+      try {
+        const body = await readJsonBody(req)
+        const tenants = loadTenants(dataDir)
+        const idx = tenants.findIndex((t) => t.id === targetSlug)
+        if (idx === -1) {
+          sendJson(res, 404, { ok: false, error: 'Compania nu a fost găsită.' })
+          return
+        }
+        const cur = tenants[idx]
+        const nextTenant = {
+          ...cur,
+          name: body.name !== undefined && String(body.name).trim() ? String(body.name).trim().slice(0, 120) : cur.name,
+          vatCode: body.vatCode !== undefined && String(body.vatCode).trim() ? String(body.vatCode).trim().toUpperCase().slice(0, 40) : cur.vatCode,
+          city: body.city !== undefined && String(body.city).trim() ? String(body.city).trim().slice(0, 80) : cur.city,
+          plan: body.plan !== undefined && String(body.plan).trim() ? String(body.plan).trim().slice(0, 50) : cur.plan,
+          slogan: body.slogan !== undefined ? String(body.slogan).trim().slice(0, 90) : cur.slogan,
+          primaryColor: body.primaryColor !== undefined ? normalizeTenantHex(body.primaryColor) : cur.primaryColor,
+          maxTrucks: body.maxTrucks !== undefined ? Math.max(5, Math.min(500, Number(body.maxTrucks) || cur.maxTrucks)) : cur.maxTrucks,
+        }
+        const nextTenants = [...tenants]
+        nextTenants[idx] = nextTenant
+        saveTenants(dataDir, nextTenants)
+
+        const ws = loadWorkspace(dataDir, nextTenant.id)
+        ws.integrationSecrets.anafCompanyName = nextTenant.name
+        ws.integrationSecrets.anafCompanyCif = nextTenant.vatCode
+        saveWorkspace(dataDir, ws)
+
+        sendJson(res, 200, { ok: true, tenant: nextTenant, tenants: nextTenants })
+      } catch (err) {
+        sendJson(res, err?.statusCode || 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare actualizare tenant.',
+        })
+      }
+    })()
+    return true
+  }
+
+  if (req.method === 'DELETE' && reqPath.startsWith('/api/tms/tenants/')) {
+    if (!isGlobalTenantAdmin(session)) {
+      sendJson(res, 403, { ok: false, error: 'Doar administratorul global SaaS poate șterge companii.' })
+      return true
+    }
+    const targetSlug = sanitizeSafeSlug(reqPath.slice('/api/tms/tenants/'.length))
+    if (!targetSlug || targetSlug === 'blue-trans') {
+      sendJson(res, 400, { ok: false, error: 'Organizația principală nu poate fi ștearsă.' })
+      return true
+    }
+    const tenants = loadTenants(dataDir)
+    if (!tenants.some((t) => t.id === targetSlug)) {
+      sendJson(res, 404, { ok: false, error: 'Compania nu a fost găsită.' })
+      return true
+    }
+    const nextTenants = tenants.filter((t) => t.id !== targetSlug)
+    saveTenants(dataDir, nextTenants)
+    const wsFile = workspacePath(dataDir, targetSlug)
+    try {
+      if (fs.existsSync(wsFile)) fs.unlinkSync(wsFile)
+    } catch {
+      // ignore cleanup error
+    }
+    sendJson(res, 200, { ok: true, deletedId: targetSlug, tenants: nextTenants })
+    return true
+  }
+
   // 2. Get Current Workspace State
   if (req.method === 'GET' && reqPath === '/api/tms/state') {
-    const tenants = loadTenants(dataDir)
-    const activeTenant = tenants.find((t) => t.id === requestedTenantId) || tenants[0]
+    const tenantAccess = validateTenantAccess(dataDir, requestedTenantId, session, res)
+    if (!tenantAccess) return true
+    const { tenant: activeTenant, tenants } = tenantAccess
     const ws = loadWorkspace(dataDir, activeTenant.id)
     sendJson(res, 200, {
       ok: true,
@@ -1102,13 +1826,15 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
       try {
         const body = await readJsonBody(req, 6 * 1024 * 1024)
         const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
         const ws = loadWorkspace(dataDir, tenantId)
 
         if (reqPath === '/api/tms/bootstrap' && ws.initialized) {
           sendJson(res, 200, {
             ok: true,
             alreadyInitialized: true,
-            workspace: toClientWorkspacePayload(ws),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
           })
           return
         }
@@ -1127,47 +1853,60 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
             ok: false,
             conflict: true,
             error: `Planul a fost actualizat între timp de ${ws.updatedBy || 'un coleg'}. Se sincronizează...`,
-            workspace: toClientWorkspacePayload(ws),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
           })
           return
         }
 
         const patch = body.patch && typeof body.patch === 'object' ? body.patch : body
-        const allowedKeys = [
-          'trailers',
-          'unassignedOrders',
-          'planningCards',
-          'activeLoads',
-          'proposals',
-          'swapScenarios',
-          'clients',
-          'invoices',
-          'fleetItems',
-          'deletedFleetPlates',
-          'driversDocs',
-          'auditLog',
-        ]
-        for (const k of allowedKeys) {
-          if (Array.isArray(patch[k])) {
-            ws[k] = patch[k]
+        if (reqPath === '/api/tms/state' && session.user.role === 'FINANCIAR') {
+          for (const k of ['clients', 'invoices']) {
+            if (Array.isArray(patch[k])) {
+              ws[k] = patch[k]
+            }
           }
-        }
-        const allowedObjectMaps = [
-          'driverMessages',
-          'driverCheckins',
-          'uitCodes',
-          'fleetTechMap',
-          'fleetVinsMap',
-        ]
-        for (const mapKey of allowedObjectMaps) {
-          if (patch[mapKey] && typeof patch[mapKey] === 'object' && !Array.isArray(patch[mapKey])) {
-            ws[mapKey] = patch[mapKey]
+          if (patch.uitCodes && typeof patch.uitCodes === 'object' && !Array.isArray(patch.uitCodes)) {
+            ws.uitCodes = patch.uitCodes
           }
-        }
-        if (patch.masterSeeds && typeof patch.masterSeeds === 'object' && !Array.isArray(patch.masterSeeds)) {
-          ws.masterSeeds = {
-            ...(ws.masterSeeds || {}),
-            ...patch.masterSeeds,
+        } else {
+          const allowedKeys = [
+            'trailers',
+            'unassignedOrders',
+            'planningCards',
+            'activeLoads',
+            'proposals',
+            'swapScenarios',
+            'clients',
+            'invoices',
+            'fleetItems',
+            'deletedFleetPlates',
+            'driversDocs',
+          ]
+          if (reqPath === '/api/tms/bootstrap' || session.user.role === 'ADMIN') {
+            allowedKeys.push('auditLog')
+          }
+          for (const k of allowedKeys) {
+            if (Array.isArray(patch[k])) {
+              ws[k] = patch[k]
+            }
+          }
+          const allowedObjectMaps = [
+            'driverMessages',
+            'driverCheckins',
+            'uitCodes',
+            'fleetTechMap',
+            'fleetVinsMap',
+          ]
+          for (const mapKey of allowedObjectMaps) {
+            if (patch[mapKey] && typeof patch[mapKey] === 'object' && !Array.isArray(patch[mapKey])) {
+              ws[mapKey] = patch[mapKey]
+            }
+          }
+          if (patch.masterSeeds && typeof patch.masterSeeds === 'object' && !Array.isArray(patch.masterSeeds)) {
+            ws.masterSeeds = {
+              ...(ws.masterSeeds || {}),
+              ...patch.masterSeeds,
+            }
           }
         }
 
@@ -1185,12 +1924,105 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
 
         sendJson(res, 200, {
           ok: true,
-          workspace: toClientWorkspacePayload(ws),
+          workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
         })
       } catch (err) {
         sendJson(res, err?.statusCode || 500, {
           ok: false,
           error: err instanceof Error ? err.message : 'Eroare la salvarea stării TMS.',
+        })
+      }
+    })()
+    return true
+  }
+
+  // 3B. Clean Production Mode Reset (ADMIN only)
+  if (req.method === 'POST' && reqPath === '/api/tms/workspace/reset-production') {
+    if (session.user.role !== 'ADMIN') {
+      sendJson(res, 403, { ok: false, error: 'Doar administratorul poate inițializa modul producție.' })
+      return true
+    }
+    void (async () => {
+      try {
+        const body = await readJsonBody(req)
+        const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
+        const keepClients = body.keepClients !== false
+        const ws = loadWorkspace(dataDir, tenantId)
+
+        for (const pod of ws.podFiles || []) {
+          if (pod?.fileName) safeUnlinkTenantFile(dataDir, 'pod-uploads', tenantId, pod.fileName)
+        }
+        for (const exp of ws.driverExpenses || []) {
+          if (exp?.fileName) safeUnlinkTenantFile(dataDir, 'expense-uploads', tenantId, exp.fileName)
+        }
+        for (const doc of ws.tripDocs || []) {
+          if (doc?.fileName) safeUnlinkTenantFile(dataDir, 'trip-docs', tenantId, doc.fileName)
+        }
+        sweepTenantUploadDir(dataDir, 'pod-uploads', tenantId)
+        sweepTenantUploadDir(dataDir, 'expense-uploads', tenantId)
+        sweepTenantUploadDir(dataDir, 'trip-docs', tenantId)
+
+        if (!keepClients) {
+          ws.clients = []
+        }
+        ws.unassignedOrders = []
+        ws.planningCards = []
+        ws.activeLoads = []
+        ws.proposals = []
+        ws.swapScenarios = []
+        ws.invoices = []
+        ws.uitCodes = {}
+        ws.exchangeMatches = []
+        ws.outbox = []
+        ws.driverMessages = {}
+        ws.driverCheckins = {}
+        ws.driverExpenses = []
+        ws.podFiles = []
+        ws.tripDocs = []
+        ws.offerLinks = []
+        ws.trailers = (Array.isArray(ws.trailers) ? ws.trailers : []).map((tr) => {
+          const totalLdm = Number(tr?.totalLdm) || 13.6
+          return {
+            ...tr,
+            occupiedLdm: 0,
+            freeLdm: totalLdm,
+            softReservedLdm: 0,
+            currentWeightTons: 0,
+            segments: [],
+            status: 'Disponibilă în bază',
+          }
+        })
+
+        ws.productionMode = true
+        ws.initialized = true
+        ws.rev = Number(ws.rev || 0) + 1
+        ws.updatedBy = session.user.name
+        ws.auditLog = [
+          {
+            id: `a-${Date.now()}`,
+            at: new Date().toISOString(),
+            who: session.user.name,
+            action: `Workspace inițializat în Mod Producție Curat (${keepClients ? 'cu păstrarea clienților' : 'fără clienți'})`,
+          },
+          ...(ws.auditLog || []),
+        ].slice(0, 200)
+        saveWorkspace(dataDir, ws)
+
+        broadcastTenantUpdate(tenantId, {
+          type: 'production-reset',
+          rev: ws.rev,
+        })
+
+        sendJson(res, 200, {
+          ok: true,
+          workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+        })
+      } catch (err) {
+        sendJson(res, err?.statusCode || 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare la resetarea workspace-ului.',
         })
       }
     })()
@@ -1207,6 +2039,8 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
       try {
         const body = await readJsonBody(req)
         const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
         const proposalId = String(body.proposalId || '').trim()
         const ws = loadWorkspace(dataDir, tenantId)
 
@@ -1224,7 +2058,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           sendJson(res, 409, {
             ok: false,
             error: 'Această ofertă a fost deja acceptată de un alt dispecer.',
-            workspace: toClientWorkspacePayload(ws),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
           })
           return
         }
@@ -1235,7 +2069,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           sendJson(res, 409, {
             ok: false,
             error: `Blocaj Soft-Lock: Remorca ${target.trailerId} mai are doar ${liveFree.toFixed(1)} LDM liberi (oferta cere ${target.ldmRequested} LDM).`,
-            workspace: toClientWorkspacePayload(ws),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
           })
           return
         }
@@ -1273,10 +2107,13 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
 
         sendJson(res, 200, {
           ok: true,
-          workspace: toClientWorkspacePayload(ws),
+          workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
         })
       } catch (err) {
-        sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare acceptare.' })
+        sendJson(res, err?.statusCode || 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare acceptare.',
+        })
       }
     })()
     return true
@@ -1292,6 +2129,8 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
       try {
         const body = await readJsonBody(req)
         const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
         const trailerId = String(body.trailerId || 'BH 67 STS').trim()
         const ws = loadWorkspace(dataDir, tenantId)
         const tr = (ws.trailers || []).find((t) => t.id === trailerId)
@@ -1320,7 +2159,10 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           path: `/ofertare/${token}`,
         })
       } catch (err) {
-        sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare generare link.' })
+        sendJson(res, err?.statusCode || 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare generare link.',
+        })
       }
     })()
     return true
@@ -1332,6 +2174,8 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
       try {
         const body = await readJsonBody(req, 16 * 1024 * 1024)
         const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
         const trailerId = String(body.trailerId || '').trim()
         const segmentId = String(body.segmentId || '').trim()
         const segmentLabel = String(body.segmentLabel || '').trim()
@@ -1410,11 +2254,9 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
       try {
         const body = await readJsonBody(req, 16 * 1024 * 1024)
         const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
         const trailerId = String(body.trailerId || session.user.driverTrailerId || '').trim()
-        if (!trailerId) {
-          sendJson(res, 400, { ok: false, error: 'Camionul/remorca este obligatorie.' })
-          return
-        }
         if (
           !assertDriverScope(
             session,
@@ -1423,6 +2265,10 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
             'Nu poți introduce cheltuieli pentru altă cabină.'
           )
         ) {
+          return
+        }
+        if (!trailerId) {
+          sendJson(res, 400, { ok: false, error: 'Camionul/remorca este obligatorie.' })
           return
         }
 
@@ -1536,6 +2382,8 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
       try {
         const body = await readJsonBody(req)
         const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
         const id = String(body.id || '').trim()
         const nextStatus = body.status === 'Validat Admin' ? 'Validat Admin' : 'Înregistrat'
         const ws = loadWorkspace(dataDir, tenantId)
@@ -1563,7 +2411,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
         })
       } catch (err) {
-        sendJson(res, 500, {
+        sendJson(res, err?.statusCode || 500, {
           ok: false,
           error: err instanceof Error ? err.message : 'Eroare actualizare bon.',
         })
@@ -1578,6 +2426,8 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
       try {
         const body = await readJsonBody(req)
         const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
         const id = String(body.id || '').trim()
         const ws = loadWorkspace(dataDir, tenantId)
         const target = (ws.driverExpenses || []).find((exp) => exp.id === id)
@@ -1605,6 +2455,12 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           }
         }
         ws.driverExpenses = (ws.driverExpenses || []).filter((exp) => exp.id !== id)
+        if (
+          target.fileName &&
+          !ws.driverExpenses.some((exp) => exp?.fileName === target.fileName)
+        ) {
+          safeUnlinkTenantFile(dataDir, 'expense-uploads', tenantId, target.fileName)
+        }
         ws.rev = Number(ws.rev || 0) + 1
         ws.updatedBy = session.user.name
         saveWorkspace(dataDir, ws)
@@ -1618,7 +2474,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
         })
       } catch (err) {
-        sendJson(res, 500, {
+        sendJson(res, err?.statusCode || 500, {
           ok: false,
           error: err instanceof Error ? err.message : 'Eroare ștergere cheltuială.',
         })
@@ -1637,6 +2493,8 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
       try {
         const body = await readJsonBody(req, 16 * 1024 * 1024)
         const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
         const trailerId = String(body.trailerId || '').trim()
         const tripRef = String(body.tripRef || '').trim()
         const title = String(body.title || '').trim() || String(body.fileName || 'Document cursă')
@@ -1722,6 +2580,8 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
       try {
         const body = await readJsonBody(req)
         const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
         const id = String(body.id || '').trim()
         const ws = loadWorkspace(dataDir, tenantId)
         const target = (ws.tripDocs || []).find((d) => d.id === id)
@@ -1730,6 +2590,9 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           return
         }
         ws.tripDocs = (ws.tripDocs || []).filter((d) => d.id !== id)
+        if (target.fileName && !ws.tripDocs.some((d) => d?.fileName === target.fileName)) {
+          safeUnlinkTenantFile(dataDir, 'trip-docs', tenantId, target.fileName)
+        }
         ws.rev = Number(ws.rev || 0) + 1
         ws.updatedBy = session.user.name
         saveWorkspace(dataDir, ws)
@@ -1743,7 +2606,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
         })
       } catch (err) {
-        sendJson(res, 500, {
+        sendJson(res, err?.statusCode || 500, {
           ok: false,
           error: err instanceof Error ? err.message : 'Eroare ștergere document.',
         })
@@ -1762,6 +2625,8 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
       try {
         const body = await readJsonBody(req)
         const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
         const ws = loadWorkspace(dataDir, tenantId)
         const curSec = ws.driverPortalSecurity || { pinRequired: false, pinsByTrailer: {} }
         const nextPinRequired =
@@ -1802,7 +2667,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
         })
       } catch (err) {
-        sendJson(res, 500, {
+        sendJson(res, err?.statusCode || 500, {
           ok: false,
           error: err instanceof Error ? err.message : 'Eroare configurare securitate Portal Șofer.',
         })
@@ -1817,25 +2682,52 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
       try {
         const body = await readJsonBody(req)
         const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
         const actionType = String(body.actionType || '').trim()
         const trailerId = String(body.trailerId || '').trim()
-
-        if (
-          !assertDriverScope(
-            session,
-            trailerId,
-            res,
-            'Acces permis doar pentru camionul asignat.'
-          )
-        ) {
-          return
-        }
 
         const ws = loadWorkspace(dataDir, tenantId)
 
         if (actionType === 'swap-confirm') {
           const scenarioId = String(body.scenarioId || '').trim()
           const side = body.side === 'B' ? 'B' : 'A'
+          const matchedScenario = (ws.swapScenarios || []).find((sc) => sc.id === scenarioId)
+          if (!matchedScenario) {
+            sendJson(res, 404, { ok: false, error: 'Scenariul Swap nu a fost găsit.' })
+            return
+          }
+          if (session.user.role === 'SOFER') {
+            const scopeKey = normalizeTrailerKey(session.user.driverTrailerId)
+            if (!scopeKey) {
+              sendJson(res, 403, { ok: false, error: 'Acces permis doar pentru camionul asignat.' })
+              return
+            }
+            if (trailerId && normalizeTrailerKey(trailerId) !== scopeKey) {
+              sendJson(res, 403, { ok: false, error: 'Acces permis doar pentru camionul asignat.' })
+              return
+            }
+            const sideObj = side === 'B' ? matchedScenario.tractorB : matchedScenario.tractorA
+            const sideTrailerKey = normalizeTrailerKey(sideObj?.currentTrailerId)
+            const sideTractorKey = normalizeTrailerKey(
+              String(sideObj?.tractorId || '').split(' (')[0]
+            )
+            const driverTrailer = (ws.trailers || []).find(
+              (t) => normalizeTrailerKey(t?.id) === scopeKey
+            )
+            const driverTractorKey = normalizeTrailerKey(
+              String(driverTrailer?.tractorId || '').split(' (')[0]
+            )
+            const matchesDriver =
+              sideTrailerKey === scopeKey ||
+              (sideTractorKey &&
+                (sideTractorKey === scopeKey ||
+                  (driverTractorKey && sideTractorKey === driverTractorKey)))
+            if (!matchesDriver) {
+              sendJson(res, 403, { ok: false, error: 'Acces permis doar pentru camionul asignat.' })
+              return
+            }
+          }
           ws.swapScenarios = (ws.swapScenarios || []).map((sc) => {
             if (sc.id !== scenarioId) return sc
             const nextA = side === 'A' ? { ...sc.tractorA, driverConfirmed: true } : sc.tractorA
@@ -1862,39 +2754,84 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
             },
             ...(ws.auditLog || []),
           ].slice(0, 200)
-        } else if (actionType === 'ramp-checkin') {
-          const segId = String(body.segmentId || '').trim()
-          const checked = Boolean(body.checked)
-          ws.driverCheckins = {
-            ...(ws.driverCheckins || {}),
-            [segId]: checked,
-          }
-        } else if (actionType === 'tacho-update') {
-          const tachoStatus = String(body.tachoStatus || '').trim()
-          if (trailerId && tachoStatus) {
-            ws.trailers = (ws.trailers || []).map((t) =>
-              t.id === trailerId
-                ? { ...t, driver1: { ...t.driver1, tachoStatus } }
-                : t
+        } else {
+          if (
+            !assertDriverScope(
+              session,
+              trailerId,
+              res,
+              'Acces permis doar pentru camionul asignat.'
             )
+          ) {
+            return
           }
-        } else if (actionType === 'chat-message') {
-          const text = String(body.text || '').trim()
-          if (trailerId && text) {
-            const list = Array.isArray(ws.driverMessages?.[trailerId])
-              ? ws.driverMessages[trailerId]
-              : []
-            const time = new Intl.DateTimeFormat('ro-RO', {
-              timeZone: 'Europe/Bucharest',
-              hour: '2-digit',
-              minute: '2-digit',
-              hour12: false,
-            }).format(new Date())
-            const fromRole = session.user.role === 'SOFER' ? 'driver' : 'admin'
-            ws.driverMessages = {
-              ...(ws.driverMessages || {}),
-              [trailerId]: [...list, { id: `m-${Date.now()}`, from: fromRole, text, time }].slice(-80),
+          if (actionType === 'ramp-checkin') {
+            const segId = String(body.segmentId || '').trim()
+            if (!segId) {
+              sendJson(res, 400, { ok: false, error: 'Segment cursă lipsă.' })
+              return
             }
+            if (session.user.role === 'SOFER') {
+              const scopeKey = normalizeTrailerKey(session.user.driverTrailerId)
+              const ownTrailer = (ws.trailers || []).find(
+                (t) => normalizeTrailerKey(t?.id) === scopeKey
+              )
+              const ownSegIds = new Set(
+                (ownTrailer?.segments || []).map((s) => String(s?.id || '')).filter(Boolean)
+              )
+              const belongsToOtherTrailer = (ws.trailers || []).some(
+                (t) =>
+                  normalizeTrailerKey(t?.id) !== scopeKey &&
+                  (t?.segments || []).some((s) => s?.id === segId)
+              )
+              if (belongsToOtherTrailer && !ownSegIds.has(segId)) {
+                sendJson(res, 403, { ok: false, error: 'Acces permis doar pentru camionul asignat.' })
+                return
+              }
+            }
+            const checked = Boolean(body.checked)
+            ws.driverCheckins = {
+              ...(ws.driverCheckins || {}),
+              [segId]: checked,
+            }
+          } else if (actionType === 'tacho-update') {
+            const tachoStatus = String(body.tachoStatus || '').trim()
+            const targetKey = normalizeTrailerKey(trailerId)
+            if (targetKey && tachoStatus) {
+              ws.trailers = (ws.trailers || []).map((t) =>
+                normalizeTrailerKey(t?.id) === targetKey
+                  ? { ...t, driver1: { ...t.driver1, tachoStatus } }
+                  : t
+              )
+            }
+          } else if (actionType === 'chat-message') {
+            const text = String(body.text || '').trim()
+            const targetKey = normalizeTrailerKey(trailerId)
+            if (targetKey && text) {
+              const existingKey = Object.keys(ws.driverMessages || {}).find(
+                (k) => normalizeTrailerKey(k) === targetKey
+              )
+              const msgKey = existingKey || trailerId
+              const list = Array.isArray(ws.driverMessages?.[msgKey])
+                ? ws.driverMessages[msgKey]
+                : []
+              const time = new Intl.DateTimeFormat('ro-RO', {
+                timeZone: 'Europe/Bucharest',
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: false,
+              }).format(new Date())
+              const fromRole = session.user.role === 'SOFER' ? 'driver' : 'admin'
+              ws.driverMessages = {
+                ...(ws.driverMessages || {}),
+                [msgKey]: [...list, { id: `m-${Date.now()}`, from: fromRole, text, time }].slice(
+                  -80
+                ),
+              }
+            }
+          } else {
+            sendJson(res, 400, { ok: false, error: 'Acțiune șofer necunoscută.' })
+            return
           }
         }
 
@@ -1913,14 +2850,23 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
         })
       } catch (err) {
-        sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare acțiune șofer.' })
+        sendJson(res, err?.statusCode || 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare acțiune șofer.',
+        })
       }
     })()
     return true
   }
 
-  // 8. Integrations Config (ADMIN only, secrets NEVER leaked on GET)
+  // 8. Integrations Config (GET: ADMIN/DISPECER/FINANCIAR, POST: ADMIN only, secrets NEVER leaked)
   if (req.method === 'GET' && reqPath === '/api/tms/integrations/config') {
+    if (!['ADMIN', 'DISPECER', 'FINANCIAR'].includes(session.user.role)) {
+      sendJson(res, 403, { ok: false, error: 'Acces restricționat la configurația integrărilor.' })
+      return true
+    }
+    const tenantAccess = validateTenantAccess(dataDir, requestedTenantId, session, res)
+    if (!tenantAccess) return true
     const ws = loadWorkspace(dataDir, requestedTenantId)
     sendJson(res, 200, { ok: true, integrationStatus: buildPublicIntegrationStatus(ws) })
     return true
@@ -1935,6 +2881,8 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
       try {
         const body = await readJsonBody(req)
         const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
         const ws = loadWorkspace(dataDir, tenantId)
         const nextSecrets = { ...ws.integrationSecrets }
         const editableFields = [
@@ -1945,7 +2893,6 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           'tachoToken',
           'timoComApiKey',
           'cargo123ApiKey',
-          'transEuApiKey',
           'smartBillEmail',
           'smartBillToken',
           'smartBillSeries',
@@ -1955,6 +2902,10 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           'whatsappPhoneId',
           'anafCompanyCif',
           'anafCompanyName',
+          'anafRegCom',
+          'anafCompanyAddress',
+          'anafCompanyIban',
+          'anafCompanySwift',
         ]
         for (const f of editableFields) {
           if (body[f] !== undefined && String(body[f]).trim() !== '' && !String(body[f]).startsWith('••••')) {
@@ -1971,7 +2922,10 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           integrationStatus: buildPublicIntegrationStatus(ws),
         })
       } catch (err) {
-        sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare configurare API.' })
+        sendJson(res, err?.statusCode || 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare configurare API.',
+        })
       }
     })()
     return true
@@ -1979,14 +2933,31 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
 
   // 9. Cargo Track GPS & Tachograph Live Sync
   if (req.method === 'POST' && reqPath === '/api/tms/integrations/sync-cargotrack') {
+    if (!['ADMIN', 'DISPECER'].includes(session.user.role)) {
+      sendJson(res, 403, { ok: false, error: 'Acces restricționat pentru sincronizarea GPS.' })
+      return true
+    }
     void (async () => {
       try {
         const body = await readJsonBody(req)
         const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
         const ws = loadWorkspace(dataDir, tenantId)
-        const externalUrl = ws.integrationSecrets?.cargoTrackUrl || process.env.CARGO_TRACK_API_URL || ''
-        const externalToken =
+        const externalUrl = String(
+          ws.integrationSecrets?.cargoTrackUrl || process.env.CARGO_TRACK_API_URL || ''
+        ).trim()
+        const externalToken = String(
           ws.integrationSecrets?.cargoTrackToken || process.env.CARGO_TRACK_API_TOKEN || ''
+        ).trim()
+
+        if (externalUrl && !isSafeExternalUrl(externalUrl)) {
+          sendJson(res, 400, {
+            ok: false,
+            error: 'URL extern CargoTrack invalid sau adresă internă interzisă.',
+          })
+          return
+        }
 
         let syncMode = 'corridor_simulator'
         let externalData = null
@@ -1994,24 +2965,47 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           try {
             const resp = await fetch(externalUrl, {
               headers: { Authorization: `Bearer ${externalToken}` },
+              redirect: 'manual',
               signal: AbortSignal.timeout(5000),
             })
             if (resp.ok) {
-              externalData = await resp.json()
-              syncMode = 'cargotrack_live_api'
+              externalData = await resp.json().catch(() => null)
+              if (Array.isArray(externalData?.vehicles)) {
+                syncMode = 'cargotrack_live_api'
+              }
             }
           } catch {
-            syncMode = 'corridor_simulator_fallback'
+            externalData = null
+          }
+          if (syncMode !== 'cargotrack_live_api') {
+            sendJson(res, 200, {
+              ok: true,
+              syncMode: 'cargotrack_unavailable',
+              warning:
+                'API-ul extern CargoTrack este indisponibil sau a returnat un răspuns invalid. Datele curente ale flotei au fost păstrate.',
+              workspace: toClientWorkspacePayload(
+                ws,
+                session.user.role,
+                session.user.driverTrailerId
+              ),
+            })
+            return
           }
         }
 
-        if (Array.isArray(externalData?.vehicles)) {
-          const byPlate = new Map(
-            externalData.vehicles.map((v) => [String(v.plate || v.trailerId || '').trim(), v])
-          )
+        if (syncMode === 'cargotrack_live_api' && Array.isArray(externalData?.vehicles)) {
+          const byPlate = new Map()
+          for (const v of externalData.vehicles) {
+            const key = normalizeTrailerKey(v?.plate || v?.trailerId || '')
+            if (key) byPlate.set(key, v)
+          }
           ws.trailers = (ws.trailers || []).map((t) => {
-            const match = byPlate.get(t.id) || byPlate.get(t.tractorId?.split(' (')[0])
-            if (!match) return buildRealisticCargoTrackTick(t)
+            const trailerKey = normalizeTrailerKey(t?.id)
+            const tractorKey = normalizeTrailerKey(String(t?.tractorId || '').split(' (')[0])
+            const match =
+              (trailerKey && byPlate.get(trailerKey)) ||
+              (tractorKey && byPlate.get(tractorKey))
+            if (!match) return t
             return {
               ...t,
               currentLocation: {
@@ -2021,10 +3015,16 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
                 speedKmh: Number.isFinite(Number(match.speedKmh))
                   ? Number(match.speedKmh)
                   : t.currentLocation.speedKmh,
-                cargoTrackLastPing: `API Live ${new Date().toLocaleTimeString('ro-RO')}`,
+                cargoTrackLastPing: `API Live ${new Date().toLocaleTimeString('ro-RO', {
+                  timeZone: 'Europe/Bucharest',
+                })}`,
               },
-              zone1Temp: Number.isFinite(Number(match.zone1Temp)) ? Number(match.zone1Temp) : t.zone1Temp,
-              zone2Temp: Number.isFinite(Number(match.zone2Temp)) ? Number(match.zone2Temp) : t.zone2Temp,
+              zone1Temp: Number.isFinite(Number(match.zone1Temp))
+                ? Number(match.zone1Temp)
+                : t.zone1Temp,
+              zone2Temp: Number.isFinite(Number(match.zone2Temp))
+                ? Number(match.zone2Temp)
+                : t.zone2Temp,
               driver1: {
                 ...t.driver1,
                 remainingDailyDriveHours: Number.isFinite(Number(match.remainingDailyDriveHours))
@@ -2051,10 +3051,13 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
         sendJson(res, 200, {
           ok: true,
           syncMode,
-          workspace: toClientWorkspacePayload(ws),
+          workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
         })
       } catch (err) {
-        sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare sync GPS.' })
+        sendJson(res, err?.statusCode || 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare sync GPS.',
+        })
       }
     })()
     return true
@@ -2062,10 +3065,16 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
 
   // 10. Freight Exchanges Scanner (TimoCom / 123Cargo Corridor Matching)
   if (req.method === 'POST' && reqPath === '/api/tms/integrations/scan-exchanges') {
+    if (!['ADMIN', 'DISPECER'].includes(session.user.role)) {
+      sendJson(res, 403, { ok: false, error: 'Acces restricționat pentru scanarea burselor.' })
+      return true
+    }
     void (async () => {
       try {
         const body = await readJsonBody(req)
         const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
         const ws = loadWorkspace(dataDir, tenantId)
         const exchangeMatches = scanExchangeOpportunitiesForFleet(ws.trailers || [])
 
@@ -2084,10 +3093,205 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
         sendJson(res, 200, {
           ok: true,
           matches: exchangeMatches,
-          workspace: toClientWorkspacePayload(ws),
+          workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
         })
       } catch (err) {
-        sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare scanare burse.' })
+        sendJson(res, err?.statusCode || 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare scanare burse.',
+        })
+      }
+    })()
+    return true
+  }
+
+  // 10B. SmartBill Invoice Issue & Dry-Run Validation (API v1)
+  if (req.method === 'POST' && reqPath === '/api/tms/integrations/smartbill-issue') {
+    if (session.user.role === 'SOFER') {
+      sendJson(res, 403, { ok: false, error: 'Șoferii nu au acces la emiterea facturilor SmartBill.' })
+      return true
+    }
+    void (async () => {
+      try {
+        const body = await readJsonBody(req)
+        const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
+        const invoiceNo = String(body.invoiceNo || '').trim()
+        const client = String(body.client || '').trim()
+        const clientVatRaw = String(body.clientVat || '').trim()
+        const route = String(body.route || '').trim()
+        const amountEur = Number(body.amountEur)
+        const dueDateRaw = String(body.dueDate || '').trim()
+        const uitCodeRaw = String(body.uitCode || '').trim()
+
+        if (!invoiceNo || !client || !Number.isFinite(amountEur) || amountEur <= 0) {
+          sendJson(res, 400, {
+            ok: false,
+            error: 'Datele facturii (invoiceNo, client, amountEur > 0) sunt obligatorii.',
+          })
+          return
+        }
+
+        const ws = loadWorkspace(dataDir, tenantId)
+        const existingInv = (Array.isArray(ws.invoices) ? ws.invoices : []).find(
+          (inv) => inv && inv.invoiceNo === invoiceNo
+        )
+        if (existingInv?.smartBillStatus === 'issued_live' && !body.forceReissue) {
+          sendJson(res, 409, {
+            ok: false,
+            error: 'Această factură a fost deja emisă live în SmartBill.',
+          })
+          return
+        }
+
+        const secrets = ws.integrationSecrets || {}
+        const email = String(secrets.smartBillEmail || process.env.SMARTBILL_EMAIL || '').trim()
+        const token = String(secrets.smartBillToken || process.env.SMARTBILL_API_TOKEN || '').trim()
+        const seriesName =
+          String(secrets.smartBillSeries || process.env.SMARTBILL_SERIES || 'BTS').trim() || 'BTS'
+        const companyVatCode =
+          String(secrets.anafCompanyCif || 'RO31894510').trim() || 'RO31894510'
+
+        const { clientVat, countryName, isDomesticRo } = resolveSmartBillClientFiscal({
+          ws,
+          client,
+          clientVatRaw,
+          clientCountryRaw: body.clientCountry,
+          route,
+        })
+        const resolvedUit = uitCodeRaw || String(ws.uitCodes?.[invoiceNo] || '').trim()
+
+        const roDateFormatter = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Europe/Bucharest',
+        })
+        const now = new Date()
+        const issueDate = roDateFormatter.format(now)
+        const dueDate = /^\d{4}-\d{2}-\d{2}$/.test(dueDateRaw)
+          ? dueDateRaw
+          : roDateFormatter.format(new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000))
+
+        const payloadPreview = {
+          companyVatCode,
+          client: {
+            name: client,
+            vatCode: clientVat,
+            isTaxPayer: Boolean(clientVat),
+            country: countryName,
+            saveToDb: false,
+          },
+          issueDate,
+          dueDate,
+          seriesName,
+          isDraft: false,
+          currency: 'EUR',
+          language: 'RO',
+          observations: [
+            `Referință TMS: ${invoiceNo}`,
+            route ? `Rută: ${route}` : '',
+            resolvedUit ? `Cod UIT RO e-Transport: ${resolvedUit}` : '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          products: [
+            {
+              name: `Servicii transport frigorific internațional${route ? ` (${route})` : ''}`,
+              code: invoiceNo,
+              measuringUnitName: 'cursă',
+              currency: 'EUR',
+              quantity: 1,
+              price: +amountEur.toFixed(2),
+              isTaxIncluded: false,
+              taxName: isDomesticRo ? 'Normala' : 'Neimpozabile',
+              taxPercentage: isDomesticRo ? 19 : 0,
+              isService: true,
+              saveToDb: false,
+            },
+          ],
+        }
+
+        if (!email || !token) {
+          sendJson(res, 200, {
+            ok: true,
+            mode: 'dry_run_preview',
+            message:
+              'Payload SmartBill validat — introduceți Email & API Token SmartBill pentru emitere live.',
+            payloadPreview,
+          })
+          return
+        }
+
+        const sbResp = await fetch('https://ws.smartbill.ro/SBORO/api/invoice', {
+          method: 'POST',
+          headers: {
+            Authorization: 'Basic ' + Buffer.from(`${email}:${token}`).toString('base64'),
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify(payloadPreview),
+          redirect: 'manual',
+          signal: AbortSignal.timeout(8000),
+        })
+        const sbData = await sbResp.json().catch(() => ({}))
+        if (!sbResp.ok || sbData?.errorText) {
+          sendJson(res, sbResp.ok ? 400 : sbResp.status, {
+            ok: false,
+            error:
+              sbData?.errorText ||
+              sbData?.message ||
+              `SmartBill API a returnat eroarea HTTP ${sbResp.status}.`,
+          })
+          return
+        }
+
+        const smartBillSeries = String(sbData?.series || seriesName)
+        const smartBillNumber = String(sbData?.number || '')
+        ws.invoices = (Array.isArray(ws.invoices) ? ws.invoices : []).map((inv) =>
+          inv && inv.invoiceNo === invoiceNo
+            ? {
+                ...inv,
+                smartBillStatus: 'issued_live',
+                smartBillSeries,
+                smartBillNumber,
+                status: 'Emisă',
+              }
+            : inv
+        )
+        ws.auditLog = [
+          {
+            id: `a-${Date.now()}`,
+            at: new Date().toISOString(),
+            who: session.user.name,
+            action: `Factură ${invoiceNo} emisă live în SmartBill (${smartBillSeries} ${smartBillNumber || 'OK'}) — ${client} · ${amountEur.toFixed(2)} EUR`,
+          },
+          ...(ws.auditLog || []),
+        ].slice(0, 200)
+        ws.rev = Number(ws.rev || 0) + 1
+        ws.updatedBy = session.user.name
+        saveWorkspace(dataDir, ws)
+
+        broadcastTenantUpdate(tenantId, {
+          type: 'smartbill-issued',
+          rev: ws.rev,
+          updatedBy: session.user.name,
+          invoiceNo,
+          smartBillSeries,
+          smartBillNumber,
+        })
+
+        sendJson(res, 200, {
+          ok: true,
+          mode: 'issued_live',
+          message: `Factura ${invoiceNo} a fost emisă live în SmartBill (${smartBillSeries}${smartBillNumber ? ` ${smartBillNumber}` : ''}).`,
+          smartBillSeries,
+          smartBillNumber,
+          workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+        })
+      } catch (err) {
+        sendJson(res, err?.statusCode || 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare la emiterea facturii SmartBill.',
+        })
       }
     })()
     return true
@@ -2103,6 +3307,8 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
       try {
         const body = await readJsonBody(req)
         const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
         const channel = body.channel === 'whatsapp' ? 'whatsapp' : 'email'
         const to = String(body.to || '').trim()
         const subject = String(body.subject || 'Notificare Blue Trans Spedition').trim()
@@ -2130,7 +3336,10 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           integrationStatus: buildPublicIntegrationStatus(ws),
         })
       } catch (err) {
-        sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare notificare.' })
+        sendJson(res, err?.statusCode || 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare notificare.',
+        })
       }
     })()
     return true

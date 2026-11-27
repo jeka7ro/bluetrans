@@ -65,9 +65,9 @@ export const TRIP_DIRECTION_META: Record<
   },
   INTERMEDIARA: {
     label: 'INTERMEDIARĂ',
-    badgeClass: 'bg-purple-500/25 text-purple-300 border border-purple-500/45',
-    printBg: '#ede9fe',
-    printText: '#5b21b6',
+    badgeClass: 'bg-white/10 text-white/85 border border-white/20',
+    printBg: '#f1f5f9',
+    printText: '#334155',
   },
 };
 

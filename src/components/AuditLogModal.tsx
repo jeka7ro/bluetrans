@@ -34,6 +34,9 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({ entries, onClose }
       className="modal-backdrop-lock fixed inset-0 z-[9999] bg-black/65 backdrop-blur-md flex items-center justify-center p-3 sm:p-4"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="audit-log-modal-title"
         onClick={(e) => e.stopPropagation()}
         className="tahoe-glass-elevated rounded-[28px] w-full max-w-2xl max-h-[88vh] overflow-y-auto p-4 sm:p-6 space-y-3 shadow-2xl border border-white/20"
       >
@@ -42,12 +45,14 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({ entries, onClose }
             <div className="text-[11px] font-bold uppercase tracking-wider text-[#64D2FF]">
               Istoric modificări
             </div>
-            <h2 className="text-lg font-extrabold text-white">Cine a schimbat ce și când</h2>
+            <h2 id="audit-log-modal-title" className="text-lg font-extrabold text-white">
+              Cine a schimbat ce și când
+            </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="w-9 h-9 rounded-full tahoe-card-inner border border-white/15 flex items-center justify-center text-white cursor-pointer shrink-0"
+            className="tps-modal-close"
             aria-label="Închide"
           >
             <X className="w-4 h-4" />

@@ -1,21 +1,26 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   ExternalLink,
   AlertTriangle,
+  Check,
   CheckCircle2,
   XCircle,
   MessageSquareDiff,
   Copy,
   Send,
-  Sparkles,
   ShieldAlert,
   X,
   Link2,
   MessageCircle,
 } from 'lucide-react';
+import { BtsPriorityTargetIcon } from './BlueTransIcons';
 import { ClientShipmentProposal, TrailerUnit } from '../data/mockData';
 import { GoogleMapsAddressInput } from './GoogleMapsAddressInput';
-import { ClientDropdownSelect } from './ClientDropdownSelect';
+import {
+  ClientDropdownSelect,
+  SavedClientRecord,
+  loadSavedClients,
+} from './ClientDropdownSelect';
 import {
   computeCostBreakdown,
   evaluateCorridorAlignment,
@@ -28,9 +33,25 @@ import {
   type OutboxEntry,
 } from '../data/tmsSyncClient';
 
+function normalizeCorridorToken(raw: string): string {
+  return raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
+
+function buildFallbackClientEmail(clientName: string): string {
+  const slug = normalizeCorridorToken(clientName)
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  return `dispo@${slug || 'client'}.eu`;
+}
+
 interface ClientOffersViewProps {
   proposals: ClientShipmentProposal[];
   trailers: TrailerUnit[];
+  clientsList?: SavedClientRecord[];
   onAcceptProposal: (proposalId: string) => void;
   onCounterOfferProposal: (proposalId: string, counterEur: number) => void;
   onDeclineProposal: (proposalId: string) => void;
@@ -46,6 +67,7 @@ interface ClientOffersViewProps {
 export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
   proposals,
   trailers,
+  clientsList,
   onAcceptProposal,
   onCounterOfferProposal,
   onDeclineProposal,
@@ -62,6 +84,7 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
   const [showClientFormModal, setShowClientFormModal] = useState(false);
   const [recipientEmail, setRecipientEmail] = useState('dispo@danone-logistics.eu');
   const [recipientPhone, setRecipientPhone] = useState('+40 744 000 000');
+  const [selectedRecommendedClientId, setSelectedRecommendedClientId] = useState<string | null>(null);
   const [isSendingNotify, setIsSendingNotify] = useState(false);
   const [isCreatingLink, setIsCreatingLink] = useState(false);
   const [latestGeneratedUrl, setLatestGeneratedUrl] = useState<string | null>(null);
@@ -70,10 +93,20 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
     if (showClientFormModal) {
       document.body.classList.add('modal-scroll-locked');
       document.body.style.overflow = 'hidden';
-    } else {
-      document.body.classList.remove('modal-scroll-locked');
-      document.body.style.overflow = '';
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          setShowClientFormModal(false);
+        }
+      };
+      window.addEventListener('keydown', onKeyDown);
+      return () => {
+        document.body.classList.remove('modal-scroll-locked');
+        document.body.style.overflow = '';
+        window.removeEventListener('keydown', onKeyDown);
+      };
     }
+    document.body.classList.remove('modal-scroll-locked');
+    document.body.style.overflow = '';
     return () => {
       document.body.classList.remove('modal-scroll-locked');
       document.body.style.overflow = '';
@@ -92,42 +125,113 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
   const [tempReq, setTempReq] = useState(4);
   const [offeredPrice, setOfferedPrice] = useState(290);
 
+  const resolvedClients = useMemo(
+    () => (clientsList && clientsList.length > 0 ? clientsList : loadSavedClients()),
+    [clientsList]
+  );
+
   const emailTrailer =
     trailers.find((t) => t.id === selectedTrailerForEmail) || trailers[0];
 
   const viennaSegment =
-    emailTrailer.segments.find((s) => s.fromCity === 'Viena') ||
-    emailTrailer.segments[0];
-  const commercialAvailableLdm =
-    selectedTrailerForEmail === 'BH 67 STS'
-      ? Math.max(0, +(12.4 - viennaSegment.occupiedLdm).toFixed(1))
-      : emailTrailer.freeLdm;
+    emailTrailer?.segments.find((s) => s.fromCity === 'Viena') ||
+    emailTrailer?.segments[0];
+  const commercialAvailableLdm = viennaSegment
+    ? Math.max(0, +(viennaSegment.totalLdm - viennaSegment.occupiedLdm).toFixed(1))
+    : (emailTrailer?.freeLdm ?? 0);
 
-  const activeRouteDisplay = emailTrailer.routeSummary.join(' → ');
+  const activeRouteDisplay = emailTrailer?.routeSummary.length
+    ? emailTrailer.routeSummary.join(' → ')
+    : 'Coridor Activ';
   const activeLoadingWindow =
     viennaSegment?.etaStart && viennaSegment.etaStart !== '—'
       ? `Fereastră rută: ${viennaSegment.etaStart}`
       : 'Disponibil astăzi 15:30 – 17:30';
-  const lastSeg = emailTrailer.segments[emailTrailer.segments.length - 1];
+  const lastSeg = emailTrailer?.segments[emailTrailer.segments.length - 1];
   const activeLatestDelivery =
     lastSeg?.etaEnd && lastSeg.etaEnd !== '—'
       ? `Sosire estimată: ${lastSeg.etaEnd} (${lastSeg.toCity})`
       : 'Livrare 24–48h coridor TEN-T';
 
-  const existingLinkForTrailer = offerLinks.find((l) => l.trailerId === emailTrailer.id);
+  const recommendedClients = useMemo(() => {
+    if (!emailTrailer) return [];
+    const routeCities = emailTrailer.routeSummary
+      .map(normalizeCorridorToken)
+      .filter(Boolean);
+    const routeCountries = new Set<string>();
+    for (const seg of emailTrailer.segments) {
+      if (seg.fromCountry) routeCountries.add(seg.fromCountry.toUpperCase());
+      if (seg.toCountry) routeCountries.add(seg.toCountry.toUpperCase());
+    }
+    const corridorMatches = (emailTrailer.corridorCode || '').match(/\b[A-Z]{2}\b/g);
+    if (corridorMatches) {
+      for (const cc of corridorMatches) routeCountries.add(cc);
+    }
+
+    return resolvedClients
+      .map((client) => {
+        const tempDelta = Math.abs(client.defaultTemp - emailTrailer.zone2Temp);
+        if (tempDelta > 6) return null;
+        const fromNorm = normalizeCorridorToken(client.defaultFromCity || '');
+        const toNorm = normalizeCorridorToken(client.defaultToCity || '');
+        const fromHit =
+          Boolean(fromNorm) &&
+          routeCities.some((rc) => rc.includes(fromNorm) || fromNorm.includes(rc));
+        const toHit =
+          Boolean(toNorm) &&
+          routeCities.some((rc) => rc.includes(toNorm) || toNorm.includes(rc));
+        const countryHit = routeCountries.has((client.countryCode || '').toUpperCase());
+        if (!fromHit && !toHit && !countryHit) return null;
+
+        const score =
+          (fromHit ? 4 : 0) +
+          (toHit ? 4 : 0) +
+          (countryHit ? 2 : 0) +
+          (client.email?.trim() ? 1 : 0) -
+          tempDelta * 0.1;
+        return { client, score };
+      })
+      .filter((entry): entry is { client: SavedClientRecord; score: number } => entry !== null)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3)
+      .map((entry) => entry.client);
+  }, [emailTrailer, resolvedClients]);
+
+  const selectedRecommendedClient = recommendedClients.find(
+    (c) => c.id === selectedRecommendedClientId
+  );
+
+  const handleSelectRecommendedClient = (client: SavedClientRecord) => {
+    const nextEmail = client.email?.trim() || buildFallbackClientEmail(client.name);
+    const nextPhone = client.phone?.trim() || '+40 744 000 000';
+    setRecipientEmail(nextEmail);
+    setRecipientPhone(nextPhone);
+    setSelectedRecommendedClientId(client.id);
+    setClientName(client.name);
+    if (client.defaultFromCity) setRouteFrom(client.defaultFromCity);
+    if (client.defaultToCity) setRouteTo(client.defaultToCity);
+    setTempReq(client.defaultTemp);
+  };
+
+  const existingLinkForTrailer = emailTrailer
+    ? offerLinks.find((l) => l.trailerId === emailTrailer.id)
+    : undefined;
   const effectivePublicUrl =
     latestGeneratedUrl ||
     (existingLinkForTrailer ? buildPublicOfferUrl(existingLinkForTrailer.token) : null);
 
+  const trailerIdLabel = emailTrailer?.id || selectedTrailerForEmail;
+  const trailerTempVal = emailTrailer?.zone2Temp ?? 4;
+
   const buildEmailProposalText = () =>
     [
-      `Subject: Available Frigo Capacity (${commercialAvailableLdm.toFixed(1)} LDM @ ${emailTrailer.zone2Temp > 0 ? '+' : ''}${emailTrailer.zone2Temp}°C) — ${activeRouteDisplay}`,
+      `Subject: Available Frigo Capacity (${commercialAvailableLdm.toFixed(1)} LDM @ ${trailerTempVal > 0 ? '+' : ''}${trailerTempVal}°C) — ${activeRouteDisplay}`,
       '',
       'We would like to inform you that we expect to have refrigerated transport capacity available:',
       `• Route: ${activeRouteDisplay}`,
-      `• Trailer: ${emailTrailer.id}`,
+      `• Trailer: ${trailerIdLabel}`,
       `• Available capacity: ${commercialAvailableLdm.toFixed(1)} loading metres`,
-      `• Temperature: ${emailTrailer.zone2Temp > 0 ? '+' : ''}${emailTrailer.zone2Temp}°C`,
+      `• Temperature: ${trailerTempVal > 0 ? '+' : ''}${trailerTempVal}°C`,
       `• Loading window: ${activeLoadingWindow}`,
       `• Latest delivery: ${activeLatestDelivery}`,
       '',
@@ -153,6 +257,10 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
   };
 
   const handleCreatePublicLink = async () => {
+    if (!emailTrailer) {
+      setActionToast('Selectează o remorcă activă pentru a genera link-ul public.');
+      return;
+    }
     if (!authToken) {
       setActionToast('Autentifică-te pe server pentru a genera link-ul public securizat /ofertare.');
       return;
@@ -225,14 +333,16 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
 
   const handleSubmitClientSimulation = (e: React.FormEvent) => {
     e.preventDefault();
-    const corridor = evaluateCorridorAlignment(emailTrailer, routeFrom, routeTo);
+    const corridor = emailTrailer
+      ? evaluateCorridorAlignment(emailTrailer, routeFrom, routeTo)
+      : { matchesCorridor: false, detourKm: 38 };
     const detourKm = corridor.matchesCorridor ? corridor.detourKm : 38;
     const cost = computeCostBreakdown(ldmReq, detourKm);
     const incCost = cost.totalIncrementalEur;
     const contrib = offeredPrice - incCost;
 
     onCreateNewProposal({
-      trailerId: selectedTrailerForEmail,
+      trailerId: trailerIdLabel,
       segmentLabel: `${routeFrom} → ${routeTo} (Disponibil: ${commercialAvailableLdm.toFixed(1)} LDM @ +${tempReq}°C)`,
       clientName,
       clientContact: recipientEmail || 'logistics@client-portal.eu',
@@ -276,14 +386,20 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
           onClick={() => setShowClientFormModal(true)}
           className="tahoe-btn-primary px-3 sm:px-4 py-2 sm:py-2.5 rounded-full text-[11px] sm:text-xs flex items-center justify-center gap-1.5 sm:gap-2 shrink-0 cursor-pointer"
         >
-          <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <BtsPriorityTargetIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
           <span className="sm:hidden">+ Ofertă client</span>
           <span className="hidden sm:inline">Simulează Ofertă Nouă de la Client</span>
         </button>
       </div>
 
       {actionToast && (
-        <div className="tahoe-glass-elevated border-[#30D158]/40 text-white px-4 py-3 rounded-full text-xs sm:text-sm flex items-center justify-between gap-3">
+        <div
+          className={`tahoe-glass-elevated text-white px-4 py-3 rounded-full text-xs sm:text-sm flex items-center justify-between gap-3 ${
+            actionToast.startsWith('Nu mai există')
+              ? 'border-[#FF9F0A]/55'
+              : 'border-[#30D158]/40'
+          }`}
+        >
           <span>{actionToast}</span>
           <button
             onClick={() => setActionToast(null)}
@@ -295,23 +411,27 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
       )}
 
       {/* Mobile Segmented Control (iOS / macOS Tahoe Pill Switcher) */}
-      <div className="xl:hidden flex p-1 rounded-full bg-black/40 border border-white/10">
+      <div
+        role="group"
+        aria-label="Secțiuni oferte clienți"
+        className="tps-segmented-control xl:hidden flex rounded-full border border-white/10"
+      >
         <button
+          type="button"
+          aria-pressed={mobileSection === 'proposals'}
           onClick={() => setMobileSection('proposals')}
-          className={`flex-1 py-2 rounded-full text-xs font-semibold transition cursor-pointer ${
-            mobileSection === 'proposals'
-              ? 'bg-[#0A84FF] text-white shadow-md'
-              : 'text-white/60 hover:text-white'
+          className={`tps-segmented-item flex-1 py-2 rounded-full text-xs font-semibold border border-transparent cursor-pointer ${
+            mobileSection === 'proposals' ? 'text-white' : 'text-white/60 hover:text-white'
           }`}
         >
           Ce primește dispecerul ({proposals.length})
         </button>
         <button
+          type="button"
+          aria-pressed={mobileSection === 'email'}
           onClick={() => setMobileSection('email')}
-          className={`flex-1 py-2 rounded-full text-xs font-semibold transition cursor-pointer ${
-            mobileSection === 'email'
-              ? 'bg-[#0A84FF] text-white shadow-md'
-              : 'text-white/60 hover:text-white'
+          className={`tps-segmented-item flex-1 py-2 rounded-full text-xs font-semibold border border-transparent cursor-pointer ${
+            mobileSection === 'email' ? 'text-white' : 'text-white/60 hover:text-white'
           }`}
         >
           E-mail & Link Client
@@ -454,6 +574,13 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
                   <button
                     disabled={!isPending && prop.status !== 'Counteroffer sent'}
                     onClick={() => {
+                      const liveTr = trailers.find((t) => t.id === prop.trailerId);
+                      if (liveTr && prop.ldmRequested > liveTr.freeLdm + 0.05) {
+                        setActionToast(
+                          `Nu mai există suficient spațiu (${liveTr.freeLdm.toFixed(1)} LDM liberi) pentru a accepta ${prop.ldmRequested} LDM.`
+                        );
+                        return;
+                      }
                       onAcceptProposal(prop.id);
                       setActionToast(
                         `Propunerea ${prop.clientName} (${prop.ldmRequested} LDM, +${prop.estimatedContributionEur} €) a fost ACCEPTATĂ! Spațiul pe ${prop.trailerId} s-a recalculat automat în Planning.`
@@ -538,6 +665,48 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
               </select>
             </div>
 
+            {/* Compact Recommended Clients on Corridor (1-Click) */}
+            <div className="rounded-2xl bg-black/25 border border-white/[0.08] p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-[#64D2FF]">
+                  Clienți Recomandați pe Coridor (1-Click)
+                </span>
+                <span className="text-[10.5px] text-white/50 tabular-nums">
+                  Regim {trailerTempVal > 0 ? '+' : ''}{trailerTempVal}°C (±6°C)
+                </span>
+              </div>
+              {recommendedClients.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {recommendedClients.map((client) => {
+                    const isPicked = selectedRecommendedClient?.id === client.id;
+                    return (
+                      <button
+                        key={client.id}
+                        type="button"
+                        onClick={() => handleSelectRecommendedClient(client)}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer border ${
+                          isPicked
+                            ? 'bg-[#0A84FF]/25 border-[#0A84FF]/60 text-white'
+                            : 'bg-white/[0.05] hover:bg-white/[0.1] border-white/12 text-white/85'
+                        }`}
+                      >
+                        {client.name} · {client.defaultFromCity} → {client.defaultToCity} ({client.defaultTemp > 0 ? '+' : ''}{client.defaultTemp}°C)
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="text-[11px] text-white/50">
+                  Niciun client salvat compatibil automat pe coridorul curent.
+                </div>
+              )}
+              {selectedRecommendedClient && (
+                <div className="text-[11px] text-[#30D158] font-medium">
+                  Contact încărcat pentru {selectedRecommendedClient.name} ({recipientEmail})
+                </div>
+              )}
+            </div>
+
             {/* Email Preview matching Image 2 */}
             <div className="bg-black/35 border border-white/[0.08] rounded-[22px] p-4 sm:p-5 text-xs sm:text-sm text-white/85 space-y-3.5 leading-relaxed">
               <p className="text-white/75">
@@ -555,7 +724,7 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
                   </span>
                 </div>
                 <div>
-                  <strong>Temperature:</strong> {emailTrailer.zone2Temp > 0 ? '+' : ''}{emailTrailer.zone2Temp}°C
+                  <strong>Temperature:</strong> {trailerTempVal > 0 ? '+' : ''}{trailerTempVal}°C
                 </div>
                 <div>
                   <strong>Loading window:</strong> {activeLoadingWindow}
@@ -604,7 +773,7 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
                 onClick={() => setShowClientFormModal(true)}
                 className="w-full py-2.5 px-4 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-white/90 font-semibold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5 text-[#FF9F0A]" />
+                <BtsPriorityTargetIcon className="w-3.5 h-3.5 text-[#FF9F0A]" />
                 <span>Simulează Formular Client Intern</span>
               </button>
 
@@ -648,8 +817,17 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
               onClick={handleCopyEmail}
               className="flex-1 min-w-[140px] py-2.5 px-4 rounded-full bg-white text-black font-semibold text-xs flex items-center justify-center gap-1.5 transition hover:bg-white/90 cursor-pointer"
             >
-              <Copy className="w-3.5 h-3.5" />
-              {copiedEmail ? 'Copiat ✓' : 'Copiază Ofertă + Link'}
+              {copiedEmail ? (
+                <>
+                  <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copiat</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copiază Ofertă + Link</span>
+                </>
+              )}
             </button>
             <button
               type="button"
@@ -681,6 +859,9 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="client-offer-form-modal-title"
             className="tahoe-glass-elevated rounded-[28px] max-w-lg w-full p-6 space-y-4 max-h-[92vh] overflow-y-auto overscroll-contain"
           >
             <div className="flex flex-nowrap items-start justify-between gap-3 border-b border-white/10 pb-3">
@@ -688,7 +869,10 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
                 <span className="text-[11px] font-semibold text-[#64D2FF] uppercase tracking-wider">
                   Portal Client · Blue Trans Spedition
                 </span>
-                <h3 className="text-lg font-bold text-white truncate">
+                <h3
+                  id="client-offer-form-modal-title"
+                  className="text-lg font-bold text-white truncate"
+                >
                   Submit Your Shipment & Offer Your Rate
                 </h3>
               </div>

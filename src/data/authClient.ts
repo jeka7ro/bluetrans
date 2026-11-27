@@ -15,6 +15,7 @@ export interface AuthUserRecord {
   email: string;
   username: string;
   role: AppUserRole;
+  tenantId?: string;
   driverTrailerId?: string;
   status: UserAccountStatus;
   createdAt?: string;
@@ -285,6 +286,7 @@ export async function apiInviteOrCreateUser(
     email: string;
     username?: string;
     role: AppUserRole;
+    tenantId?: string;
     driverTrailerId?: string;
     initialPassword?: string;
   }
@@ -317,6 +319,7 @@ export async function apiUpdateUser(
     email?: string;
     username?: string;
     role?: AppUserRole;
+    tenantId?: string;
     driverTrailerId?: string;
     status?: UserAccountStatus;
     newPassword?: string;

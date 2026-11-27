@@ -17,6 +17,8 @@ import {
   Lock,
   Unlock,
   KeyRound,
+  Building2,
+  ChevronDown,
 } from 'lucide-react';
 import {
   BulkActionBar,
@@ -57,15 +59,22 @@ import {
 import {
   apiSaveDriverPortalSecurity,
   type DriverPortalSecurityConfig,
+  type TenantInfo,
 } from '../data/tmsSyncClient';
+import { TenantsManagementView } from './TenantsManagementView';
 
 interface UsersAdminViewProps {
   authToken: string;
   currentUserId: string;
   trailers: TrailerUnit[];
   tenantId?: string;
+  tenants?: TenantInfo[];
+  initialSection?: 'STAFF' | 'TENANTS' | 'DRIVER_LINKS';
+  sectionNonce?: number;
   driverPortalSecurity?: DriverPortalSecurityConfig;
   onDriverPortalSecurityChange?: (next: DriverPortalSecurityConfig) => void;
+  onSwitchTenant?: (tenantId: string) => void;
+  onTenantsUpdated?: (tenants: TenantInfo[]) => void;
   onUsersChanged?: (pendingInvitesCount: number) => void;
 }
 
@@ -93,7 +102,7 @@ function roleBadgeMeta(role: AppUserRole) {
   return {
     value: 'SOFER' as const,
     label: 'Șofer',
-    badgeClass: 'bg-purple-500/20 text-purple-300 border-purple-400/35',
+    badgeClass: 'tps-chip-sofer bg-white/10 text-white/80 border-white/20',
   };
 }
 
@@ -185,8 +194,13 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
   currentUserId,
   trailers,
   tenantId = 'blue-trans',
+  tenants = [],
+  initialSection = 'STAFF',
+  sectionNonce = 0,
   driverPortalSecurity,
   onDriverPortalSecurityChange,
+  onSwitchTenant,
+  onTenantsUpdated,
   onUsersChanged,
 }) => {
   const [pinSaving, setPinSaving] = useState(false);
@@ -245,7 +259,12 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
       setPinSaving(false);
     }
   };
-  const [section, setSection] = useState<'STAFF' | 'DRIVER_LINKS'>('STAFF');
+  const [section, setSection] = useState<'STAFF' | 'TENANTS' | 'DRIVER_LINKS'>(initialSection);
+  useEffect(() => {
+    if (sectionNonce > 0) {
+      setSection(initialSection);
+    }
+  }, [sectionNonce, initialSection]);
   const [users, setUsers] = useState<AuthUserRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -303,6 +322,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
   const [invEmail, setInvEmail] = useState<string>('');
   const [invUsername, setInvUsername] = useState<string>('');
   const [invRole, setInvRole] = useState<StaffRoleType>('DISPECER');
+  const [invTenantId, setInvTenantId] = useState<string>(tenantId || 'blue-trans');
   const [invMode, setInvMode] = useState<'LINK' | 'PASSWORD'>('LINK');
   const [invPassword, setInvPassword] = useState<string>('');
   const [invShowPw, setInvShowPw] = useState<boolean>(false);
@@ -317,6 +337,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
   const [editEmail, setEditEmail] = useState<string>('');
   const [editUsername, setEditUsername] = useState<string>('');
   const [editRole, setEditRole] = useState<StaffRoleType>('DISPECER');
+  const [editTenantId, setEditTenantId] = useState<string>('blue-trans');
   const [editStatus, setEditStatus] = useState<UserAccountStatus>('ACTIVE');
   const [editNewPassword, setEditNewPassword] = useState<string>('');
   const [editShowPw, setEditShowPw] = useState<boolean>(false);
@@ -370,6 +391,15 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
   useLightDismissDialog(inviteDialogRef, inviteOpen, closeInviteModal);
   useLightDismissDialog(editDialogRef, Boolean(editingUser), closeEditModal);
 
+  useEffect(() => {
+    if (!showBulkEditUsers) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !bulkBusy) setShowBulkEditUsers(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showBulkEditUsers, bulkBusy]);
+
   const handleCopyText = async (text: string, key: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -382,11 +412,12 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
     }
   };
 
-  const openInviteModal = () => {
+  const openInviteModal = (preferredTenant?: string) => {
     setInvName('');
     setInvEmail('');
     setInvUsername('');
     setInvRole('DISPECER');
+    setInvTenantId(preferredTenant || tenantId || 'blue-trans');
     setInvMode('LINK');
     setInvPassword('');
     setInvShowPw(false);
@@ -406,6 +437,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
         email: invEmail.trim(),
         username: invUsername.trim() || undefined,
         role: invRole,
+        tenantId: invTenantId,
         initialPassword: invMode === 'PASSWORD' ? invPassword : '',
       });
       syncUsersState(updated);
@@ -431,6 +463,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
         ? u.role
         : 'DISPECER'
     );
+    setEditTenantId(u.tenantId || (u.id === 'usr-admin-1' ? 'all' : 'blue-trans'));
     setEditStatus(u.status);
     setEditNewPassword('');
     setEditShowPw(false);
@@ -449,6 +482,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
         email: editEmail.trim(),
         username: editUsername.trim(),
         role: editRole,
+        tenantId: editTenantId,
         status: editStatus,
         newPassword: editNewPassword || undefined,
       });
@@ -720,8 +754,8 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
           role="tablist"
-          aria-label="Administrare acces"
-          className="w-full grid grid-cols-2 gap-1.5 sm:w-auto sm:flex sm:items-center sm:gap-2"
+          aria-label="Administrare acces și companii"
+          className="w-full grid grid-cols-3 gap-1.5 sm:w-auto sm:flex sm:items-center sm:gap-2"
         >
           <button
             type="button"
@@ -737,12 +771,25 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
           <button
             type="button"
             role="tab"
+            aria-selected={section === 'TENANTS'}
+            data-testid="users-tab-tenants"
+            onClick={() => setSection('TENANTS')}
+            className="min-w-0 w-full sm:w-auto min-h-[38px] sm:min-h-0 px-2.5 sm:px-4 py-2 rounded-full tahoe-btn-secondary text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 sm:gap-2 whitespace-nowrap cursor-pointer"
+          >
+            <Building2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="sm:hidden truncate">Companii ({tenants.length || 1})</span>
+            <span className="hidden sm:inline">Companii SaaS ({tenants.length || 1})</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={section === 'DRIVER_LINKS'}
             onClick={() => setSection('DRIVER_LINKS')}
             className="min-w-0 w-full sm:w-auto min-h-[38px] sm:min-h-0 px-2.5 sm:px-4 py-2 rounded-full tahoe-btn-secondary text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 sm:gap-2 whitespace-nowrap cursor-pointer"
           >
             <Truck className="w-3.5 h-3.5 shrink-0" />
-            <span className="sm:hidden truncate">Portal Șoferi ({trailers.length})</span>
+            <span className="sm:hidden truncate">Șoferi ({trailers.length})</span>
             <span className="hidden sm:inline">Linkuri Portal Șoferi ({trailers.length})</span>
           </button>
         </div>
@@ -750,7 +797,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
         {section === 'STAFF' && (
           <button
             type="button"
-            onClick={openInviteModal}
+            onClick={() => openInviteModal()}
             className="hidden sm:flex px-4 py-2.5 rounded-full tahoe-btn-primary text-xs font-extrabold text-white items-center gap-2 cursor-pointer"
           >
             <UserPlus className="w-4 h-4" />
@@ -776,7 +823,19 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
         </div>
       )}
 
-      {section === 'STAFF' ? (
+      {section === 'TENANTS' ? (
+        <TenantsManagementView
+          authToken={authToken}
+          activeTenantId={tenantId}
+          tenants={tenants}
+          onSwitchTenant={(nextId) => onSwitchTenant?.(nextId)}
+          onTenantsUpdated={(nextList) => onTenantsUpdated?.(nextList)}
+          onOpenUsersForTenant={(targetTenantId) => {
+            setSection('STAFF');
+            openInviteModal(targetTenantId);
+          }}
+        />
+      ) : section === 'STAFF' ? (
         <div className="tahoe-glass rounded-[24px] p-3.5 sm:p-5 space-y-3 sm:space-y-4">
           {/* Search + Role Filter Pills (1 single row on mobile, unchanged on desktop) */}
           <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
@@ -800,7 +859,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
               </search>
               <button
                 type="button"
-                onClick={openInviteModal}
+                onClick={() => openInviteModal()}
                 className="sm:hidden px-3 py-2 rounded-full tahoe-btn-primary text-[11px] font-extrabold text-white flex items-center gap-1 cursor-pointer shrink-0"
               >
                 <UserPlus className="w-3.5 h-3.5 shrink-0" />
@@ -809,7 +868,11 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
-              <div className="grid grid-cols-5 gap-1 w-full sm:w-auto sm:flex sm:flex-wrap sm:items-center sm:gap-1.5">
+              <div
+                role="group"
+                aria-label="Filtru rol utilizatori"
+                className="tps-segmented-control grid grid-cols-5 gap-0.5 w-full sm:w-auto sm:inline-flex sm:flex-wrap sm:items-center rounded-full border border-white/10"
+              >
                 {(
                   [
                     { id: 'ALL', label: 'Toți', mobileLabel: 'Toți' },
@@ -818,21 +881,23 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
                     { id: 'FINANCIAR', label: 'Financiar', mobileLabel: 'Fin.' },
                     { id: 'INVITED', label: 'Invitați', mobileLabel: 'Invitați' },
                   ] as const
-                ).map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => setRoleFilter(f.id)}
-                    className={`tps-nav-tab-btn min-w-0 px-1.5 sm:px-3 py-1.5 rounded-full text-[10.5px] sm:text-xs font-bold truncate cursor-pointer ${
-                      roleFilter === f.id
-                        ? 'tahoe-btn-primary text-white'
-                        : 'tahoe-btn-secondary text-white/75 hover:text-white'
-                    }`}
-                  >
-                    <span className="sm:hidden">{f.mobileLabel}</span>
-                    <span className="hidden sm:inline">{f.label}</span>
-                  </button>
-                ))}
+                ).map((f) => {
+                  const active = roleFilter === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setRoleFilter(f.id)}
+                      className={`tps-segmented-item min-w-0 px-1.5 sm:px-3 py-1.5 rounded-full text-[10.5px] sm:text-xs font-semibold truncate cursor-pointer border border-transparent ${
+                        active ? 'text-white' : 'text-white/75 hover:text-white'
+                      }`}
+                    >
+                      <span className="sm:hidden">{f.mobileLabel}</span>
+                      <span className="hidden sm:inline">{f.label}</span>
+                    </button>
+                  );
+                })}
               </div>
 
               <ViewModeToggle
@@ -1150,11 +1215,20 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
                               className="px-2.5 whitespace-nowrap"
                               style={TAHOE_CELL_BORDER_STYLE}
                             >
-                              <span
-                                className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${roleMeta.badgeClass}`}
-                              >
-                                {roleMeta.label}
-                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${roleMeta.badgeClass}`}
+                                >
+                                  {roleMeta.label}
+                                </span>
+                                {u.tenantId && (
+                                  <span className="px-2 py-0.5 rounded-full bg-white/10 text-white/75 text-[10px] font-semibold">
+                                    {u.tenantId === 'all'
+                                      ? 'SaaS Global'
+                                      : tenants.find((t) => t.id === u.tenantId)?.name?.split(' ')[0] || u.tenantId}
+                                  </span>
+                                )}
+                              </div>
                             </td>
 
                             <td
@@ -1672,7 +1746,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
             type="button"
             onClick={closeInviteModal}
             aria-label="Închide fereastra"
-            className="w-9 h-9 rounded-full shrink-0 tahoe-btn-secondary flex items-center justify-center text-white/75 hover:text-white cursor-pointer"
+            className="tps-modal-close"
           >
             <X className="w-4 h-4" />
           </button>
@@ -1849,6 +1923,32 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
               </div>
             </fieldset>
 
+            <div>
+              <label htmlFor="inv-tenant" className="block text-xs font-bold text-white/80 mb-1.5">
+                Companie alocată (Izolare Multi-Tenant)
+              </label>
+              <div className="relative">
+                <select
+                  id="inv-tenant"
+                  value={invTenantId}
+                  onChange={(e) => setInvTenantId(e.target.value)}
+                  className="appearance-none w-full min-h-[44px] tahoe-card-inner rounded-full pl-4 pr-9 py-2 text-[16px] sm:text-xs font-semibold text-white border border-white/15 focus:outline-none"
+                >
+                  {invRole === 'ADMIN' && (
+                    <option value="all" className="bg-slate-900 text-white">
+                      Global SaaS (Toate companiile)
+                    </option>
+                  )}
+                  {(tenants.length > 0 ? tenants : [{ id: 'blue-trans', name: 'Blue Trans Spedition SRL' }]).map((t) => (
+                    <option key={t.id} value={t.id} className="bg-slate-900 text-white">
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-4 h-4 text-white/60 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              </div>
+            </div>
+
             <fieldset className="space-y-1.5">
               <legend className="text-xs font-bold text-white/80">Activare</legend>
               <div className="grid grid-cols-2 gap-2 pt-0.5">
@@ -1958,7 +2058,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
             type="button"
             onClick={closeEditModal}
             aria-label="Închide fereastra"
-            className="w-9 h-9 rounded-full shrink-0 tahoe-btn-secondary flex items-center justify-center text-white/75 hover:text-white cursor-pointer"
+            className="tps-modal-close"
           >
             <X className="w-4 h-4" />
           </button>
@@ -2054,6 +2154,32 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
                 ))}
               </div>
             </fieldset>
+
+            <div>
+              <label htmlFor="edit-tenant" className="block text-xs font-bold text-white/80 mb-1.5">
+                Companie alocată
+              </label>
+              <div className="relative">
+                <select
+                  id="edit-tenant"
+                  value={editTenantId}
+                  onChange={(e) => setEditTenantId(e.target.value)}
+                  className="appearance-none w-full min-h-[44px] tahoe-card-inner rounded-full pl-4 pr-9 py-2 text-[16px] sm:text-xs font-semibold text-white border border-white/15 focus:outline-none"
+                >
+                  {editRole === 'ADMIN' && (
+                    <option value="all" className="bg-slate-900 text-white">
+                      Global SaaS (Toate companiile)
+                    </option>
+                  )}
+                  {(tenants.length > 0 ? tenants : [{ id: 'blue-trans', name: 'Blue Trans Spedition SRL' }]).map((t) => (
+                    <option key={t.id} value={t.id} className="bg-slate-900 text-white">
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-4 h-4 text-white/60 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              </div>
+            </div>
 
             <fieldset className="space-y-1.5">
               <legend className="text-xs font-bold text-white/80">Status cont</legend>
@@ -2163,8 +2289,8 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
                 type="button"
                 disabled={bulkBusy}
                 onClick={() => setShowBulkEditUsers(false)}
-                aria-label="Închide"
-                className="w-8 h-8 rounded-full tahoe-btn-secondary flex items-center justify-center cursor-pointer"
+                aria-label="Închide fereastra"
+                className="tps-modal-close"
               >
                 <X className="w-4 h-4" />
               </button>

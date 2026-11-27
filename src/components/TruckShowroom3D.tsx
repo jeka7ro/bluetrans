@@ -157,14 +157,16 @@ function createEuRoPlateTexture(plateNumber: string): THREE.CanvasTexture {
   ctx.fillStyle = '#003399';
   ctx.fillRect(8, 8, 66, 96);
 
-  // EU stars circle
-  ctx.fillStyle = '#facc15';
-  for (let i = 0; i < 12; i++) {
-    const a = (i * Math.PI) / 6;
-    ctx.beginPath();
-    ctx.arc(41 + Math.cos(a) * 16, 36 + Math.sin(a) * 16, 2.3, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  // Romanian tricolor flag (Blue · Yellow · Red) on plate strip
+  ctx.fillStyle = '#002B7F';
+  ctx.fillRect(20, 22, 14, 28);
+  ctx.fillStyle = '#FCD116';
+  ctx.fillRect(34, 22, 14, 28);
+  ctx.fillStyle = '#CE1126';
+  ctx.fillRect(48, 22, 14, 28);
+  ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(20, 22, 42, 28);
 
   ctx.fillStyle = '#ffffff';
   ctx.font = '900 22px system-ui, -apple-system, sans-serif';

@@ -605,6 +605,56 @@ export function evaluatePhysicalLoadingConstraints(
 }
 
 /**
+ * Checks whether a trailer compartment temperature fits either a single setpoint `tempReq` (±toleranceC)
+ * or an optional `[tempMin, tempMax]` band from Exemplu TRIP.pdf cargo specs.
+ */
+export function isTempCompatibleWithRange(
+  zoneTemp: number,
+  tempReq: number,
+  tempMin?: number,
+  tempMax?: number,
+  toleranceC = 2
+): boolean {
+  const hasMin = typeof tempMin === 'number' && Number.isFinite(tempMin);
+  const hasMax = typeof tempMax === 'number' && Number.isFinite(tempMax);
+  if (hasMin && hasMax) {
+    const lo = Math.min(tempMin, tempMax);
+    const hi = Math.max(tempMin, tempMax);
+    if (lo === hi) return Math.abs(zoneTemp - lo) <= toleranceC;
+    return zoneTemp >= lo - 0.5 && zoneTemp <= hi + 0.5;
+  }
+  if (hasMin) return zoneTemp >= tempMin - 0.5 && zoneTemp <= Math.max(tempMin, tempReq) + toleranceC;
+  if (hasMax) return zoneTemp <= tempMax + 0.5 && zoneTemp >= Math.min(tempMax, tempReq) - toleranceC;
+  return Math.abs(zoneTemp - tempReq) <= toleranceC;
+}
+
+/**
+ * Computes safe physical bounds [minZ1, maxZ1] for the movable Bi-Temp bulkhead
+ * so occupied cargo in Zona 1 or Zona 2 can never be crushed.
+ */
+export function getBulkheadBounds(trailer: TrailerUnit): {
+  minZone1Ldm: number;
+  maxZone1Ldm: number;
+} {
+  const total = trailer.totalLdm || 13.6;
+  const minZone1Ldm = +Math.max(
+    2.4,
+    ...trailer.segments.map((s) => Number(s.zone1OccupiedLdm) || 0)
+  ).toFixed(1);
+  const maxZone1Ldm = +Math.max(
+    minZone1Ldm,
+    Math.min(11.2, ...trailer.segments.map((s) => total - (Number(s.zone2OccupiedLdm) || 0)))
+  ).toFixed(1);
+  return { minZone1Ldm, maxZone1Ldm };
+}
+
+/** Clamps a requested Zone 1 bulkhead position into the trailer's safe physical bounds. */
+export function clampBulkheadZone1Ldm(trailer: TrailerUnit, requestedZ1Ldm: number): number {
+  const { minZone1Ldm, maxZone1Ldm } = getBulkheadBounds(trailer);
+  return +Math.max(minZone1Ldm, Math.min(maxZone1Ldm, requestedZ1Ldm)).toFixed(1);
+}
+
+/**
  * Generates dynamic 8-criteria multi-variant comparison candidates for ANY CargoOrder
  * across all active trailers (preserving hardcoded Călin Sferle variants when matching).
  */
@@ -623,8 +673,10 @@ export function buildDynamicGroupageVariants(
       const corridor = evaluateCorridorAlignment(tr, order.fromCity, order.toCity);
       const startSeg = segs[corridor.segmentRange[0]] || segs[0];
       const freeOnSeg = startSeg ? +(startSeg.totalLdm - startSeg.occupiedLdm).toFixed(1) : tr.freeLdm;
-      const z1Match = startSeg ? Math.abs(startSeg.zone1Temp - order.tempReq) <= 2 : Math.abs(tr.zone1Temp - order.tempReq) <= 2;
-      const z2Match = startSeg ? Math.abs(startSeg.zone2Temp - order.tempReq) <= 2 : Math.abs(tr.zone2Temp - order.tempReq) <= 2;
+      const z1Temp = startSeg ? startSeg.zone1Temp : tr.zone1Temp;
+      const z2Temp = startSeg ? startSeg.zone2Temp : tr.zone2Temp;
+      const z1Match = isTempCompatibleWithRange(z1Temp, order.tempReq, order.tempMin, order.tempMax);
+      const z2Match = isTempCompatibleWithRange(z2Temp, order.tempReq, order.tempMin, order.tempMax);
       const tempCompat = z1Match || z2Match;
       const zoneSpaceOk =
         (z2Match && startSeg && startSeg.zone2MaxLdm - startSeg.zone2OccupiedLdm >= order.ldm) ||

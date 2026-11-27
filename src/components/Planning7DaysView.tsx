@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useId } from 'react';
 import { OrderDecisionModal } from './OrderDecisionModal';
+import { EuroRoPlate } from './EuroRoPlate';
 import { getRealFleet } from './FleetVinAndDossierModal';
 import {
   rankTrailersForOrder,
@@ -12,6 +13,8 @@ import {
 } from '../utils/smartLogisticsEngine';
 import {
   Calendar,
+  Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Plus,
@@ -42,7 +45,12 @@ import {
   Trash2,
   Split,
   X,
+  XCircle,
 } from 'lucide-react';
+import {
+  formatHolidayTooltip,
+  useEuCorridorHolidays,
+} from '../utils/euHolidays';
 import {
   buildTripDocFileUrl,
   type TripDocKind,
@@ -115,6 +123,25 @@ export const WEEK_DAYS = [
   { short: 'DUM', label: 'Duminică', date: '15 Noi' },
 ];
 
+export type CargoPalletType =
+  | 'Europallet'
+  | 'Blokpallet'
+  | 'CC TAG 6'
+  | 'Eenmalige';
+
+type PrintableDocWithTripExtras = PrintableTripDocData & {
+  palletType?: CargoPalletType;
+  colli?: number;
+  tempMin?: number;
+  tempMax?: number;
+  stackable?: boolean;
+  palletExchange?: boolean;
+  loadingRef?: string;
+  deliveryRef?: string;
+  crossingInfo?: string;
+  subcontractorInfo?: string;
+};
+
 export interface HourlyPlanningCard {
   id: string;
   weekOffset?: number; // 0 = 9–15 Nov 2026, 1 = 16–22 Nov 2026, etc.
@@ -124,8 +151,22 @@ export interface HourlyPlanningCard {
   clientName: string;
   ldm: number;
   weightTons: number;
+  pallets?: number;
+  palletType?: CargoPalletType;
+  colli?: number;
+  tempMin?: number;
+  tempMax?: number;
+  stackable?: boolean;
+  palletExchange?: boolean;
+  loadingRef?: string;
+  deliveryRef?: string;
+  crossingInfo?: string;
+  subcontractorInfo?: string;
   cargoSpec: string;
   routeLabel: string;
+  pickupAddress?: string;
+  deliveryAddress?: string;
+  clientRef?: string;
   kmDist: string;
   tempCelsius: number;
   trailerId: string;
@@ -191,6 +232,14 @@ interface Planning7DaysViewProps {
     toDayIndex: number
   ) => void;
   onUpdateBulkhead?: (trailerId: string, newZone1MaxLdm: number) => void;
+  onReassignCardTrailer?: (
+    cardId: string,
+    oldTrailerId: string,
+    newTrailerId: string,
+    ldm: number,
+    weightTons: number
+  ) => void;
+  onUpdateCardSync?: (updatedCard: HourlyPlanningCard) => void;
 }
 
 export const HOUR_SLOTS = [
@@ -681,6 +730,8 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
   onCreateDirectTrip,
   onDeletePlanningCard,
   onUpdateBulkhead = () => {},
+  onReassignCardTrailer,
+  onUpdateCardSync,
 }) => {
   const isDriverView = Boolean(driverScopeTrailerId);
   const [liveWeatherSnap, setLiveWeatherSnap] =
@@ -766,6 +817,12 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
     }));
     return [...primary, ...secondary];
   }, [weekMeta, nextWeekMeta, showTwoWeeks]);
+
+  const visibleIsoDates = React.useMemo(
+    () => visibleDaySlots.map((d) => d.isoDate),
+    [visibleDaySlots]
+  );
+  const { getHolidaysForDate } = useEuCorridorHolidays(visibleIsoDates);
 
   const [mobileDayIdx, setMobileDayIdx] = useState<number>(() => {
     const todayIdx = getPlanningWeekMeta(
@@ -1056,9 +1113,13 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
   const [qcClient, setQcClient] = useState('Agrana Fruit Central');
   const [qcFrom, setQcFrom] = useState('Viena');
   const [qcTo, setQcTo] = useState('Rotterdam');
+  const [qcPickupAddress, setQcPickupAddress] = useState('');
+  const [qcDeliveryAddress, setQcDeliveryAddress] = useState('');
+  const [qcClientRef, setQcClientRef] = useState('');
   const [qcLdm, setQcLdm] = useState('3.0');
   const [qcWeight, setQcWeight] = useState('4.2');
   const [qcPallets, setQcPallets] = useState('9');
+  const [qcPalletType, setQcPalletType] = useState<CargoPalletType>('Europallet');
   const [qcTemp, setQcTemp] = useState('4');
   const [qcRevenue, setQcRevenue] = useState('680');
   const [qcTrailerId, setQcTrailerId] = useState(
@@ -1075,6 +1136,15 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
   const [qcDetectedGps, setQcDetectedGps] = useState<DetectedUserGpsLocation | null>(null);
   const [qcGpsError, setQcGpsError] = useState<string | null>(null);
 
+  const closeQuickCreateModal = () => {
+    setQcError(null);
+    setQuickCreateCell(null);
+    setQcPickupAddress('');
+    setQcDeliveryAddress('');
+    setQcClientRef('');
+    setQcPalletType('Europallet');
+  };
+
   const handleQcIdentifyMyLocation = async (target: 'from' | 'to' = 'from') => {
     if (qcLocatingGps) return;
     setQcLocatingGps(true);
@@ -1084,8 +1154,10 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
       setQcDetectedGps(place);
       if (target === 'from') {
         setQcFrom(place.city);
+        setQcPickupAddress((prev) => (prev.trim() ? prev : place.fullAddress));
       } else {
         setQcTo(place.city);
+        setQcDeliveryAddress((prev) => (prev.trim() ? prev : place.fullAddress));
       }
     } catch (err) {
       setQcGpsError(
@@ -1098,13 +1170,16 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
     }
   };
 
-  // Lock background page scroll whenever a modal is open
+  // Lock background page scroll & support Escape to close the topmost open modal
   useEffect(() => {
     const isAnyModalOpen = Boolean(
       selectedCardDetail ||
         selectedTripDetailKey ||
+        selectedTrailerDetailId ||
         printableTripKey ||
         quickCreateCell ||
+        pendingTruckAssign ||
+        pendingCardMove ||
         printableDoc
     );
     if (isAnyModalOpen) {
@@ -1114,15 +1189,64 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
       document.body.classList.remove('modal-scroll-locked');
       document.body.style.overflow = '';
     }
+    if (!isAnyModalOpen) {
+      return () => {
+        document.body.classList.remove('modal-scroll-locked');
+        document.body.style.overflow = '';
+      };
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (decisionOrderId) return;
+      if (printableDoc) {
+        setPrintableDoc(null);
+        return;
+      }
+      if (printableTripKey) {
+        setPrintableTripKey(null);
+        return;
+      }
+      if (pendingTruckAssign) {
+        setPendingTruckAssign(null);
+        return;
+      }
+      if (pendingCardMove) {
+        moveDialogRef.current?.close();
+        setPendingCardMove(null);
+        return;
+      }
+      if (quickCreateCell) {
+        closeQuickCreateModal();
+        return;
+      }
+      if (selectedCardDetail) {
+        setSelectedCardDetail(null);
+        return;
+      }
+      if (selectedTripDetailKey) {
+        setSelectedTripDetailKey(null);
+        return;
+      }
+      if (selectedTrailerDetailId) {
+        setSelectedTrailerDetailId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
     return () => {
       document.body.classList.remove('modal-scroll-locked');
       document.body.style.overflow = '';
+      window.removeEventListener('keydown', onKeyDown);
     };
   }, [
+    decisionOrderId,
     selectedCardDetail,
     selectedTripDetailKey,
+    selectedTrailerDetailId,
     printableTripKey,
     quickCreateCell,
+    pendingTruckAssign,
+    pendingCardMove,
     printableDoc,
   ]);
 
@@ -1245,23 +1369,142 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
     }
   };
 
+  const openPrintableForCard = (
+    card: HourlyPlanningCard,
+    docType: PrintableTripDocData['docType'],
+    detailTractorPlate: string,
+    detailTrailer: TrailerUnit,
+    estRevenueEur: number
+  ) => {
+    const [fromPart, toPart] = card.routeLabel.split(' → ');
+    const docPayload: PrintableDocWithTripExtras = {
+      docType,
+      referenceNo:
+        docType === 'INVOICE'
+          ? `44${card.id.replace(/\D/g, '') || '25'}`
+          : card.id.toUpperCase(),
+      clientName: card.clientName,
+      clientRef: card.clientRef,
+      fromCity: fromPart || 'Oradea',
+      fromAddress: card.pickupAddress,
+      toCity: toPart || 'Rotterdam',
+      toAddress: card.deliveryAddress,
+      cargoDesc: card.cargoSpec,
+      ldm: card.ldm,
+      weightTons: card.weightTons,
+      pallets: card.pallets,
+      palletType: card.palletType,
+      colli: card.colli,
+      tempMin: card.tempMin,
+      tempMax: card.tempMax,
+      stackable: card.stackable,
+      palletExchange: card.palletExchange,
+      loadingRef: card.loadingRef,
+      deliveryRef: card.deliveryRef,
+      crossingInfo: card.crossingInfo,
+      subcontractorInfo: card.subcontractorInfo,
+      tempRegime: `${card.tempCelsius > 0 ? `+${card.tempCelsius}` : card.tempCelsius}°C`,
+      tractorPlate: detailTractorPlate,
+      trailerPlate: detailTrailer.id,
+      driverName:
+        docType === 'CMR' && isDriverView
+          ? card.driverName || detailTrailer.driver1.name
+          : detailTrailer.driver1.name,
+      revenueEur: isDriverView ? 0 : card.revenueEur ?? estRevenueEur,
+    };
+    setPrintableDoc(docPayload);
+  };
+
+  const evaluateTrailerQuickCompatibility = (
+    trKnown: TrailerUnit,
+    params: {
+      clientName: string;
+      fromCity: string;
+      toCity: string;
+      ldm: number;
+      weightTons: number;
+      pallets: number;
+      tempCelsius: number;
+      revenueEur: number;
+      hourSlot?: string;
+    }
+  ) => {
+    const fromShort = params.fromCity.split(',')[0].trim() || 'Oradea';
+    const toShort = params.toCity.split(',')[0].trim() || 'Rotterdam';
+    const syntheticOrder: CargoOrder = {
+      id: 'QC-PREVIEW',
+      client: params.clientName.trim() || 'Cursă Nouă',
+      fromCity: fromShort,
+      fromCountry: '',
+      toCity: toShort,
+      toCountry: '',
+      ldm: params.ldm,
+      weightTons: params.weightTons,
+      pallets: params.pallets,
+      stackable: true,
+      palletExchange: false,
+      tempReq: params.tempCelsius,
+      tempZone: params.tempCelsius < 0 ? 'Zona 1 (Față)' : 'Zona 2 (Spate)',
+      revenueEur: params.revenueEur,
+      status: 'Nealocat',
+      loadingWindow: params.hourSlot || '08:00',
+      deliveryDeadline: '',
+    };
+    const evaluation = evaluateAllocation(trKnown, syntheticOrder);
+    const ldmExceeds = params.ldm > trKnown.freeLdm + 0.05;
+    const z1Delta = Math.abs(trKnown.zone1Temp - params.tempCelsius);
+    const z2Delta = Math.abs(trKnown.zone2Temp - params.tempCelsius);
+    const tempConflict = z1Delta > 2 && z2Delta > 2;
+    const weightExceeds =
+      trKnown.currentWeightTons + params.weightTons > trKnown.maxWeightTons + 0.05;
+    return {
+      evaluation,
+      ldmExceeds,
+      tempConflict,
+      weightExceeds,
+    };
+  };
+
   const commitTrailerAssignToCard = (
     trailerObj: TrailerUnit,
     targetCard: HourlyPlanningCard,
     ev?: Evaluation
   ) => {
+    const oldTrailerId = targetCard.trailerId;
+    const nextTractorPlate = trailerObj.tractorId.split(' (')[0];
     setCards((prev) =>
       prev.map((c) =>
         c.id === targetCard.id
           ? {
               ...c,
               trailerId: trailerObj.id,
-              tractorPlate: trailerObj.tractorId.split(' (')[0],
+              tractorPlate: nextTractorPlate,
               driverName: trailerObj.driver1.name,
             }
           : c
       )
     );
+    if (selectedCardDetail?.id === targetCard.id) {
+      setSelectedCardDetail((prev) =>
+        prev && prev.id === targetCard.id
+          ? {
+              ...prev,
+              trailerId: trailerObj.id,
+              tractorPlate: nextTractorPlate,
+              driverName: trailerObj.driver1.name,
+            }
+          : prev
+      );
+    }
+    if (oldTrailerId !== trailerObj.id) {
+      onReassignCardTrailer?.(
+        targetCard.id,
+        oldTrailerId,
+        trailerObj.id,
+        targetCard.ldm,
+        targetCard.weightTons
+      );
+    }
     const contribSuffix = ev ? ` (+${ev.contributionEur} € estimat)` : '';
     setToastMessage(
       `Camionul ${trailerObj.id} (${trailerObj.driver1.name}) a fost alocat pe cursa "${targetCard.clientName}"${contribSuffix}!`
@@ -1285,11 +1528,14 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
       toCountry: '',
       ldm: targetCard.ldm,
       weightTons: targetCard.weightTons,
-      pallets: Math.max(1, Math.round(targetCard.ldm * 2.4)),
-      stackable: true,
-      palletExchange: false,
+      pallets: targetCard.pallets ?? Math.max(1, Math.round(targetCard.ldm * 2.5)),
+      ...(targetCard.pickupAddress ? { pickupAddress: targetCard.pickupAddress } : {}),
+      ...(targetCard.deliveryAddress ? { deliveryAddress: targetCard.deliveryAddress } : {}),
+      ...(targetCard.clientRef ? { clientRef: targetCard.clientRef } : {}),
+      stackable: targetCard.stackable ?? true,
+      palletExchange: targetCard.palletExchange ?? false,
       tempReq: targetCard.tempCelsius,
-      tempZone: 'Zona 2 (Spate)',
+      tempZone: targetCard.tempCelsius < 0 ? 'Zona 1 (Față)' : 'Zona 2 (Spate)',
       revenueEur: targetCard.revenueEur ?? Math.round(targetCard.ldm * 280),
       status: 'Nealocat',
       loadingWindow: targetCard.hourSlot,
@@ -1498,8 +1744,13 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
       clientName: qcClient.trim() || 'Cursă Nouă',
       ldm: ldmNum,
       weightTons: weightNum,
-      cargoSpec: `Grupaj: ${palletsNum} pal · Frigo`,
+      pallets: palletsNum,
+      palletType: qcPalletType,
+      cargoSpec: `Grupaj: ${palletsNum} ${qcPalletType === 'Europallet' ? 'pal' : qcPalletType} · Frigo`,
       routeLabel: `${fromShort} → ${toShort}`,
+      ...(qcPickupAddress.trim() ? { pickupAddress: qcPickupAddress.trim() } : {}),
+      ...(qcDeliveryAddress.trim() ? { deliveryAddress: qcDeliveryAddress.trim() } : {}),
+      ...(qcClientRef.trim() ? { clientRef: qcClientRef.trim() } : {}),
       kmDist: computedDist,
       tempCelsius: tempNum,
       trailerId: qcTrailerId,
@@ -1528,6 +1779,20 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
       tripNumber: resolvedCreatedTripNo,
     };
 
+    const compatCheck = trKnown
+      ? evaluateTrailerQuickCompatibility(trKnown, {
+          clientName: created.clientName,
+          fromCity: fromShort,
+          toCity: toShort,
+          ldm: ldmNum,
+          weightTons: weightNum,
+          pallets: palletsNum,
+          tempCelsius: tempNum,
+          revenueEur: revNum,
+          hourSlot: quickCreateCell.hourSlot,
+        })
+      : null;
+
     setCards((prev) => assignAscendingTripNumbers([...prev, created]));
     onCreateDirectTrip?.({
       card: created,
@@ -1539,45 +1804,37 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
     if (weekOffset !== created.weekOffset && typeof created.weekOffset === 'number') {
       setWeekOffset(created.weekOffset);
     }
-    setQcError(null);
-    setQuickCreateCell(null);
+    closeQuickCreateModal();
     setLastCreatedCardId(created.id);
+
+    const compatNotes: string[] = [];
+    if (compatCheck && trKnown) {
+      if (compatCheck.ldmExceeds) {
+        compatNotes.push(
+          `Atenție capacitate: ${ldmNum.toFixed(1)} LDM depășește cei ${trKnown.freeLdm.toFixed(1)} LDM liberi pe ${trKnown.id}`
+        );
+      }
+      if (compatCheck.tempConflict) {
+        compatNotes.push(
+          `Regim termic ${tempNum > 0 ? `+${tempNum}` : tempNum}°C diferă față de zonele remorcii (${trKnown.zone1Temp}°C / ${trKnown.zone2Temp > 0 ? `+${trKnown.zone2Temp}` : trKnown.zone2Temp}°C)`
+        );
+      }
+      if (compatCheck.weightExceeds) {
+        compatNotes.push(
+          `Tonaj cumulat depășește limita maximă (${trKnown.maxWeightTons.toFixed(1)} T)`
+        );
+      }
+    }
+    const warningSuffix =
+      compatNotes.length > 0 ? ` · Atenție: ${compatNotes.join('; ')}.` : '';
     setToastMessage(
-      `Cursa "${created.clientName}" (${created.ldm} LDM · ${revNum} €) a fost salvată pe ${submitDayMeta.short} ${submitDayMeta.date} (${formatPlanningOrderPosition(created.hourSlot)}) pe ${created.trailerId} și sincronizată automat în Control Center și Comenzi & curse!`
+      `Cursa "${created.clientName}" (${created.ldm} LDM · ${revNum} €) a fost salvată pe ${submitDayMeta.short} ${submitDayMeta.date} (${formatPlanningOrderPosition(created.hourSlot)}) pe ${created.trailerId} și sincronizată automat în Control Center și Comenzi & curse!${warningSuffix}`
     );
   };
 
-  // Authentic Euro-Romanian License Plate Badge (`[★ RO | BH 67 STS]`)
+  // Plăcuță românească (`[Tricolor RO | BH 67 STS]`)
   const renderEuroRoPlate = (plate: string, compact = true) => (
-    <span
-      className={`inline-flex items-stretch rounded-[3.5px] overflow-hidden border border-slate-500/85 shadow-2xs shrink-0 whitespace-nowrap select-none ${
-        compact ? 'h-[14px]' : 'h-[20px]'
-      }`}
-      style={{ backgroundColor: '#ffffff' }}
-    >
-      <span
-        className={`flex flex-col items-center justify-center bg-[#003399] font-extrabold leading-none ${
-          compact ? 'px-[2px] text-[4.5px]' : 'px-[4px] text-[6.5px]'
-        }`}
-        style={{ backgroundColor: '#003399', color: '#ffffff' }}
-      >
-        <span
-          className="euro-ro-plate-star"
-          style={{ color: '#ffcc00', fontSize: compact ? '4px' : '6px', lineHeight: 1 }}
-        >
-          ★
-        </span>
-        <span style={{ color: '#ffffff', lineHeight: 1, marginTop: '0.5px' }}>RO</span>
-      </span>
-      <span
-        className={`euro-ro-plate-num flex items-center font-black tracking-[0.005em] tabular-nums leading-none whitespace-nowrap ${
-          compact ? 'px-[3px] text-[7.8px]' : 'px-2 text-[11px]'
-        }`}
-        style={{ backgroundColor: '#ffffff', color: '#0f172a' }}
-      >
-        {plate}
-      </span>
-    </span>
+    <EuroRoPlate plate={plate} size={compact ? 'compact' : 'md'} />
   );
 
   // Render a single Shipment Card inside a cell (Sleek Dark Tahoe Glass & Clean Light Mode with Cartographic Texture & Euro-RO Plates)
@@ -1686,13 +1943,24 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                   ? 'planned'
                   : 'active'
             }
-            className="planning-status-badge px-2 py-[3px] rounded-full text-[9.5px] font-extrabold uppercase tracking-[0.01em] shrink-0 leading-none"
+            className="planning-status-badge px-2 py-[3px] rounded-full text-[9.5px] font-extrabold uppercase tracking-[0.01em] shrink-0 leading-none inline-flex items-center gap-1"
           >
-            {isPastCard
-              ? '✓ Trecută'
-              : cardLife.lifecycle === 'planned'
-                ? '◷ Plan'
-                : '● Activă'}
+            {isPastCard ? (
+              <>
+                <Check className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                <span>Trecută</span>
+              </>
+            ) : cardLife.lifecycle === 'planned' ? (
+              <>
+                <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                <span>Plan</span>
+              </>
+            ) : (
+              <>
+                <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse shrink-0" aria-hidden="true" />
+                <span>Activă</span>
+              </>
+            )}
           </span>
         </header>
 
@@ -1897,9 +2165,24 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                   ? 'planned'
                   : 'active'
             }
-            className="planning-status-badge px-1.5 py-[2.5px] rounded-full text-[9px] font-extrabold uppercase tracking-[0.01em] shrink-0 leading-none"
+            className="planning-status-badge px-1.5 py-[2.5px] rounded-full text-[9px] font-extrabold uppercase tracking-[0.01em] shrink-0 leading-none inline-flex items-center gap-1"
           >
-            {isPastTrip ? '✓ Trecut' : trip.lifecycle === 'planned' ? '◷ Plan' : '● Activ'}
+            {isPastTrip ? (
+              <>
+                <Check className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                <span>Trecut</span>
+              </>
+            ) : trip.lifecycle === 'planned' ? (
+              <>
+                <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                <span>Plan</span>
+              </>
+            ) : (
+              <>
+                <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse shrink-0" aria-hidden="true" />
+                <span>Activ</span>
+              </>
+            )}
           </span>
         </header>
 
@@ -2135,18 +2418,18 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                   {isUltraWideViewport && (
                     <div
                       role="group"
-                      aria-label="Număr săptămâni vizibile"
-                      className="hidden lg:inline-flex items-center gap-0.5 p-0.5 rounded-full bg-black/25 border border-white/15 shrink-0"
+                      aria-label="Interval săptămâni afișate"
+                      className="tps-segmented-control hidden lg:inline-flex items-center gap-0.5 rounded-full border border-white/15 shrink-0"
                     >
                       <button
                         type="button"
                         data-testid="planning-span-1w-btn"
                         aria-pressed={calendarWeeksPref === 1}
                         onClick={() => setCalendarWeeksPref(1)}
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold whitespace-nowrap cursor-pointer border transition ${
+                        className={`tps-segmented-item px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap cursor-pointer border border-transparent ${
                           calendarWeeksPref === 1
-                            ? 'bg-[#0A84FF] text-white border-[#64D2FF]/50 shadow-xs'
-                            : 'border-transparent text-white/70 hover:text-white'
+                            ? 'text-white'
+                            : 'text-white/70 hover:text-white'
                         }`}
                       >
                         1 săpt.
@@ -2156,10 +2439,10 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                         data-testid="planning-span-2w-btn"
                         aria-pressed={calendarWeeksPref === 2}
                         onClick={() => setCalendarWeeksPref(2)}
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold whitespace-nowrap cursor-pointer border transition ${
+                        className={`tps-segmented-item px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap cursor-pointer border border-transparent ${
                           calendarWeeksPref === 2
-                            ? 'bg-[#0A84FF] text-white border-[#64D2FF]/50 shadow-xs'
-                            : 'border-transparent text-white/70 hover:text-white'
+                            ? 'text-white'
+                            : 'text-white/70 hover:text-white'
                         }`}
                       >
                         2 săpt. (14 zile)
@@ -2195,17 +2478,17 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                 <div
                   role="group"
                   aria-label="Mod afișare planificare"
-                  className="inline-flex items-center gap-1 p-1 rounded-full bg-black/25 border border-white/15 shrink-0"
+                  className="tps-segmented-control inline-flex items-center gap-1 rounded-full border border-white/15 shrink-0"
                 >
                   <button
                     type="button"
                     data-testid="planning-mode-trips-btn"
                     aria-pressed={planningViewMode === 'trips'}
                     onClick={() => setPlanningViewMode('trips')}
-                    className={`px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-extrabold whitespace-nowrap cursor-pointer border transition ${
+                    className={`tps-segmented-item px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap cursor-pointer border border-transparent ${
                       planningViewMode === 'trips'
-                        ? 'bg-[#0A84FF] text-white border-[#64D2FF]/50 shadow-xs'
-                        : 'border-transparent text-white/70 hover:text-white'
+                        ? 'text-white'
+                        : 'text-white/70 hover:text-white'
                     }`}
                   >
                     Trip-uri ({weekTripsAll.length})
@@ -2215,10 +2498,10 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                     data-testid="planning-mode-orders-btn"
                     aria-pressed={planningViewMode === 'orders'}
                     onClick={() => setPlanningViewMode('orders')}
-                    className={`px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-extrabold whitespace-nowrap cursor-pointer border transition ${
+                    className={`tps-segmented-item px-2.5 sm:px-3 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap cursor-pointer border border-transparent ${
                       planningViewMode === 'orders'
-                        ? 'bg-[#0A84FF] text-white border-[#64D2FF]/50 shadow-xs'
-                        : 'border-transparent text-white/70 hover:text-white'
+                        ? 'text-white'
+                        : 'text-white/70 hover:text-white'
                     }`}
                   >
                     Curse ({weekFilterCounts.all})
@@ -2229,16 +2512,16 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                 <div
                   role="group"
                   aria-label="Filtru stare curse în calendar"
-                  className="w-full grid grid-cols-3 sm:w-auto sm:inline-flex items-center gap-1 p-1 rounded-full bg-black/20 border border-white/15"
+                  className="tps-segmented-control w-full grid grid-cols-3 sm:w-auto sm:inline-flex items-center gap-1 rounded-full border border-white/15"
                 >
                   <button
                     type="button"
                     aria-pressed={cardStatusFilter === 'all'}
                     onClick={() => setCardStatusFilter('all')}
-                    className={`min-w-0 px-2 sm:px-3 py-1.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-extrabold inline-flex items-center justify-center whitespace-nowrap cursor-pointer border ${
+                    className={`tps-segmented-item min-w-0 px-2 sm:px-3 py-1.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center whitespace-nowrap cursor-pointer border border-transparent ${
                       cardStatusFilter === 'all'
-                        ? 'bg-[#0A84FF] text-white border-[#64D2FF]/50 shadow-xs'
-                        : 'border-transparent text-white/70 hover:text-white'
+                        ? 'text-white'
+                        : 'text-white/70 hover:text-white'
                     }`}
                   >
                     <span className="truncate">Toate ({weekFilterCounts.all})</span>
@@ -2247,10 +2530,10 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                     type="button"
                     aria-pressed={cardStatusFilter === 'active'}
                     onClick={() => setCardStatusFilter('active')}
-                    className={`min-w-0 px-2 sm:px-3 py-1.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer border ${
+                    className={`tps-segmented-item min-w-0 px-2 sm:px-3 py-1.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer border border-transparent ${
                       cardStatusFilter === 'active'
-                        ? 'bg-[#0A84FF] text-white border-[#64D2FF]/50 shadow-xs'
-                        : 'border-transparent text-white/70 hover:text-white'
+                        ? 'text-white'
+                        : 'text-white/70 hover:text-white'
                     }`}
                   >
                     <Radio className="w-3 h-3 shrink-0" aria-hidden="true" />
@@ -2260,10 +2543,10 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                     type="button"
                     aria-pressed={cardStatusFilter === 'past'}
                     onClick={() => setCardStatusFilter('past')}
-                    className={`min-w-0 px-2 sm:px-3 py-1.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-extrabold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer border ${
+                    className={`tps-segmented-item min-w-0 px-2 sm:px-3 py-1.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer border border-transparent ${
                       cardStatusFilter === 'past'
-                        ? 'bg-emerald-600 text-white border-emerald-300/50 shadow-xs'
-                        : 'border-transparent text-white/70 hover:text-white'
+                        ? 'text-white'
+                        : 'text-white/70 hover:text-white'
                     }`}
                   >
                     <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
@@ -2320,8 +2603,16 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                       <span className="text-[9.5px] font-extrabold uppercase tracking-tight opacity-85">
                         {d.short}
                       </span>
-                      <span className="text-[13px] font-black tabular-nums leading-tight mt-0.5">
+                      <span className="text-[13px] font-black tabular-nums leading-tight mt-0.5 inline-flex items-center gap-0.5">
                         {d.dayNum}
+                        {getHolidaysForDate(d.isoDate).length > 0 && (
+                          <span
+                            title={formatHolidayTooltip(
+                              getHolidaysForDate(d.isoDate)
+                            )}
+                            className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
+                          />
+                        )}
                       </span>
                       <span
                         className={`text-[8.5px] font-extrabold tabular-nums mt-0.5 px-1 rounded-full ${
@@ -2349,6 +2640,24 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                         {d.isToday && (
                           <span className="px-1.5 py-0.5 rounded-full text-[9px] font-black bg-[#30D158] text-white">
                             AZI
+                          </span>
+                        )}
+                        {getHolidaysForDate(d.isoDate).length > 0 && (
+                          <span
+                            title={formatHolidayTooltip(
+                              getHolidaysForDate(d.isoDate)
+                            )}
+                            className="px-1 py-0.5 rounded-full text-[8.5px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-400/35 leading-none"
+                          >
+                            {Array.from(
+                              new Set(
+                                getHolidaysForDate(d.isoDate).map(
+                                  (h) => h.countryCode
+                                )
+                              )
+                            )
+                              .slice(0, 2)
+                              .join('/')}
                           </span>
                         )}
                       </div>
@@ -2638,6 +2947,31 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                               Disponibil
                             </div>
                           )}
+                          {(() => {
+                            const dayHolidays = getHolidaysForDate(day.isoDate);
+                            if (dayHolidays.length === 0) return null;
+                            const uniqueCcs = Array.from(
+                              new Set(dayHolidays.map((h) => h.countryCode))
+                            );
+                            const compactLabel =
+                              uniqueCcs.length <= 2
+                                ? `${uniqueCcs.join('/')} · ${dayHolidays[0].localName}`
+                                : `${uniqueCcs.slice(0, 3).join('/')} +${uniqueCcs.length - 3} UE`;
+                            const tooltipText = formatHolidayTooltip(dayHolidays);
+                            return (
+                              <div
+                                data-testid={`planning-holiday-badge-${day.isoDate}`}
+                                title={tooltipText}
+                                aria-label={tooltipText}
+                                className="mt-1 inline-flex max-w-full items-center justify-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] font-bold leading-tight text-amber-300"
+                              >
+                                <AlertCircle className="w-2.5 h-2.5 shrink-0" />
+                                <span className="truncate max-w-[110px]">
+                                  {compactLabel}
+                                </span>
+                              </div>
+                            );
+                          })()}
                         </th>
                       );
                     })}
@@ -2843,12 +3177,19 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                   }
                   onDragEnd={() => setDragPayload(null)}
                   onClick={() => {
+                    const orderExtras = order as CargoOrder & {
+                      palletType?: CargoPalletType;
+                    };
                     setQcClient(order.client);
                     setQcFrom(order.fromCity);
                     setQcTo(order.toCity);
+                    setQcPickupAddress(order.pickupAddress || '');
+                    setQcDeliveryAddress(order.deliveryAddress || '');
+                    setQcClientRef(order.clientRef || '');
                     setQcLdm(String(order.ldm));
                     setQcWeight(String(order.weightTons));
                     setQcPallets(String(order.pallets));
+                    setQcPalletType(orderExtras.palletType || 'Europallet');
                     setQcTemp(String(order.tempReq));
                     setQcRevenue(String(order.revenueEur));
                     openQuickCreateModal();
@@ -2869,9 +3210,20 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                       {order.fromCity} → {order.toCity}
                     </span>
                     <span className="text-white/60 tabular-nums shrink-0">
-                      · {order.weightTons}T · +{order.tempReq}°C
+                      · {order.pallets} pal · {order.weightTons}T · +{order.tempReq}°C
                     </span>
                   </div>
+                  {(order.clientRef || order.pickupAddress || order.deliveryAddress) && (
+                    <div className="mt-1 text-[10px] text-white/55 truncate">
+                      {[
+                        order.clientRef ? `Ref: ${order.clientRef}` : '',
+                        order.pickupAddress,
+                        order.deliveryAddress,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                  )}
                   {(() => {
                     const bestMatch = rankTrailersForOrder(trailers, order).find(
                       (r) => r.verdict !== 'blocked'
@@ -2879,7 +3231,7 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                     return (
                       <div className="mt-2 flex items-center justify-between gap-2">
                         <span
-                          className="text-[11px] font-bold truncate"
+                          className="text-[11px] font-bold truncate inline-flex items-center gap-1 min-w-0"
                           style={{
                             color: bestMatch
                               ? bestMatch.verdict === 'ok'
@@ -2888,9 +3240,23 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                               : '#FF453A',
                           }}
                         >
-                          {bestMatch
-                            ? `${bestMatch.verdict === 'ok' ? '✓ Încape pe' : '! Strâmt pe'} ${bestMatch.trailerId}`
-                            : '✕ Nu încape pe nicio remorcă'}
+                          {bestMatch ? (
+                            <>
+                              {bestMatch.verdict === 'ok' ? (
+                                <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              ) : (
+                                <AlertCircle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              )}
+                              <span className="truncate">
+                                {bestMatch.verdict === 'ok' ? 'Încape pe' : 'Strâmt pe'} {bestMatch.trailerId}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <XCircle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              <span className="truncate">Nu încape pe nicio remorcă</span>
+                            </>
+                          )}
                         </span>
                         <button
                           type="button"
@@ -3052,6 +3418,15 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
         );
         const driverCmrStatusLabel =
           cmrStatusLookup?.(selectedCardDetail) || 'CMR Activ';
+        const applySelectedCardUpdate = (patch: Partial<HourlyPlanningCard>) => {
+          const updated: HourlyPlanningCard = {
+            ...selectedCardDetail,
+            ...patch,
+          };
+          setSelectedCardDetail(updated);
+          setCards((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+          onUpdateCardSync?.(updated);
+        };
 
         return (
           <div
@@ -3165,6 +3540,51 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                       })()}
                     </strong>
                   </div>
+                  {(selectedCardDetail.clientRef ||
+                    selectedCardDetail.pickupAddress ||
+                    selectedCardDetail.deliveryAddress ||
+                    selectedCardDetail.pallets ||
+                    selectedCardDetail.palletType ||
+                    selectedCardDetail.colli ||
+                    selectedCardDetail.crossingInfo) && (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-white/75 mt-1.5">
+                      {selectedCardDetail.clientRef && (
+                        <span className="tabular-nums">
+                          Ref. client: <strong className="text-white">{selectedCardDetail.clientRef}</strong>
+                        </span>
+                      )}
+                      {typeof selectedCardDetail.pallets === 'number' &&
+                        selectedCardDetail.pallets > 0 && (
+                          <span className="tabular-nums">
+                            Paleți:{' '}
+                            <strong className="text-white">
+                              {selectedCardDetail.pallets} {selectedCardDetail.palletType || 'pal'}
+                            </strong>
+                          </span>
+                        )}
+                      {typeof selectedCardDetail.colli === 'number' &&
+                        selectedCardDetail.colli > 0 && (
+                          <span className="tabular-nums">
+                            Colete: <strong className="text-white">{selectedCardDetail.colli} colli</strong>
+                          </span>
+                        )}
+                      {selectedCardDetail.crossingInfo && (
+                        <span>
+                          Crossing: <strong className="text-white">{selectedCardDetail.crossingInfo}</strong>
+                        </span>
+                      )}
+                      {selectedCardDetail.pickupAddress && (
+                        <span>
+                          Încărcare: <strong className="text-white">{selectedCardDetail.pickupAddress}</strong>
+                        </span>
+                      )}
+                      {selectedCardDetail.deliveryAddress && (
+                        <span>
+                          Descărcare: <strong className="text-white">{selectedCardDetail.deliveryAddress}</strong>
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <button
@@ -3269,19 +3689,29 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                       value={selectedCardDetail.trailerId}
                       onChange={(e) => {
                         const chosenId = e.target.value;
+                        if (chosenId === selectedCardDetail.trailerId) return;
                         const newTr = trailers.find((t) => t.id === chosenId);
+                        if (newTr) {
+                          evaluateAndAssignTrailerToCard(newTr, selectedCardDetail);
+                          return;
+                        }
+                        const oldTrailerId = selectedCardDetail.trailerId;
                         const updated: HourlyPlanningCard = {
                           ...selectedCardDetail,
                           trailerId: chosenId,
-                          driverName: newTr ? newTr.driver1.name : selectedCardDetail.driverName,
-                          tractorPlate: newTr
-                            ? newTr.tractorId.split(' (')[0]
-                            : selectedCardDetail.tractorPlate,
                         };
                         setSelectedCardDetail(updated);
                         setCards((prev) =>
                           prev.map((c) => (c.id === updated.id ? updated : c))
                         );
+                        onReassignCardTrailer?.(
+                          selectedCardDetail.id,
+                          oldTrailerId,
+                          chosenId,
+                          selectedCardDetail.ldm,
+                          selectedCardDetail.weightTons
+                        );
+                        onUpdateCardSync?.(updated);
                       }}
                       className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-bold border border-white/15"
                     >
@@ -3375,17 +3805,11 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                         selectedCardDetail.tripType ||
                         detectTripDirectionFromStops(modalStops)
                       }
-                      onChange={(e) => {
-                        const nextDir = e.target.value as TripDirectionType;
-                        const updated: HourlyPlanningCard = {
-                          ...selectedCardDetail,
-                          tripType: nextDir,
-                        };
-                        setSelectedCardDetail(updated);
-                        setCards((prev) =>
-                          prev.map((c) => (c.id === updated.id ? updated : c))
-                        );
-                      }}
+                      onChange={(e) =>
+                        applySelectedCardUpdate({
+                          tripType: e.target.value as TripDirectionType,
+                        })
+                      }
                       className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-bold border border-white/15"
                     >
                       <option value="EXPORT" className="bg-slate-900 text-white">EXPORT (RO → Extern)</option>
@@ -3401,21 +3825,263 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                     <input
                       type="text"
                       value={selectedCardDetail.coDriverName ?? ''}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        const updated: HourlyPlanningCard = {
-                          ...selectedCardDetail,
-                          coDriverName: val,
-                        };
-                        setSelectedCardDetail(updated);
-                        setCards((prev) =>
-                          prev.map((c) => (c.id === updated.id ? updated : c))
-                        );
-                      }}
+                      onChange={(e) =>
+                        applySelectedCardUpdate({ coDriverName: e.target.value })
+                      }
                       placeholder={knownDetailTrailer?.driver2?.name || 'Ex: Muntean Vlad'}
                       className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-bold border border-white/15"
                     />
                   </div>
+                </div>
+
+                {/* Adrese exacte (stradă + cod poștal), Ref. Client & Paleți exacți (opțional) */}
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs pt-1">
+                  <div>
+                    <label className="block font-semibold text-white/70 mb-1">
+                      Adresă exactă încărcare
+                    </label>
+                    <input
+                      type="text"
+                      value={selectedCardDetail.pickupAddress ?? ''}
+                      onChange={(e) =>
+                        applySelectedCardUpdate({ pickupAddress: e.target.value })
+                      }
+                      placeholder="Stradă, nr., cod poștal..."
+                      className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-semibold border border-white/15"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-white/70 mb-1">
+                      Adresă exactă descărcare
+                    </label>
+                    <input
+                      type="text"
+                      value={selectedCardDetail.deliveryAddress ?? ''}
+                      onChange={(e) =>
+                        applySelectedCardUpdate({ deliveryAddress: e.target.value })
+                      }
+                      placeholder="Stradă, nr., cod poștal..."
+                      className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-semibold border border-white/15"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-white/70 mb-1">
+                      Ref. Comandă client
+                    </label>
+                    <input
+                      type="text"
+                      value={selectedCardDetail.clientRef ?? ''}
+                      onChange={(e) =>
+                        applySelectedCardUpdate({ clientRef: e.target.value })
+                      }
+                      placeholder="Ex: PO-88412"
+                      className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-semibold border border-white/15"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-white/70 mb-1">
+                      Nr. Paleți (opțional)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={33}
+                      value={selectedCardDetail.pallets ?? ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        const parsed =
+                          raw === ''
+                            ? undefined
+                            : Math.max(1, Math.min(33, Math.round(Number(raw) || 1)));
+                        applySelectedCardUpdate({ pallets: parsed });
+                      }}
+                      placeholder={`Est. ${Math.max(1, Math.round(selectedCardDetail.ldm * 2.5))}`}
+                      className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-bold tabular-nums border border-white/15"
+                    />
+                  </div>
+                </div>
+
+                {/* Specificații operative marfă & referințe TRIP (Exemplu TRIP.pdf) */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs pt-1">
+                  <div>
+                    <label className="block font-semibold text-white/70 mb-1">
+                      Tip Palet
+                    </label>
+                    <select
+                      value={selectedCardDetail.palletType ?? ''}
+                      onChange={(e) =>
+                        applySelectedCardUpdate({
+                          palletType: e.target.value
+                            ? (e.target.value as CargoPalletType)
+                            : undefined,
+                        })
+                      }
+                      className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-bold border border-white/15"
+                    >
+                      <option value="" className="bg-slate-900 text-white">
+                        Implicit (Europallet)
+                      </option>
+                      <option value="Europallet" className="bg-slate-900 text-white">
+                        Europallet
+                      </option>
+                      <option value="Blokpallet" className="bg-slate-900 text-white">
+                        Blokpallet
+                      </option>
+                      <option value="CC TAG 6" className="bg-slate-900 text-white">
+                        CC TAG 6
+                      </option>
+                      <option value="Eenmalige" className="bg-slate-900 text-white">
+                        Eenmalige
+                      </option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-white/70 mb-1">
+                      Nr. Colete
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={5000}
+                      value={selectedCardDetail.colli ?? ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        const parsed =
+                          raw === ''
+                            ? undefined
+                            : Math.max(1, Math.min(5000, Math.round(Number(raw) || 1)));
+                        applySelectedCardUpdate({ colli: parsed });
+                      }}
+                      placeholder="Ex: 44"
+                      className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-bold tabular-nums border border-white/15"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-white/70 mb-1">
+                      Temp min (°C)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={-30}
+                      max={30}
+                      value={selectedCardDetail.tempMin ?? ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        const n = Number(raw);
+                        applySelectedCardUpdate({
+                          tempMin: raw === '' || !Number.isFinite(n) ? undefined : n,
+                        });
+                      }}
+                      placeholder={`${selectedCardDetail.tempCelsius}`}
+                      className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-bold tabular-nums border border-white/15"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-white/70 mb-1">
+                      Temp max (°C)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={-30}
+                      max={30}
+                      value={selectedCardDetail.tempMax ?? ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        const n = Number(raw);
+                        applySelectedCardUpdate({
+                          tempMax: raw === '' || !Number.isFinite(n) ? undefined : n,
+                        });
+                      }}
+                      placeholder={`${selectedCardDetail.tempCelsius}`}
+                      className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-bold tabular-nums border border-white/15"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs pt-1">
+                  <div>
+                    <label className="block font-semibold text-white/70 mb-1">
+                      Ref. Încărcare
+                    </label>
+                    <input
+                      type="text"
+                      value={selectedCardDetail.loadingRef ?? ''}
+                      onChange={(e) =>
+                        applySelectedCardUpdate({ loadingRef: e.target.value })
+                      }
+                      placeholder="Ex: LOAD-401 / Dock 3"
+                      className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-semibold border border-white/15"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-white/70 mb-1">
+                      Ref. Descărcare
+                    </label>
+                    <input
+                      type="text"
+                      value={selectedCardDetail.deliveryRef ?? ''}
+                      onChange={(e) =>
+                        applySelectedCardUpdate({ deliveryRef: e.target.value })
+                      }
+                      placeholder="Ex: UNL-992 / Slot 08:00"
+                      className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-semibold border border-white/15"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-white/70 mb-1">
+                      Crossing / Feribot
+                    </label>
+                    <input
+                      type="text"
+                      value={selectedCardDetail.crossingInfo ?? ''}
+                      onChange={(e) =>
+                        applySelectedCardUpdate({ crossingInfo: e.target.value })
+                      }
+                      placeholder="Ex: Travemünde–Trelleborg"
+                      className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-semibold border border-white/15"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-white/70 mb-1">
+                      Subcontractor
+                    </label>
+                    <input
+                      type="text"
+                      value={selectedCardDetail.subcontractorInfo ?? ''}
+                      onChange={(e) =>
+                        applySelectedCardUpdate({ subcontractorInfo: e.target.value })
+                      }
+                      placeholder="Ex: Propriu / Partener"
+                      className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-semibold border border-white/15"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 text-xs pt-0.5">
+                  <label className="inline-flex items-center gap-2 font-semibold text-white/85 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedCardDetail.stackable)}
+                      onChange={(e) =>
+                        applySelectedCardUpdate({ stackable: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-[#0A84FF] rounded cursor-pointer"
+                    />
+                    <span>Stivuibil (marfă suprapozabilă)</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 font-semibold text-white/85 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedCardDetail.palletExchange)}
+                      onChange={(e) =>
+                        applySelectedCardUpdate({ palletExchange: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-[#0A84FF] rounded cursor-pointer"
+                    />
+                    <span>Schimb paleți (EUR la rampă)</span>
+                  </label>
                 </div>
 
                 {/* Comandă PDF trimisă de client & documente comandă */}
@@ -3680,95 +4346,208 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                   </div>
                 )}
 
-                {/* Per-Trailer Bi-Temp 13.6m Bulkhead & Segment LDM Disclosure (Admin only) */}
-                {!isDriverView && knownDetailTrailer && knownDetailTrailer.segments.length > 0 && (
-                  <details className="planning-bitemp-disclosure rounded-xl border border-white/12 bg-black/20 px-3.5 py-2.5 text-xs">
-                    <summary className="flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden">
-                      <span className="inline-flex items-center gap-2 font-bold text-white">
-                        <Sliders
-                          className="w-3.5 h-3.5 text-[#64D2FF] shrink-0"
-                          aria-hidden="true"
-                        />
-                        <span>
-                          Perete despărțitor Bi-Temp 13.6m ({knownDetailTrailer.id}):{' '}
-                          <span className="text-[#64D2FF] tabular-nums">
-                            Z1 {(knownDetailTrailer.segments[0]?.zone1MaxLdm ?? 6.8).toFixed(1)}m
-                          </span>{' '}
-                          /{' '}
-                          <span className="text-[#30D158] tabular-nums">
-                            Z2 {(knownDetailTrailer.segments[0]?.zone2MaxLdm ?? 6.8).toFixed(1)}m
+                {/* Per-Trailer Bi-Temp 13.6m Bulkhead & Interactive 2D Schematic (Admin only) */}
+                {!isDriverView && knownDetailTrailer && knownDetailTrailer.segments.length > 0 && (() => {
+                  const trailerLength = knownDetailTrailer.totalLdm || 13.6;
+                  const rawMinZ1 = Math.max(
+                    2.4,
+                    ...knownDetailTrailer.segments.map((s) => s.zone1OccupiedLdm)
+                  );
+                  const rawMaxZ1 = Math.min(
+                    11.2,
+                    ...knownDetailTrailer.segments.map(
+                      (s) => (s.totalLdm || 13.6) - s.zone2OccupiedLdm
+                    )
+                  );
+                  const minZ1Allowed = +Math.min(rawMinZ1, rawMaxZ1).toFixed(1);
+                  const maxZ1Allowed = +Math.max(rawMinZ1, rawMaxZ1).toFixed(1);
+                  const rawZ1 = knownDetailTrailer.segments[0]?.zone1MaxLdm ?? 6.8;
+                  const z1Max = +Math.min(
+                    maxZ1Allowed,
+                    Math.max(minZ1Allowed, rawZ1)
+                  ).toFixed(1);
+                  const z2Max = +Math.max(0, trailerLength - z1Max).toFixed(1);
+                  const z1OccPeak = Math.max(
+                    0,
+                    ...knownDetailTrailer.segments.map((s) => s.zone1OccupiedLdm)
+                  );
+                  const z2OccPeak = Math.max(
+                    0,
+                    ...knownDetailTrailer.segments.map((s) => s.zone2OccupiedLdm)
+                  );
+                  const z1Pct = Math.max(
+                    0,
+                    Math.min(100, (z1Max / trailerLength) * 100)
+                  );
+                  const z2Pct = Math.max(0, 100 - z1Pct);
+                  const z1FillPct =
+                    z1Max > 0 ? Math.min(100, (z1OccPeak / z1Max) * 100) : 0;
+                  const z2FillPct =
+                    z2Max > 0 ? Math.min(100, (z2OccPeak / z2Max) * 100) : 0;
+                  const sliderProgressPct =
+                    maxZ1Allowed > minZ1Allowed
+                      ? Math.round(
+                          ((z1Max - minZ1Allowed) /
+                            (maxZ1Allowed - minZ1Allowed)) *
+                            100
+                        )
+                      : 50;
+                  const z1TempText = `${knownDetailTrailer.zone1Temp > 0 ? '+' : ''}${knownDetailTrailer.zone1Temp}°C`;
+                  const z2TempText = `${knownDetailTrailer.zone2Temp > 0 ? '+' : ''}${knownDetailTrailer.zone2Temp}°C`;
+
+                  return (
+                    <details className="planning-bitemp-disclosure rounded-xl border border-white/12 bg-black/20 px-3.5 py-2.5 text-xs">
+                      <summary className="flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden">
+                        <span className="inline-flex items-center gap-2 font-bold text-white">
+                          <Sliders
+                            className="w-3.5 h-3.5 text-[#64D2FF] shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            Perete despărțitor Bi-Temp {trailerLength.toFixed(1)}m ({knownDetailTrailer.id}):{' '}
+                            <span className="text-[#64D2FF] tabular-nums">
+                              Z1 {z1Max.toFixed(1)}m
+                            </span>{' '}
+                            /{' '}
+                            <span className="text-[#30D158] tabular-nums">
+                              Z2 {z2Max.toFixed(1)}m
+                            </span>
                           </span>
                         </span>
-                      </span>
-                      <span className="planning-bitemp-toggle-hint text-[11px] font-bold text-[#64D2FF]">
-                        Reglează compartimentele ▾
-                      </span>
-                    </summary>
+                        <span className="planning-bitemp-toggle-hint text-[11px] font-bold text-[#64D2FF] inline-flex items-center gap-1">
+                          <span>Reglează compartimentele</span>
+                          <ChevronDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        </span>
+                      </summary>
 
-                    <div className="mt-3 pt-3 border-t border-white/10 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <label
-                          htmlFor={`${qcFormId}-bulkhead`}
-                          className="text-xs font-semibold text-white/80"
-                        >
-                          Poziție perete Zona 1 ({knownDetailTrailer.zone1Temp}°C) / Zona 2 (+{knownDetailTrailer.zone2Temp}°C)
-                        </label>
-                        <div className="flex items-center gap-3 w-full sm:w-auto">
-                          <input
-                            id={`${qcFormId}-bulkhead`}
-                            type="range"
-                            min={3.4}
-                            max={10.2}
-                            step={0.4}
-                            value={knownDetailTrailer.segments[0]?.zone1MaxLdm ?? 6.8}
-                            style={
-                              {
-                                '--progress': `${Math.round(
-                                  (((knownDetailTrailer.segments[0]?.zone1MaxLdm ?? 6.8) -
-                                    3.4) /
-                                    (10.2 - 3.4)) *
-                                    100
-                                )}%`,
-                              } as React.CSSProperties
-                            }
-                            onChange={(e) =>
-                              onUpdateBulkhead(
-                                knownDetailTrailer.id,
-                                parseFloat(e.target.value)
-                              )
-                            }
-                            className="bitemp-range-slider flex-1 sm:w-44 cursor-pointer"
-                          />
-                          <span className="text-xs font-extrabold tabular-nums text-white shrink-0">
-                            {(knownDetailTrailer.segments[0]?.zone1MaxLdm ?? 6.8).toFixed(1)}m /{' '}
-                            {(knownDetailTrailer.segments[0]?.zone2MaxLdm ?? 6.8).toFixed(1)}m
-                          </span>
-                        </div>
-                      </div>
+                      <div className="mt-3 pt-3 border-t border-white/10 space-y-3">
+                        {/* Interactive 2D Bi-Temp Bulkhead Schematic (Proportional 13.6m Semi-Trailer Bar) */}
+                        <div className="tahoe-card-inner rounded-xl p-2.5 border border-white/12 space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] tabular-nums">
+                            <span className="font-bold text-white/80">
+                              Schemă 2D Semiremorcă {trailerLength.toFixed(1)}m (Față → Uși Spate)
+                            </span>
+                            <span className="text-white/60 font-semibold">
+                              Interval sigur perete: {minZ1Allowed.toFixed(1)}m – {maxZ1Allowed.toFixed(1)}m
+                            </span>
+                          </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                        {knownDetailTrailer.segments.map((seg) => (
                           <div
-                            key={seg.id}
-                            className="tahoe-card-inner rounded-xl p-2.5 text-[11px] space-y-1"
+                            className="relative h-14 w-full rounded-lg border border-white/20 overflow-hidden flex select-none bg-black/20"
+                            aria-label={`Schemă 2D Bi-Temp ${knownDetailTrailer.id}: Zona 1 ${z1Max.toFixed(1)}m, Zona 2 ${z2Max.toFixed(1)}m`}
                           >
-                            <div className="font-bold text-white truncate">
-                              {seg.fromCity} → {seg.toCity}
+                            {/* Zona 1 (Față) */}
+                            <div
+                              style={{ width: `${z1Pct}%` }}
+                              className="relative h-full bg-[#0A84FF]/15 flex flex-col justify-center px-2 min-w-0 overflow-hidden transition-[width] duration-150"
+                            >
+                              <div
+                                style={{ width: `${z1FillPct}%` }}
+                                className="absolute inset-y-0 left-0 bg-[#0A84FF]/25 pointer-events-none transition-[width] duration-150"
+                              />
+                              <div className="relative z-10 text-[10px] font-extrabold text-[#64D2FF] truncate leading-tight">
+                                Z1 Față · {z1TempText}
+                              </div>
+                              <div className="relative z-10 text-[10.5px] font-black text-white tabular-nums truncate leading-tight">
+                                {z1OccPeak.toFixed(1)} / {z1Max.toFixed(1)}m
+                              </div>
                             </div>
-                            <div className="flex justify-between tabular-nums">
-                              <span className="text-white/60">
-                                Ocupat: {seg.occupiedLdm.toFixed(1)}m
-                              </span>
-                              <span className="text-[#30D158] font-bold">
-                                Liber: {Math.max(0, seg.totalLdm - seg.occupiedLdm).toFixed(1)} LDM
-                              </span>
+
+                            {/* Draggable-looking Visual Bulkhead Divider Handle */}
+                            <div
+                              style={{ left: `${z1Pct}%` }}
+                              className="absolute inset-y-0 -translate-x-1/2 w-2.5 z-20 pointer-events-none flex items-center justify-center bg-amber-400 border-x border-amber-200/80 shadow-md transition-[left] duration-150"
+                              aria-hidden="true"
+                            >
+                              <span className="w-0.5 h-6 rounded-full bg-slate-900/85" />
+                            </div>
+
+                            {/* Zona 2 (Spate) */}
+                            <div
+                              style={{ width: `${z2Pct}%` }}
+                              className="relative h-full bg-[#30D158]/15 flex flex-col justify-center items-end text-right px-2 min-w-0 overflow-hidden transition-[width] duration-150"
+                            >
+                              <div
+                                style={{ width: `${z2FillPct}%` }}
+                                className="absolute inset-y-0 left-0 bg-[#30D158]/25 pointer-events-none transition-[width] duration-150"
+                              />
+                              <div className="relative z-10 text-[10px] font-extrabold text-[#30D158] truncate leading-tight">
+                                Z2 Spate · {z2TempText}
+                              </div>
+                              <div className="relative z-10 text-[10.5px] font-black text-white tabular-nums truncate leading-tight">
+                                {z2OccPeak.toFixed(1)} / {z2Max.toFixed(1)}m
+                              </div>
                             </div>
                           </div>
-                        ))}
+
+                          <div className="flex items-center justify-between text-[9.5px] font-bold text-white/55 tabular-nums">
+                            <span>0.0m (Panou frontal)</span>
+                            <span>{(trailerLength / 2).toFixed(1)}m</span>
+                            <span>{trailerLength.toFixed(1)}m (Uși spate)</span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <label
+                            htmlFor={`${qcFormId}-bulkhead`}
+                            className="text-xs font-semibold text-white/80"
+                          >
+                            Poziție perete Zona 1 ({z1TempText}) / Zona 2 ({z2TempText})
+                          </label>
+                          <div className="flex items-center gap-3 w-full sm:w-auto">
+                            <input
+                              id={`${qcFormId}-bulkhead`}
+                              type="range"
+                              min={minZ1Allowed}
+                              max={maxZ1Allowed}
+                              step={0.2}
+                              disabled={maxZ1Allowed <= minZ1Allowed}
+                              value={z1Max}
+                              style={
+                                {
+                                  '--progress': `${sliderProgressPct}%`,
+                                } as React.CSSProperties
+                              }
+                              onChange={(e) => {
+                                const parsed = parseFloat(e.target.value);
+                                const clamped = +Math.min(
+                                  maxZ1Allowed,
+                                  Math.max(minZ1Allowed, Number.isFinite(parsed) ? parsed : z1Max)
+                                ).toFixed(1);
+                                onUpdateBulkhead(knownDetailTrailer.id, clamped);
+                              }}
+                              className="bitemp-range-slider flex-1 sm:w-44 cursor-pointer disabled:opacity-50"
+                            />
+                            <span className="text-xs font-extrabold tabular-nums text-white shrink-0">
+                              {z1Max.toFixed(1)}m / {z2Max.toFixed(1)}m
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          {knownDetailTrailer.segments.map((seg) => (
+                            <div
+                              key={seg.id}
+                              className="tahoe-card-inner rounded-xl p-2.5 text-[11px] space-y-1"
+                            >
+                              <div className="font-bold text-white truncate">
+                                {seg.fromCity} → {seg.toCity}
+                              </div>
+                              <div className="flex justify-between tabular-nums">
+                                <span className="text-white/60">
+                                  Ocupat: {seg.occupiedLdm.toFixed(1)}m
+                                </span>
+                                <span className="text-[#30D158] font-bold">
+                                  Liber: {Math.max(0, seg.totalLdm - seg.occupiedLdm).toFixed(1)} LDM
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
                       </div>
-                    </div>
-                  </details>
-                )}
+                    </details>
+                  );
+                })()}
 
                 {/* Interactive Leaflet HGV Map for THIS Specific Trip's Complete Route */}
                 <EuropeLiveMap
@@ -3785,30 +4564,16 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        const [fromPart, toPart] =
-                          selectedCardDetail.routeLabel.split(' → ');
-                        setPrintableDoc({
-                          docType: 'CMR',
-                          referenceNo: selectedCardDetail.id.toUpperCase(),
-                          clientName: selectedCardDetail.clientName,
-                          fromCity: fromPart || 'Oradea',
-                          toCity: toPart || 'Rotterdam',
-                          cargoDesc: selectedCardDetail.cargoSpec,
-                          ldm: selectedCardDetail.ldm,
-                          weightTons: selectedCardDetail.weightTons,
-                          tempRegime: `${
-                            selectedCardDetail.tempCelsius > 0
-                              ? `+${selectedCardDetail.tempCelsius}`
-                              : selectedCardDetail.tempCelsius
-                          }°C`,
-                          tractorPlate: detailTractorPlate,
-                          trailerPlate: detailTrailer.id,
-                          driverName: selectedCardDetail.driverName || detailTrailer.driver1.name,
-                          revenueEur: 0,
-                        });
-                      }}
-                      className="px-4 py-2 rounded-full bg-[#0A84FF]/15 hover:bg-[#0A84FF]/25 border border-[#0A84FF]/40 text-[#64D2FF] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                      onClick={() =>
+                        openPrintableForCard(
+                          selectedCardDetail,
+                          'CMR',
+                          detailTractorPlate,
+                          detailTrailer,
+                          estRevenueEur
+                        )
+                      }
+                      className="px-4 py-2 rounded-full tahoe-btn-secondary text-white/90 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                     >
                       <Printer className="w-3.5 h-3.5" />
                       <span>Vezi / Printează CMR</span>
@@ -3824,7 +4589,7 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                           setSelectedCardDetail(null);
                           onAttachExpenseForTrip(refId, label);
                         }}
-                        className="px-4 py-2 rounded-full bg-[#FF9F0A]/15 hover:bg-[#FF9F0A]/25 border border-[#FF9F0A]/40 text-[#FF9F0A] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        className="px-4 py-2 rounded-full tahoe-btn-secondary text-white/90 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                       >
                         <Receipt className="w-3.5 h-3.5" />
                         <span>Atașează Bon / Cheltuială</span>
@@ -3835,36 +4600,23 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                       href={modalDirectionsUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="px-4 py-2 rounded-full bg-[#30D158]/20 hover:bg-[#30D158]/30 border border-[#30D158]/40 text-[#30D158] text-xs font-bold inline-flex items-center gap-1.5"
+                      className="px-4 py-2 rounded-full tahoe-btn-secondary text-white/90 text-xs font-semibold inline-flex items-center gap-1.5"
                     >
                       <Navigation className="w-3.5 h-3.5" />
                       <span>Deschide Google Maps</span>
                     </a>
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCardDetail(null)}
-                    className="px-5 py-2 rounded-full tahoe-btn-primary text-xs font-bold text-white cursor-pointer"
-                  >
-                    Închide
-                  </button>
                 </div>
               ) : (
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/15">
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      const updated = {
-                        ...selectedCardDetail,
+                    onClick={() =>
+                      applySelectedCardUpdate({
                         completed: !selectedCardDetail.completed,
-                      };
-                      setSelectedCardDetail(updated);
-                      setCards((prev) =>
-                        prev.map((c) => (c.id === updated.id ? updated : c))
-                      );
-                    }}
+                      })
+                    }
                     className="px-4 py-2 rounded-full tahoe-btn-secondary text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
                   >
                     <CheckCircle2 className="w-4 h-4 text-[#30D158]" />
@@ -3877,30 +4629,16 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => {
-                      const [fromPart, toPart] =
-                        selectedCardDetail.routeLabel.split(' → ');
-                      setPrintableDoc({
-                        docType: 'CMR',
-                        referenceNo: selectedCardDetail.id.toUpperCase(),
-                        clientName: selectedCardDetail.clientName,
-                        fromCity: fromPart || 'Oradea',
-                        toCity: toPart || 'Rotterdam',
-                        cargoDesc: selectedCardDetail.cargoSpec,
-                        ldm: selectedCardDetail.ldm,
-                        weightTons: selectedCardDetail.weightTons,
-                        tempRegime: `${
-                          selectedCardDetail.tempCelsius > 0
-                            ? `+${selectedCardDetail.tempCelsius}`
-                            : selectedCardDetail.tempCelsius
-                        }°C`,
-                        tractorPlate: detailTractorPlate,
-                        trailerPlate: detailTrailer.id,
-                        driverName: detailTrailer.driver1.name,
-                        revenueEur: selectedCardDetail.revenueEur ?? estRevenueEur,
-                      });
-                    }}
-                    className="px-4 py-2 rounded-full bg-[#0A84FF]/15 hover:bg-[#0A84FF]/25 border border-[#0A84FF]/40 text-[#64D2FF] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    onClick={() =>
+                      openPrintableForCard(
+                        selectedCardDetail,
+                        'CMR',
+                        detailTractorPlate,
+                        detailTrailer,
+                        estRevenueEur
+                      )
+                    }
+                    className="px-4 py-2 rounded-full tahoe-btn-secondary text-white/90 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                   >
                     <Printer className="w-3.5 h-3.5" />
                     <span>Print CMR</span>
@@ -3908,30 +4646,16 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => {
-                      const [fromPart, toPart] =
-                        selectedCardDetail.routeLabel.split(' → ');
-                      setPrintableDoc({
-                        docType: 'INVOICE',
-                        referenceNo: `44${selectedCardDetail.id.replace(/\D/g, '') || '25'}`,
-                        clientName: selectedCardDetail.clientName,
-                        fromCity: fromPart || 'Oradea',
-                        toCity: toPart || 'Rotterdam',
-                        cargoDesc: selectedCardDetail.cargoSpec,
-                        ldm: selectedCardDetail.ldm,
-                        weightTons: selectedCardDetail.weightTons,
-                        tempRegime: `${
-                          selectedCardDetail.tempCelsius > 0
-                            ? `+${selectedCardDetail.tempCelsius}`
-                            : selectedCardDetail.tempCelsius
-                        }°C`,
-                        tractorPlate: detailTractorPlate,
-                        trailerPlate: detailTrailer.id,
-                        driverName: detailTrailer.driver1.name,
-                        revenueEur: selectedCardDetail.revenueEur ?? estRevenueEur,
-                      });
-                    }}
-                    className="px-4 py-2 rounded-full bg-[#30D158]/15 hover:bg-[#30D158]/25 border border-[#30D158]/40 text-[#30D158] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    onClick={() =>
+                      openPrintableForCard(
+                        selectedCardDetail,
+                        'INVOICE',
+                        detailTractorPlate,
+                        detailTrailer,
+                        estRevenueEur
+                      )
+                    }
+                    className="px-4 py-2 rounded-full tahoe-btn-secondary text-white/90 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                   >
                     <Receipt className="w-3.5 h-3.5" />
                     <span>Factură Proformă</span>
@@ -3988,15 +4712,15 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
 
         return (
           <div
-            onClick={() => {
-              setQcError(null);
-              setQuickCreateCell(null);
-            }}
+            onClick={closeQuickCreateModal}
             className="modal-backdrop-lock fixed inset-0 z-50 bg-black/65 backdrop-blur-md flex items-center justify-center p-4 overscroll-contain overflow-y-auto"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="tahoe-glass-elevated rounded-[26px] max-w-md w-full p-6 space-y-3.5 shadow-2xl border border-white/20 max-h-[92vh] overflow-y-auto overscroll-contain"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby={`${qcFormId}-heading`}
+              className="tahoe-glass-elevated rounded-[26px] max-w-lg w-full p-6 space-y-3.5 shadow-2xl border border-white/20 max-h-[92vh] overflow-y-auto overscroll-contain"
             >
               <div className="flex flex-nowrap items-start justify-between gap-3 border-b border-white/15 pb-3">
                 <div className="min-w-0 flex-1">
@@ -4019,10 +4743,7 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    setQcError(null);
-                    setQuickCreateCell(null);
-                  }}
+                  onClick={closeQuickCreateModal}
                   className="w-9 h-9 rounded-full tahoe-card-inner border border-white/15 hover:bg-white/15 text-white flex items-center justify-center cursor-pointer shrink-0 transition"
                   aria-label="Închide fereastra"
                 >
@@ -4213,8 +4934,9 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                       className="px-2.5 py-1.5 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-[10.5px] space-y-1.5"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-extrabold text-[#30D158] truncate">
-                          📍 Localizat: {qcDetectedGps.city} (±{qcDetectedGps.accuracyMeters}m)
+                        <span className="font-extrabold text-[#30D158] truncate inline-flex items-center gap-1">
+                          <LocateFixed className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span>Localizat: {qcDetectedGps.city} (±{qcDetectedGps.accuracyMeters}m)</span>
                         </span>
                         <a
                           href={`https://www.google.com/maps?q=${qcDetectedGps.lat},${qcDetectedGps.lng}`}
@@ -4232,14 +4954,24 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                       <div className="flex items-center gap-1.5 pt-0.5">
                         <button
                           type="button"
-                          onClick={() => setQcFrom(qcDetectedGps.city)}
+                          onClick={() => {
+                            setQcFrom(qcDetectedGps.city);
+                            setQcPickupAddress((prev) =>
+                              prev.trim() ? prev : qcDetectedGps.fullAddress
+                            );
+                          }}
                           className="px-2.5 py-0.5 rounded-full bg-[#0A84FF]/20 hover:bg-[#0A84FF]/30 border border-[#0A84FF]/40 text-[#64D2FF] text-[10px] font-extrabold cursor-pointer"
                         >
                           Pune la Încărcare
                         </button>
                         <button
                           type="button"
-                          onClick={() => setQcTo(qcDetectedGps.city)}
+                          onClick={() => {
+                            setQcTo(qcDetectedGps.city);
+                            setQcDeliveryAddress((prev) =>
+                              prev.trim() ? prev : qcDetectedGps.fullAddress
+                            );
+                          }}
                           className="px-2.5 py-0.5 rounded-full tahoe-btn-secondary text-white/85 text-[10px] font-bold cursor-pointer"
                         >
                           Pune la Descărcare
@@ -4265,6 +4997,11 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                     required
                     value={qcFrom}
                     onChange={setQcFrom}
+                    onSelectPlace={(place) =>
+                      setQcPickupAddress((prev) =>
+                        prev.trim() ? prev : place.fullAddress
+                      )
+                    }
                     placeholder="Ex: Oradea, Calea Borșului 45..."
                   />
                   <GoogleMapsAddressInput
@@ -4272,8 +5009,67 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                     required
                     value={qcTo}
                     onChange={setQcTo}
+                    onSelectPlace={(place) =>
+                      setQcDeliveryAddress((prev) =>
+                        prev.trim() ? prev : place.fullAddress
+                      )
+                    }
                     placeholder="Ex: Rotterdam, Waalhaven 85..."
                   />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label
+                      htmlFor={`${qcFormId}-pickup-addr`}
+                      className="block text-[10.5px] font-semibold text-white/70 mb-1"
+                    >
+                      Adresă exactă încărcare
+                    </label>
+                    <input
+                      id={`${qcFormId}-pickup-addr`}
+                      name="pickupAddress"
+                      type="text"
+                      value={qcPickupAddress}
+                      onChange={(e) => setQcPickupAddress(e.target.value)}
+                      placeholder="Stradă, nr., cod poștal..."
+                      className="w-full tahoe-card-inner rounded-full px-3 py-1.5 text-[11px] text-white font-medium border border-white/15"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor={`${qcFormId}-delivery-addr`}
+                      className="block text-[10.5px] font-semibold text-white/70 mb-1"
+                    >
+                      Adresă exactă descărcare
+                    </label>
+                    <input
+                      id={`${qcFormId}-delivery-addr`}
+                      name="deliveryAddress"
+                      type="text"
+                      value={qcDeliveryAddress}
+                      onChange={(e) => setQcDeliveryAddress(e.target.value)}
+                      placeholder="Stradă, nr., cod poștal..."
+                      className="w-full tahoe-card-inner rounded-full px-3 py-1.5 text-[11px] text-white font-medium border border-white/15"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor={`${qcFormId}-client-ref`}
+                      className="block text-[10.5px] font-semibold text-white/70 mb-1"
+                    >
+                      Ref. Comandă client
+                    </label>
+                    <input
+                      id={`${qcFormId}-client-ref`}
+                      name="clientRef"
+                      type="text"
+                      value={qcClientRef}
+                      onChange={(e) => setQcClientRef(e.target.value)}
+                      placeholder="Ex: PO-88412"
+                      className="w-full tahoe-card-inner rounded-full px-3 py-1.5 text-[11px] text-white font-medium border border-white/15"
+                    />
+                  </div>
                 </div>
 
               {/* Live Road Distance & HGV 40T Drive Preview */}
@@ -4372,7 +5168,27 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label
+                    htmlFor={`${qcFormId}-pallet-type`}
+                    className="block font-bold text-white/75 mb-1"
+                  >
+                    Tip Palet (opțional)
+                  </label>
+                  <select
+                    id={`${qcFormId}-pallet-type`}
+                    name="palletType"
+                    value={qcPalletType}
+                    onChange={(e) => setQcPalletType(e.target.value as CargoPalletType)}
+                    className="w-full tahoe-card-inner rounded-full px-3.5 py-2 text-white font-bold border border-white/15"
+                  >
+                    <option value="Europallet" className="bg-slate-900 text-white">Europallet</option>
+                    <option value="Blokpallet" className="bg-slate-900 text-white">Blokpallet</option>
+                    <option value="CC TAG 6" className="bg-slate-900 text-white">CC TAG 6</option>
+                    <option value="Eenmalige" className="bg-slate-900 text-white">Eenmalige</option>
+                  </select>
+                </div>
                 <div>
                   <label
                     htmlFor={`${qcFormId}-trailer`}
@@ -4442,6 +5258,85 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                     </optgroup>
                   </select>
                 </div>
+              </div>
+
+              {selectedQcTrailerObj && (() => {
+                const parseQcFloat = (val: string, fallback: number): number => {
+                  const n = parseFloat(val.trim().replace(',', '.'));
+                  return Number.isFinite(n) ? n : fallback;
+                };
+                const liveLdm = Math.min(13.6, Math.max(0.4, parseQcFloat(qcLdm, 2.4)));
+                const liveWeight = Math.min(24.0, Math.max(0.2, parseQcFloat(qcWeight, 3.5)));
+                const livePallets = Math.max(1, Math.round(parseQcFloat(qcPallets, 6)));
+                const liveTemp = Math.round(parseQcFloat(qcTemp, 4));
+                const liveRev = Math.max(50, Math.round(parseQcFloat(qcRevenue, 500)));
+                const compat = evaluateTrailerQuickCompatibility(selectedQcTrailerObj, {
+                  clientName: qcClient,
+                  fromCity: qcFrom,
+                  toCity: qcTo,
+                  ldm: liveLdm,
+                  weightTons: liveWeight,
+                  pallets: livePallets,
+                  tempCelsius: liveTemp,
+                  revenueEur: liveRev,
+                  hourSlot: quickCreateCell.hourSlot,
+                });
+                const hasWarning =
+                  compat.ldmExceeds ||
+                  compat.tempConflict ||
+                  compat.weightExceeds ||
+                  compat.evaluation.verdict === 'blocked';
+                const isTight = !hasWarning && compat.evaluation.verdict === 'tight';
+                const z1Text = `${selectedQcTrailerObj.zone1Temp > 0 ? '+' : ''}${selectedQcTrailerObj.zone1Temp}°C`;
+                const z2Text = `${selectedQcTrailerObj.zone2Temp > 0 ? '+' : ''}${selectedQcTrailerObj.zone2Temp}°C`;
+
+                return (
+                  <div
+                    role="status"
+                    data-testid="qc-compatibility-pill"
+                    className={`px-3 py-1.5 rounded-2xl border text-[11px] font-semibold flex items-start gap-2 ${
+                      hasWarning
+                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                        : isTight
+                          ? 'bg-amber-500/10 border-amber-400/30 text-amber-200'
+                          : 'bg-emerald-500/12 border-emerald-500/35 text-emerald-300'
+                    }`}
+                  >
+                    {hasWarning || isTight ? (
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                    )}
+                    <span className="leading-snug">
+                      {hasWarning
+                        ? [
+                            compat.ldmExceeds
+                              ? `Atenție capacitate ${selectedQcTrailerObj.id}: ${liveLdm.toFixed(1)} LDM depășește ${selectedQcTrailerObj.freeLdm.toFixed(1)} LDM liberi.`
+                              : '',
+                            compat.tempConflict
+                              ? `Regim ${liveTemp > 0 ? `+${liveTemp}` : liveTemp}°C diferă de zonele (${z1Text} / ${z2Text}).`
+                              : '',
+                            compat.weightExceeds
+                              ? `Tonaj cumulat peste limita remorcii (${selectedQcTrailerObj.maxWeightTons.toFixed(1)} T).`
+                              : '',
+                            !compat.ldmExceeds &&
+                            !compat.tempConflict &&
+                            !compat.weightExceeds &&
+                            compat.evaluation.reasons[0]
+                              ? compat.evaluation.reasons[0]
+                              : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' ')
+                        : isTight
+                          ? `Strâmt: ${compat.evaluation.headline} (${selectedQcTrailerObj.freeLdm.toFixed(1)} LDM liberi)`
+                          : `OK · Compatibil cu ${selectedQcTrailerObj.id} (${selectedQcTrailerObj.freeLdm.toFixed(1)} LDM liberi · Z1 ${z1Text} / Z2 ${z2Text})`}
+                    </span>
+                  </div>
+                );
+              })()}
+
+              <div className="grid grid-cols-2 gap-3">
 
                 <div>
                   <label
@@ -4491,10 +5386,7 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
               <div className="pt-3 flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setQcError(null);
-                    setQuickCreateCell(null);
-                  }}
+                  onClick={closeQuickCreateModal}
                   className="px-4 py-2.5 rounded-full tahoe-btn-secondary text-white font-bold cursor-pointer"
                 >
                   Anulează
@@ -4915,9 +5807,28 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                             </span>
                             <span className="text-white/35">·</span>
                             <span>{ordCard.cargoSpec}</span>
+                            {typeof ordCard.pallets === 'number' && ordCard.pallets > 0 && (
+                              <>
+                                <span className="text-white/35">·</span>
+                                <span className="tabular-nums font-semibold">{ordCard.pallets} pal</span>
+                              </>
+                            )}
+                            {ordCard.clientRef && (
+                              <>
+                                <span className="text-white/35">·</span>
+                                <span className="tabular-nums font-semibold">Ref: {ordCard.clientRef}</span>
+                              </>
+                            )}
                             <span className="text-white/35">·</span>
                             <span className="text-white/60 tabular-nums">{ordCard.kmDist}</span>
                           </div>
+                          {(ordCard.pickupAddress || ordCard.deliveryAddress) && (
+                            <div className="text-[11px] text-white/60 truncate">
+                              {[ordCard.pickupAddress, ordCard.deliveryAddress]
+                                .filter(Boolean)
+                                .join(' → ')}
+                            </div>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -5003,10 +5914,13 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
       {/* Conflict Verification Modal when dropping a truck with LDM/temp/tacho/LIFO warnings */}
       {pendingTruckAssign && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
+          className="modal-backdrop-lock fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
           onClick={() => setPendingTruckAssign(null)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Alocare ${pendingTruckAssign.trailer.id} → ${pendingTruckAssign.card.clientName}`}
             className="tahoe-glass-elevated rounded-[26px] max-w-md w-full p-5 space-y-4 border border-white/20 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
@@ -5034,13 +5948,15 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                 {pendingTruckAssign.evaluation.headline}
               </div>
               {pendingTruckAssign.evaluation.reasons.map((r) => (
-                <div key={r} className="text-[#FF453A] font-semibold">
-                  ✕ {r}
+                <div key={r} className="text-[#FF453A] font-semibold flex items-start gap-1.5">
+                  <X className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{r}</span>
                 </div>
               ))}
               {pendingTruckAssign.evaluation.warnings.map((w) => (
-                <div key={w} className="text-[#FF9F0A]">
-                  ⚠ {w}
+                <div key={w} className="text-[#FF9F0A] flex items-start gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{w}</span>
                 </div>
               ))}
               {pendingTruckAssign.evaluation.lifoNote && (

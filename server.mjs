@@ -1,8 +1,13 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { handleAuthApiRequest, resolveDefaultAuthDbPath } from './authServer.mjs'
+import {
+  authorizeActeFlotaRequest,
+  handleAuthApiRequest,
+  resolveDefaultAuthDbPath,
+} from './authServer.mjs'
 import { closeAllTmsSseClients, handleTmsApiRequest } from './tmsServer.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -92,11 +97,26 @@ function readActeFlotaMeta(dirPath) {
   return {}
 }
 
+function writeTextAtomic(filePath, content) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`
+  try {
+    fs.writeFileSync(tmpPath, content, 'utf8')
+    fs.renameSync(tmpPath, filePath)
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath)
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err
+  }
+}
+
 function writeActeFlotaMeta(dirPath, meta) {
   try {
-    fs.mkdirSync(dirPath, { recursive: true })
     const metaPath = path.join(dirPath, 'meta.json')
-    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2) + '\n', 'utf8')
+    writeTextAtomic(metaPath, JSON.stringify(meta, null, 2) + '\n')
   } catch {
     // ignore write errors on read-only fs
   }
@@ -145,7 +165,7 @@ function syncActeFlotaIndexFile(dirPath) {
     const nextJson = JSON.stringify({ files, meta: cleanedMeta }, null, 2) + '\n'
     const prevJson = fs.existsSync(indexPath) ? fs.readFileSync(indexPath, 'utf8') : ''
     if (prevJson !== nextJson) {
-      fs.writeFileSync(indexPath, nextJson, 'utf8')
+      writeTextAtomic(indexPath, nextJson)
     }
   } catch {
     // ignore write failures on read-only fs
@@ -240,29 +260,53 @@ function readJsonBody(req, maxBytes = 36 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let totalBytes = 0
-    let tooLarge = false
+    let settled = false
+    const fail = (err) => {
+      if (settled) return
+      settled = true
+      reject(err)
+    }
     req.on('data', (chunk) => {
+      if (settled) return
       totalBytes += chunk.length
       if (totalBytes > maxBytes) {
-        tooLarge = true
+        chunks.length = 0
+        req.pause()
+        fail(Object.assign(new Error('Fișierul depășește 25 MB.'), { statusCode: 413 }))
+        setImmediate(() => {
+          if (!req.destroyed) req.destroy()
+        })
         return
       }
       chunks.push(chunk)
     })
     req.on('end', () => {
-      if (tooLarge) {
-        reject(Object.assign(new Error('Fișierul depășește 25 MB.'), { statusCode: 413 }))
-        return
-      }
+      if (settled) return
       try {
         const rawBody = Buffer.concat(chunks).toString('utf8')
+        settled = true
         resolve(JSON.parse(rawBody || '{}'))
       } catch {
-        reject(Object.assign(new Error('Payload JSON invalid.'), { statusCode: 400 }))
+        fail(Object.assign(new Error('Payload JSON invalid.'), { statusCode: 400 }))
       }
     })
-    req.on('error', (err) => reject(err))
+    req.on('error', (err) => fail(err))
+    req.on('aborted', () => {
+      fail(Object.assign(new Error('Cererea a fost întreruptă.'), { statusCode: 400 }))
+    })
   })
+}
+
+function checkDirWritable(dirPath) {
+  try {
+    fs.mkdirSync(dirPath, { recursive: true })
+    const probePath = path.join(dirPath, `.health-probe-${process.pid}`)
+    fs.writeFileSync(probePath, 'ok', 'utf8')
+    fs.unlinkSync(probePath)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function sendJson(res, statusCode, payload) {
@@ -321,8 +365,15 @@ function streamFileWithRange(req, res, filePath, mimeType, cacheControl, inlineF
 const initialIndex = seedPersistentActeFlotaDir()
 
 const server = http.createServer((req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN')
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
+
   const rawUrl = req.url || '/'
-  const reqUrl = rawUrl.split('?')[0]
+  const qIdx = rawUrl.indexOf('?')
+  const reqUrl = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl
+  const rawQuery = qIdx >= 0 ? rawUrl.slice(qIdx + 1) : ''
+  const queryParams = new URLSearchParams(rawQuery)
 
   // 0. Authentication & Users / Invitations API (`/api/auth/*`)
   if (handleAuthApiRequest(req, res, AUTH_DB_PATH)) {
@@ -337,20 +388,40 @@ const server = http.createServer((req, res) => {
   // 1. Healthcheck endpoint (for Railway & uptime monitoring)
   if ((req.method === 'GET' || req.method === 'HEAD') && reqUrl === '/api/health') {
     const docs = scanActeFlotaDir(ACTE_FLOTA_DIR)
-    sendJson(res, 200, {
-      ok: true,
+    const distReady = fs.existsSync(path.join(DIST_DIR, 'index.html'))
+    const storageWritable =
+      checkDirWritable(ACTE_FLOTA_DIR) || checkDirWritable(path.dirname(AUTH_DB_PATH))
+    const ok = storageWritable || distReady
+    sendJson(res, ok ? 200 : 503, {
+      ok,
       service: 'blue-trans-spedition',
       documentsCount: docs.length,
       persistentVolume: Boolean(
         process.env.ACTE_FLOTA_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH
       ),
+      storageWritable,
+      distReady,
     })
     return
   }
 
   // 2. Dynamic Acte Flotă index
-  if (req.method === 'GET' && reqUrl === '/acte-flota/index.json') {
+  if ((req.method === 'GET' || req.method === 'HEAD') && reqUrl === '/acte-flota/index.json') {
+    const auth = authorizeActeFlotaRequest(req, queryParams, AUTH_DB_PATH, {
+      requireWrite: false,
+    })
+    if (!auth.ok) {
+      sendJson(res, auth.status, { ok: false, error: auth.error })
+      return
+    }
     const { files, meta } = syncActeFlotaIndexFile(ACTE_FLOTA_DIR)
+    if (req.method === 'HEAD') {
+      res.statusCode = 200
+      res.setHeader('Content-Type', 'application/json; charset=utf-8')
+      res.setHeader('Cache-Control', 'no-store')
+      res.end()
+      return
+    }
     sendJson(res, 200, { files, meta })
     return
   }
@@ -361,6 +432,13 @@ const server = http.createServer((req, res) => {
     reqUrl.startsWith('/acte-flota/') &&
     reqUrl !== '/acte-flota/index.json'
   ) {
+    const auth = authorizeActeFlotaRequest(req, queryParams, AUTH_DB_PATH, {
+      requireWrite: false,
+    })
+    if (!auth.ok) {
+      sendJson(res, auth.status, { ok: false, error: auth.error })
+      return
+    }
     let decodedName = ''
     try {
       decodedName = decodeURIComponent(reqUrl.slice('/acte-flota/'.length))
@@ -386,6 +464,13 @@ const server = http.createServer((req, res) => {
 
   // 4. Upload / Replace Fleet Document (CIV, Talon, RCA, CASCO, CMR, ITP, etc.)
   if (req.method === 'POST' && reqUrl === '/api/acte-flota/upload') {
+    const auth = authorizeActeFlotaRequest(req, queryParams, AUTH_DB_PATH, {
+      requireWrite: true,
+    })
+    if (!auth.ok) {
+      sendJson(res, auth.status, { ok: false, error: auth.error })
+      return
+    }
     void (async () => {
       try {
         const parsed = await readJsonBody(req)
@@ -489,6 +574,13 @@ const server = http.createServer((req, res) => {
 
   // 5. Update Fleet Document metadata / category
   if (req.method === 'POST' && reqUrl === '/api/acte-flota/update') {
+    const auth = authorizeActeFlotaRequest(req, queryParams, AUTH_DB_PATH, {
+      requireWrite: true,
+    })
+    if (!auth.ok) {
+      sendJson(res, auth.status, { ok: false, error: auth.error })
+      return
+    }
     void (async () => {
       try {
         const parsed = await readJsonBody(req, 2 * 1024 * 1024)
@@ -554,7 +646,11 @@ const server = http.createServer((req, res) => {
           meta: synced.meta,
         })
       } catch (err) {
-        sendJson(res, 500, {
+        const code =
+          err && typeof err === 'object' && 'statusCode' in err
+            ? Number(err.statusCode) || 500
+            : 500
+        sendJson(res, code, {
           ok: false,
           error:
             err instanceof Error ? err.message : 'Eroare la actualizarea documentului.',
@@ -566,6 +662,13 @@ const server = http.createServer((req, res) => {
 
   // 6. Delete Fleet Document
   if (req.method === 'POST' && reqUrl === '/api/acte-flota/delete') {
+    const auth = authorizeActeFlotaRequest(req, queryParams, AUTH_DB_PATH, {
+      requireWrite: true,
+    })
+    if (!auth.ok) {
+      sendJson(res, auth.status, { ok: false, error: auth.error })
+      return
+    }
     void (async () => {
       try {
         const parsed = await readJsonBody(req, 512 * 1024)
@@ -595,7 +698,11 @@ const server = http.createServer((req, res) => {
           meta: synced.meta,
         })
       } catch (err) {
-        sendJson(res, 500, {
+        const code =
+          err && typeof err === 'object' && 'statusCode' in err
+            ? Number(err.statusCode) || 500
+            : 500
+        sendJson(res, code, {
           ok: false,
           error: err instanceof Error ? err.message : 'Eroare la ștergerea documentului.',
         })
@@ -617,6 +724,14 @@ const server = http.createServer((req, res) => {
     decodedPath = '/'
   }
 
+  if (decodedPath === '/acte-flota' || decodedPath.startsWith('/acte-flota/')) {
+    sendJson(res, 401, {
+      ok: false,
+      error: 'Autentificare necesară pentru accesarea documentelor flotei.',
+    })
+    return
+  }
+
   const relativePath =
     decodedPath === '/favicon.ico' ? 'favicon.png' : decodedPath.replace(/^\/+/, '')
   const candidatePath = path.resolve(DIST_DIR, relativePath || 'index.html')
@@ -628,11 +743,14 @@ const server = http.createServer((req, res) => {
     const ext = path.extname(candidatePath).toLowerCase()
     const mime = MIME_BY_EXT[ext] || 'application/octet-stream'
     const isHashedAsset = decodedPath.startsWith('/assets/')
-    const cacheControl = isHashedAsset
-      ? 'public, max-age=31536000, immutable'
-      : ext === '.html'
-        ? 'no-cache'
-        : 'public, max-age=3600'
+    const cacheControl =
+      decodedPath === '/sw.js'
+        ? 'no-cache, no-store, must-revalidate'
+        : isHashedAsset
+          ? 'public, max-age=31536000, immutable'
+          : ext === '.html'
+            ? 'no-cache'
+            : 'public, max-age=3600'
     streamFileWithRange(req, res, candidatePath, mime, cacheControl)
     return
   }
@@ -648,6 +766,9 @@ const server = http.createServer((req, res) => {
 
   sendJson(res, 404, { ok: false, error: 'Resursa solicitată nu există.' })
 })
+
+server.keepAliveTimeout = 65000
+server.headersTimeout = 66000
 
 server.listen(PORT, HOST, () => {
   console.log(

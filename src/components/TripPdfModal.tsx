@@ -10,11 +10,29 @@ import {
   TRIP_DIRECTION_META,
   type PlanningTripGroup,
 } from '../utils/tripGrouping';
+import type { HourlyPlanningCard } from './Planning7DaysView';
+
+type TripPalletType = 'Europallet' | 'Blokpallet' | 'CC TAG 6' | 'Eenmalige';
+
+type TripCardWithMeta = HourlyPlanningCard & {
+  palletType?: TripPalletType;
+  colli?: number;
+  tempMin?: number;
+  tempMax?: number;
+  stackable?: boolean;
+  palletExchange?: boolean;
+  loadingRef?: string;
+  deliveryRef?: string;
+  crossingInfo?: string;
+  subcontractorInfo?: string;
+};
 
 interface TripPdfModalProps {
   trip: PlanningTripGroup | null;
   dayLabel: string;
   onClose: () => void;
+  carrierName?: string;
+  carrierAddress?: string;
 }
 
 function buildDeterministicBarcodeWidths(seed: string): number[] {
@@ -43,8 +61,13 @@ export const TripPdfModal: React.FC<TripPdfModalProps> = ({
   trip,
   dayLabel,
   onClose,
+  carrierName,
+  carrierAddress,
 }) => {
   if (!trip || typeof document === 'undefined') return null;
+
+  const resolvedCarrierName = carrierName?.trim() || 'SC BLUE TRANS SPEDITION SRL';
+  const resolvedCarrierAddress = carrierAddress?.trim() || 'Calea Borșului nr. 45';
 
   const dirMeta = TRIP_DIRECTION_META[trip.tripType];
   const issueDateStr = new Date().toLocaleDateString('ro-RO');
@@ -54,9 +77,27 @@ export const TripPdfModal: React.FC<TripPdfModalProps> = ({
       ? formatTemp(trip.minTempCelsius)
       : `${formatTemp(trip.minTempCelsius)} / ${formatTemp(trip.maxTempCelsius)}`;
   const estTotalPallets = trip.cards.reduce(
-    (sum, c) => sum + Math.max(1, Math.round(Number(c.ldm || 0) * 2.5)),
+    (sum, c) =>
+      sum +
+      (typeof c.pallets === 'number' && Number.isFinite(c.pallets) && c.pallets > 0
+        ? Math.round(c.pallets)
+        : Math.max(1, Math.round(Number(c.ldm || 0) * 2.5))),
     0
   );
+  const allPalletsExact = trip.cards.every(
+    (c) => typeof c.pallets === 'number' && Number.isFinite(c.pallets) && c.pallets > 0
+  );
+  const palletTotalsByType = trip.cards.reduce<Map<TripPalletType, number>>((acc, rawCard) => {
+    const c = rawCard as TripCardWithMeta;
+    const count =
+      typeof c.pallets === 'number' && Number.isFinite(c.pallets) && c.pallets > 0
+        ? Math.round(c.pallets)
+        : Math.max(1, Math.round(Number(c.ldm || 0) * 2.5));
+    const pType: TripPalletType = c.palletType || 'Europallet';
+    acc.set(pType, (acc.get(pType) || 0) + count);
+    return acc;
+  }, new Map<TripPalletType, number>());
+  const palletTotalEntries = Array.from(palletTotalsByType.entries());
   const barcodeWidths = buildDeterministicBarcodeWidths(trip.tripNumber);
 
   const renderBarcodeSvg = () => {
@@ -96,16 +137,14 @@ export const TripPdfModal: React.FC<TripPdfModalProps> = ({
         {/* Top Action Bar */}
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-white/15 pb-3 print:hidden">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="px-3 py-1 rounded-full bg-[#0A84FF]/20 text-[#64D2FF] border border-[#0A84FF]/40 text-xs font-extrabold">
+            <span className="px-3 py-1 rounded-full bg-white/10 text-white border border-white/15 text-xs font-extrabold tabular-nums">
               {trip.tripNumber}
             </span>
-            <span
-              className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold ${dirMeta.badgeClass}`}
-            >
+            <span className="px-2.5 py-1 rounded-full bg-white/[0.06] text-white/80 border border-white/15 text-[11px] font-bold">
               {dirMeta.label}
             </span>
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 text-[11px] font-bold">
-              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.06] text-white/80 border border-white/15 text-[11px] font-semibold">
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-white/75" aria-hidden="true" />
               <span>Model Operativ Șofer · Fără prețuri</span>
             </span>
           </div>
@@ -115,7 +154,7 @@ export const TripPdfModal: React.FC<TripPdfModalProps> = ({
               type="button"
               data-testid="trip-pdf-print-btn"
               onClick={() => window.print()}
-              className="px-4 py-2 rounded-full bg-[#0A84FF] hover:bg-[#0070e0] text-white text-xs font-extrabold flex items-center gap-1.5 shadow-md cursor-pointer"
+              className="tahoe-btn-primary px-4 py-2 rounded-full text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5 shrink-0" />
               <span>Printează / Export PDF</span>
@@ -124,7 +163,7 @@ export const TripPdfModal: React.FC<TripPdfModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Închide fereastra Export PDF Trip"
-              className="w-9 h-9 rounded-full tahoe-card-inner border border-white/15 hover:bg-white/15 text-white flex items-center justify-center cursor-pointer transition"
+              className="tahoe-btn-secondary w-9 h-9 rounded-full text-white/85 hover:text-white flex items-center justify-center cursor-pointer transition"
             >
               <X className="w-4 h-4" />
             </button>
@@ -172,7 +211,7 @@ export const TripPdfModal: React.FC<TripPdfModalProps> = ({
                     </tr>
                     <tr>
                       <td className="py-0.5 pr-2 text-slate-600 font-semibold">Transportator :</td>
-                      <td className="py-0.5 font-bold text-slate-900">SC Blue Trans Spedition SRL</td>
+                      <td className="py-0.5 font-bold text-slate-900">{resolvedCarrierName}</td>
                     </tr>
                     <tr>
                       <td className="py-0.5 pr-2 text-slate-600 font-semibold">Coridor / Rută :</td>
@@ -188,8 +227,8 @@ export const TripPdfModal: React.FC<TripPdfModalProps> = ({
 
               {/* Center Column: Carrier Office Info */}
               <div className="md:px-3 space-y-0.5 text-[11px] text-slate-700">
-                <div className="font-black text-xs text-slate-900">SC Blue Trans Spedition SRL</div>
-                <div>Calea Borșului nr. 45</div>
+                <div className="font-black text-xs text-slate-900">{resolvedCarrierName}</div>
+                <div>{resolvedCarrierAddress}</div>
                 <div>410605 Oradea · România</div>
                 <div>Dispecerat: dispecerat@bluetrans.ro</div>
                 <div className="pt-2">
@@ -217,11 +256,47 @@ export const TripPdfModal: React.FC<TripPdfModalProps> = ({
 
             {/* PER-ORDER BLOCKS (Structured like Exemplu TRIP.pdf: Loading / Transit / Unloading + Cargo + Notes, ZERO PRICES) */}
             <div className="divide-y-2 divide-slate-300">
-              {trip.cards.map((orderCard, idx) => {
+              {trip.cards.map((rawOrderCard, idx) => {
+                const orderCard = rawOrderCard as TripCardWithMeta;
                 const [rawFrom = trip.firstStop, rawTo = trip.lastStop] =
                   orderCard.routeLabel.split('→').map((s) => s.trim());
-                const palletsCount = Math.max(1, Math.round(Number(orderCard.ldm || 0) * 2.5));
+                const hasExactPallets =
+                  typeof orderCard.pallets === 'number' &&
+                  Number.isFinite(orderCard.pallets) &&
+                  orderCard.pallets > 0;
+                const palletsCount = hasExactPallets
+                  ? Math.round(orderCard.pallets!)
+                  : Math.max(1, Math.round(Number(orderCard.ldm || 0) * 2.5));
+                const palletType: TripPalletType = orderCard.palletType || 'Europallet';
+                const colliCount =
+                  typeof orderCard.colli === 'number' &&
+                  Number.isFinite(orderCard.colli) &&
+                  orderCard.colli > 0
+                    ? Math.round(orderCard.colli)
+                    : null;
+                const orderTempLabel =
+                  typeof orderCard.tempMin === 'number' &&
+                  typeof orderCard.tempMax === 'number'
+                    ? `${formatTemp(orderCard.tempMin)} ... ${formatTemp(orderCard.tempMax)}`
+                    : typeof orderCard.tempMin === 'number'
+                      ? formatTemp(orderCard.tempMin)
+                      : typeof orderCard.tempMax === 'number'
+                        ? formatTemp(orderCard.tempMax)
+                        : formatTemp(orderCard.tempCelsius);
+                const stackableLabel =
+                  orderCard.stackable === false ? 'Nestivuibil' : 'Stivuibil';
+                const palletExchangeLabel =
+                  typeof orderCard.palletExchange === 'boolean'
+                    ? `Schimb paleți: ${orderCard.palletExchange ? 'DA' : 'NU'}`
+                    : 'Schimb paleți: La rampă';
                 const orderRefCode = (orderCard.linkedLoadId || orderCard.id).toUpperCase();
+                const displayOrderRef = orderCard.clientRef?.trim() || orderRefCode;
+                const pickupAddress = orderCard.pickupAddress?.trim();
+                const deliveryAddress = orderCard.deliveryAddress?.trim();
+                const loadingRef = orderCard.loadingRef?.trim();
+                const deliveryRef = orderCard.deliveryRef?.trim();
+                const crossingInfo = orderCard.crossingInfo?.trim();
+                const subcontractorInfo = orderCard.subcontractorInfo?.trim();
 
                 return (
                   <section
@@ -234,7 +309,7 @@ export const TripPdfModal: React.FC<TripPdfModalProps> = ({
                       <div className="space-y-1">
                         <div className="flex items-center gap-2">
                           <span className="font-bold text-slate-600">Comandă #{idx + 1}:</span>
-                          <span className="font-black text-slate-900 tabular-nums">{orderRefCode}</span>
+                          <span className="font-black text-slate-900 tabular-nums">{displayOrderRef}</span>
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="font-bold text-slate-600">Încărcare:</span>
@@ -250,6 +325,16 @@ export const TripPdfModal: React.FC<TripPdfModalProps> = ({
                           <div>
                             <div className="text-[10px] uppercase font-bold text-slate-500">Adresa Încărcare:</div>
                             <div className="font-extrabold text-slate-900">{rawFrom}</div>
+                            {pickupAddress && (
+                              <div className="text-[10.5px] font-semibold text-slate-800">
+                                {pickupAddress}
+                              </div>
+                            )}
+                            {loadingRef && (
+                              <div className="text-[10.5px] font-bold text-slate-700 tabular-nums">
+                                Ref. Încărcare: {loadingRef}
+                              </div>
+                            )}
                             <div className="text-[10.5px] text-slate-600">{orderCard.clientName}</div>
                           </div>
                         </div>
@@ -270,6 +355,20 @@ export const TripPdfModal: React.FC<TripPdfModalProps> = ({
                             {trip.fullStops.join(' → ')}
                           </span>
                         </div>
+                        {(crossingInfo || subcontractorInfo) && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            {crossingInfo && (
+                              <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-900 text-[10px] font-bold">
+                                Crossing: {crossingInfo}
+                              </span>
+                            )}
+                            {subcontractorInfo && (
+                              <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-900 text-[10px] font-bold">
+                                Subcontractor: {subcontractorInfo}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {/* Right: Cumpărător / Destinatar & Descărcare */}
@@ -287,6 +386,16 @@ export const TripPdfModal: React.FC<TripPdfModalProps> = ({
                         <div>
                           <div className="text-[10px] uppercase font-bold text-slate-500">Adresa Descărcare:</div>
                           <div className="font-extrabold text-slate-900">{rawTo}</div>
+                          {deliveryAddress && (
+                            <div className="text-[10.5px] font-semibold text-slate-800">
+                              {deliveryAddress}
+                            </div>
+                          )}
+                          {deliveryRef && (
+                            <div className="text-[10.5px] font-bold text-slate-700 tabular-nums">
+                              Ref. Descărcare: {deliveryRef}
+                            </div>
+                          )}
                           <div className="text-[10.5px] text-slate-600 tabular-nums">
                             Distanță estimată: {orderCard.kmDist}
                           </div>
@@ -294,16 +403,28 @@ export const TripPdfModal: React.FC<TripPdfModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Cargo Spec Bar (Paleti · Marfă · Temp · LDM · Tonaj — FĂRĂ PREȚ) */}
+                    {/* Cargo Spec Bar (Paleti · Colli · Marfă · Temp · Stivuibil · Schimb · LDM · Tonaj — FĂRĂ PREȚ) */}
                     <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-100 border border-slate-300 text-[11px]">
-                      <div className="font-extrabold text-slate-900">
-                        ~{palletsCount} Europallet · <span className="text-blue-900">{orderCard.cargoSpec}</span>
+                      <div className="font-extrabold text-slate-900 flex flex-wrap items-center gap-1.5">
+                        <span>
+                          {hasExactPallets ? '' : '~'}
+                          {palletsCount} {palletType}
+                          {colliCount !== null ? ` · ${colliCount} colli` : ''}
+                        </span>
+                        <span>·</span>
+                        <span className="text-blue-900">{orderCard.cargoSpec}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-white border border-slate-300 text-[10px] font-bold text-slate-800">
+                          {stackableLabel}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-white border border-slate-300 text-[10px] font-bold text-slate-800">
+                          {palletExchangeLabel}
+                        </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-4 tabular-nums">
                         <span>
                           Temp:{' '}
                           <strong className="text-blue-800 font-black">
-                            {formatTemp(orderCard.tempCelsius)}
+                            {orderTempLabel}
                           </strong>
                         </span>
                         <span className="font-black text-slate-900">
@@ -313,7 +434,7 @@ export const TripPdfModal: React.FC<TripPdfModalProps> = ({
                           {orderCard.weightTons.toFixed(1)} T ({Math.round(orderCard.weightTons * 1000)} kg)
                         </span>
                         <span className="text-slate-600 font-semibold">
-                          Ref: {orderRefCode}
+                          Ref: {displayOrderRef}
                         </span>
                       </div>
                     </div>
@@ -322,11 +443,16 @@ export const TripPdfModal: React.FC<TripPdfModalProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[10.5px] text-slate-700 pt-0.5">
                       <div>
                         <span className="font-extrabold text-slate-900">Note Încărcare: </span>
-                        Verificați temperatura ({formatTemp(orderCard.tempCelsius)}) și sigiliul înainte de plecare.
+                        Verificați temperatura ({orderTempLabel}) și sigiliul înainte de plecare.
                       </div>
                       <div>
                         <span className="font-extrabold text-slate-900">Note Descărcare: </span>
-                        Schimb europaleți la rampă (dacă e aplicabil) · Încărcați CMR/POD semnat în Portal Șofer.
+                        {orderCard.palletExchange === false
+                          ? 'Fără schimb de paleți la rampă'
+                          : orderCard.palletExchange === true
+                            ? 'Schimb paleți obligatoriu la rampă'
+                            : 'Schimb paleți la rampă (dacă e aplicabil)'}{' '}
+                        · Încărcați CMR/POD semnat în Portal Șofer.
                       </div>
                     </div>
                   </section>
@@ -340,7 +466,19 @@ export const TripPdfModal: React.FC<TripPdfModalProps> = ({
                 <div className="space-y-0.5">
                   <div className="font-black uppercase text-slate-900 text-[11px]">Totaluri {trip.tripNumber}</div>
                   <div>Partide incluse: <strong>{trip.cargoCount}</strong> ({trip.clientCount} clienți)</div>
-                  <div>Paleți estimați: <strong>~{estTotalPallets} Europallet</strong></div>
+                  <div>
+                    {allPalletsExact ? 'Total paleți:' : 'Paleți estimați:'}{' '}
+                    <strong>
+                      {palletTotalEntries.length <= 1
+                        ? `${allPalletsExact ? '' : '~'}${estTotalPallets} ${palletTotalEntries[0]?.[0] || 'Europallet'}`
+                        : palletTotalEntries
+                            .map(
+                              ([pType, qty]) =>
+                                `${allPalletsExact ? '' : '~'}${qty} ${pType}`
+                            )
+                            .join(' · ')}
+                    </strong>
+                  </div>
                 </div>
                 <div className="space-y-0.5 tabular-nums">
                   <div>
@@ -354,7 +492,7 @@ export const TripPdfModal: React.FC<TripPdfModalProps> = ({
                   </div>
                 </div>
                 <div className="space-y-1 text-[10.5px] text-slate-700">
-                  <div>Europaleți încărcați efectiv: __________________</div>
+                  <div>Paleți încărcați efectiv: __________________</div>
                   <div>Încărcat de / Dispecer: <strong>Blue Trans Spedition</strong></div>
                 </div>
               </div>

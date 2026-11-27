@@ -225,8 +225,8 @@ export const CORRIDOR_ROUTES: Record<string, RouteDefinition> = {
     trailerId: 'BH 74 STS',
     tripCode: 'TR-4818',
     highwayCorridor: 'M35 → M3 → M1 → A4 → A1 → A8 → A99 → A8',
-    color: '#7c3aed',
-    glowColor: 'rgba(124, 58, 237, 0.38)',
+    color: '#0A84FF',
+    glowColor: 'rgba(10, 132, 255, 0.36)',
     totalTechKm: 1090,
     drivenKm: 860,
     estDriveHours: '13h 40m',
@@ -525,12 +525,12 @@ const SORTED_CITY_GEO_KEYS = Object.keys(CITY_GEO_CATALOG).sort(
 );
 
 const DYNAMIC_TRIP_PALETTE = [
-  { color: '#0ea5e9', glow: 'rgba(14, 165, 233, 0.36)' },
-  { color: '#10b981', glow: 'rgba(16, 185, 129, 0.36)' },
-  { color: '#f59e0b', glow: 'rgba(245, 158, 11, 0.36)' },
-  { color: '#8b5cf6', glow: 'rgba(139, 92, 246, 0.36)' },
-  { color: '#ec4899', glow: 'rgba(236, 72, 153, 0.36)' },
-  { color: '#06b6d4', glow: 'rgba(6, 182, 212, 0.36)' },
+  { color: '#0A84FF', glow: 'rgba(10, 132, 255, 0.36)' },
+  { color: '#0284C7', glow: 'rgba(2, 132, 199, 0.36)' },
+  { color: '#0D9488', glow: 'rgba(13, 148, 136, 0.36)' },
+  { color: '#10B981', glow: 'rgba(16, 185, 129, 0.36)' },
+  { color: '#D97706', glow: 'rgba(217, 119, 6, 0.36)' },
+  { color: '#38BDF8', glow: 'rgba(56, 189, 248, 0.36)' },
 ];
 
 export function resolveCityGeo(rawText: string): CityGeoEntry {
@@ -1018,8 +1018,8 @@ function buildDynamicMapTripFromCard(
         ? idx === 0
           ? `Plecat ${lifecycleInfo.shortTimeBadge}`
           : idx === selectedStops.length - 1
-            ? 'Livrat ✓'
-            : 'Trecut ✓'
+            ? 'Livrat'
+            : 'Trecut'
         : lifecycleInfo.lifecycle === 'planned'
           ? idx === 0
             ? `Start ${lifecycleInfo.shortTimeBadge}`
@@ -1029,7 +1029,7 @@ function buildDynamicMapTripFromCard(
           : idx === 0
             ? `Plecat ${lifecycleInfo.shortTimeBadge}`
             : isCompleted
-              ? 'Trecut ✓'
+              ? 'Trecut'
               : 'În curs';
 
     const weatherType: AppleWeatherType = 'partly-cloudy';
@@ -1078,12 +1078,36 @@ function buildDynamicMapTripFromCard(
         ? 'Planificat'
         : 'În tranzit';
 
+  const baseDriver = knownTrailer?.driver1 || trailers[0]?.driver1 || {
+    name: driverDisplay,
+    phone: '',
+    remainingDailyDriveHours: 9,
+    remainingWeeklyDriveHours: 56,
+    nextRestRequiredInHours: 4.5,
+    tachoStatus: 'Disponibil' as const,
+  };
+  const fallbackBase: Partial<TrailerUnit> = {
+    isDoubleCrew: false,
+    trailerType: 'Frigo Bi-Temp (Schmitz Dual-Zone)',
+    totalLdm: 13.6,
+    occupiedLdm: 0,
+    freeLdm: 13.6,
+    softReservedLdm: 0,
+    zone1Temp: -18,
+    zone2Temp: 4,
+    currentWeightTons: 0,
+    maxWeightTons: 22,
+    segments: [],
+    schedule7Days: [],
+  };
+
   const syntheticTrailer: TrailerUnit = {
-    ...(knownTrailer || trailers[0]),
+    ...(fallbackBase as TrailerUnit),
+    ...(knownTrailer || trailers[0] || {}),
     id: card.trailerId,
     tractorId: tractorPlate || card.trailerId,
     driver1: {
-      ...(knownTrailer?.driver1 || trailers[0].driver1),
+      ...baseDriver,
       name: driverDisplay,
     },
     status: statusText,

@@ -1,22 +1,25 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { EuroRoPlate } from './EuroRoPlate';
 import L from 'leaflet';
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   CircleDot,
   Clock,
+  CloudSun,
   Globe,
   Maximize2,
-  Minimize2,
+  Minus,
   Navigation,
+  Plus,
   Radio,
   Repeat,
+  SunMoon,
   ThermometerSnowflake,
   X,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
 import { TrailerUnit, formatCountryBadge } from '../data/mockData';
 import { REAL_TRUCK_HIGHWAY_GEOMETRIES } from '../data/highwayGeometries';
@@ -258,6 +261,10 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
   );
   liveWeatherSnapRef.current = liveWeatherSnap;
   const [weatherHudCollapsed, setWeatherHudCollapsed] = useState<boolean>(false);
+  const [isMapScrollZoomUnlocked, setIsMapScrollZoomUnlocked] =
+    useState<boolean>(false);
+  const [showScrollLockHint, setShowScrollLockHint] = useState<boolean>(false);
+  const scrollHintTimerRef = useRef<number | null>(null);
   const [mapViewMeta, setMapViewMeta] = useState<{
     zoom: number;
     centerLat: number;
@@ -269,6 +276,56 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
     centerLng: 12.8,
     inBoundsIds: [],
   });
+
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (map) {
+      if (isFullScreen || isMapScrollZoomUnlocked) {
+        map.scrollWheelZoom.enable();
+      } else {
+        map.scrollWheelZoom.disable();
+      }
+    }
+  }, [isFullScreen, isMapScrollZoomUnlocked]);
+
+  useEffect(() => {
+    if (isFullScreen) {
+      setShowScrollLockHint(false);
+    } else {
+      setIsMapScrollZoomUnlocked(false);
+    }
+  }, [isFullScreen]);
+
+  useEffect(() => {
+    if (!isMapScrollZoomUnlocked || isFullScreen) return;
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      if (
+        mapHostWrapperRef.current &&
+        !mapHostWrapperRef.current.contains(e.target as Node)
+      ) {
+        setIsMapScrollZoomUnlocked(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsMapScrollZoomUnlocked(false);
+      }
+    };
+    document.addEventListener('pointerdown', handleOutsidePointerDown);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsidePointerDown);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [isMapScrollZoomUnlocked, isFullScreen]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollHintTimerRef.current !== null) {
+        window.clearTimeout(scrollHintTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     return subscribeLiveEuropeanWeather((snap) => {
@@ -458,8 +515,8 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
       ],
       maxBoundsViscosity: 0.85,
       zoomControl: false,
-      scrollWheelZoom: true,
-      doubleClickZoom: true,
+      scrollWheelZoom: isFullScreen,
+      doubleClickZoom: isFullScreen,
       boxZoom: false,
       attributionControl: true,
     });
@@ -783,16 +840,16 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
 
         const borderColor =
           pinKind === 'snow'
-            ? '#818cf8'
+            ? '#64D2FF'
             : pinKind === 'rain'
-              ? '#38bdf8'
+              ? '#38BDF8'
               : pinKind === 'wind'
-                ? '#0ea5e9'
+                ? '#0EA5E9'
                 : pinKind === 'sun'
                   ? cityIsNight
-                    ? '#818cf8'
-                    : '#f59e0b'
-                  : 'rgba(148, 163, 184, 0.9)';
+                    ? '#64D2FF'
+                    : '#F59E0B'
+                  : 'rgba(148, 163, 184, 0.85)';
 
         const topShiftPct =
           st.id === 'rotterdam'
@@ -826,7 +883,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
             <div style="position:relative; width:0; height:0; pointer-events:none;">
               <span
                 data-city-stem="${st.id}"
-                style="position:absolute; ${stemStyle} opacity:0.9; box-shadow:0 1px 3px rgba(0,0,0,0.55); pointer-events:none;"
+                style="position:absolute; ${stemStyle} opacity:0.85; box-shadow:0 1px 3px rgba(0,0,0,0.45); pointer-events:none;"
               ></span>
               <span
                 data-city-pinpoint="${st.id}"
@@ -839,7 +896,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
                   border-radius:9999px;
                   background:${borderColor};
                   border:1.5px solid #ffffff;
-                  box-shadow:0 1px 5px rgba(0,0,0,0.7);
+                  box-shadow:0 1px 5px rgba(0,0,0,0.6);
                   pointer-events:none;
                 "
               ></span>
@@ -852,15 +909,17 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
                   align-items:center;
                   gap:5px;
                   width:max-content;
-                  background:rgba(15, 23, 42, 0.92);
-                  border:1.5px solid ${borderColor};
+                  background:rgba(15, 23, 42, 0.76);
+                  backdrop-filter:blur(12px);
+                  -webkit-backdrop-filter:blur(12px);
+                  border:1px solid rgba(255, 255, 255, 0.22);
                   border-radius:9999px;
-                  padding:2px 8px;
+                  padding:2.5px 8px;
                   color:#ffffff;
                   font-size:10px;
-                  font-weight:800;
+                  font-weight:700;
                   white-space:nowrap;
-                  box-shadow:0 4px 12px rgba(0,0,0,0.5);
+                  box-shadow:0 4px 12px rgba(0,0,0,0.40);
                   pointer-events:none;
                 "
               >
@@ -998,9 +1057,9 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
 
       const rightPillText =
         lifecycle === 'past'
-          ? `✓ ${item.shortTimeBadge}`
+          ? `Livrat ${item.shortTimeBadge}`
           : lifecycle === 'planned'
-            ? `◷ ${item.shortTimeBadge}`
+            ? `Plan ${item.shortTimeBadge}`
             : `${trailer.freeLdm.toFixed(1)} LDM`;
 
       const rightPillColor =
@@ -1095,7 +1154,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
                   align-items:center;
                   justify-content:center;
                   line-height:1;
-                "><span style="color:#ffcc00;font-size:5px;">★</span>RO</span>
+                "><span style="display:inline-flex;width:8px;height:5px;border-radius:1px;overflow:hidden;border:0.5px solid rgba(255,255,255,0.6);margin-bottom:1px;"><span style="flex:1;background:#002B7F;"></span><span style="flex:1;background:#FCD116;"></span><span style="flex:1;background:#CE1126;"></span></span>RO</span>
                 <span style="
                   background:#ffffff;
                   color:#0f172a;
@@ -1167,7 +1226,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
               font-weight:800;
               cursor:pointer;
             " title="${hub.name} — ${hub.desc}">
-              ⇄
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>
             </div>
           `,
           iconSize: [0, 0],
@@ -1413,31 +1472,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
     }
   };
 
-  const renderEuroRoPlate = (plate: string) => (
-    <span
-      className="inline-flex items-stretch rounded-[4px] overflow-hidden border border-slate-500/85 shadow-2xs shrink-0 whitespace-nowrap select-none h-[17px]"
-      style={{ backgroundColor: '#ffffff' }}
-    >
-      <span
-        className="flex flex-col items-center justify-center bg-[#003399] font-extrabold leading-none px-[3px] text-[5.5px]"
-        style={{ backgroundColor: '#003399', color: '#ffffff' }}
-      >
-        <span
-          className="euro-ro-plate-star"
-          style={{ color: '#ffcc00', fontSize: '5px', lineHeight: 1 }}
-        >
-          ★
-        </span>
-        <span style={{ color: '#ffffff', lineHeight: 1, marginTop: '0.5px' }}>RO</span>
-      </span>
-      <span
-        className="euro-ro-plate-num flex items-center font-black tracking-[0.02em] tabular-nums leading-none whitespace-nowrap px-1.5 text-[9.5px]"
-        style={{ backgroundColor: '#ffffff', color: '#0f172a' }}
-      >
-        {plate}
-      </span>
-    </span>
-  );
+  const renderEuroRoPlate = (plate: string) => <EuroRoPlate plate={plate} size="micro" />;
 
   const hudWeatherStations = useMemo(() => {
     if (!showWeatherRadar || !liveWeatherSnap || liveWeatherSnap.stations.length === 0) {
@@ -1536,33 +1571,32 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
 
     return (
       <>
-        {/* Desktop / Tablet Semi-Transparent Frosted Glass Weather Container (Top-Right under Controls) */}
+        {/* Desktop / Tablet Semi-Transparent Frosted Glass Weather Container (Top-Left, clear of bottom legend) */}
         <div
           data-testid="weather-cities-hud"
           onPointerDown={(e) => e.stopPropagation()}
           onWheel={(e) => e.stopPropagation()}
           onDoubleClick={(e) => e.stopPropagation()}
-          className="tms-weather-hud-glass hidden sm:flex flex-col absolute top-[50px] right-3 z-[440] w-[228px] max-h-[calc(100%-62px)] rounded-2xl p-2 select-none"
+          className="tms-weather-hud-glass hidden sm:flex flex-col absolute top-3 left-3 z-[440] w-[228px] max-h-[calc(100%-64px)] rounded-2xl p-2 select-none"
         >
           <button
             type="button"
             onClick={() => setWeatherHudCollapsed((v) => !v)}
-            className="w-full px-1.5 py-1 rounded-xl flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-white/10"
+            className="tms-weather-hud-row w-full px-1.5 py-1 rounded-xl flex items-center justify-between gap-2 text-left cursor-pointer"
             title={weatherHudCollapsed ? 'Extinde lista orașelor meteo' : 'Restrânge lista orașelor meteo'}
           >
             <span className="inline-flex items-center gap-1.5 min-w-0">
               <span
                 aria-hidden="true"
-                className="w-2 h-2 rounded-full bg-[#30D158] shadow-[0_0_6px_#30D158] shrink-0"
+                className="w-2 h-2 rounded-full bg-[#0A84FF] shrink-0"
               />
               <span
-                className="text-[10.5px] font-extrabold uppercase tracking-wider truncate"
-                style={{ color: '#e0f2fe' }}
+                className="tms-weather-hud-title text-[10.5px] font-bold uppercase tracking-wider truncate"
               >
                 {mapViewMeta.zoom >= 6 ? 'Vreme în Zonă' : 'Vreme pe Coridor'}
               </span>
             </span>
-            <span className="inline-flex items-center gap-1 shrink-0" style={{ color: '#bae6fd' }}>
+            <span className="tms-weather-hud-meta inline-flex items-center gap-1 shrink-0">
               <span className="text-[10px] font-bold tabular-nums">{hudWeatherStations.length}</span>
               {weatherHudCollapsed ? (
                 <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1573,7 +1607,9 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
           </button>
 
           {!weatherHudCollapsed && (
-            <div className="mt-1 pt-1 border-t border-white/15 flex flex-col gap-0.5 overflow-y-auto no-scrollbar">
+            <div
+              className="tms-weather-hud-divider mt-1 pt-1 border-t flex flex-col gap-0.5 overflow-y-auto no-scrollbar"
+            >
               {hudWeatherStations.map((st) => {
                 const roundedTemp = Math.round(st.tempC);
                 const tempLabel = roundedTemp > 0 ? `+${roundedTemp}°C` : `${roundedTemp}°C`;
@@ -1598,24 +1634,15 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
                         {renderHudStationIcon(st)}
                       </span>
                       <span className="min-w-0 flex flex-col leading-tight">
-                        <span
-                          className="text-[11.5px] font-bold truncate"
-                          style={{ color: '#ffffff' }}
-                        >
+                        <span className="tms-weather-hud-city text-[11.5px] font-bold truncate">
                           {st.city}
                         </span>
-                        <span
-                          className="text-[9.5px] font-medium truncate"
-                          style={{ color: 'rgba(186, 230, 253, 0.88)' }}
-                        >
+                        <span className="tms-weather-hud-desc text-[9.5px] font-medium truncate">
                           {shortDesc}
                         </span>
                       </span>
                     </span>
-                    <span
-                      className="text-xs font-extrabold tabular-nums shrink-0"
-                      style={{ color: '#ffffff' }}
-                    >
+                    <span className="tms-weather-hud-temp text-xs font-extrabold tabular-nums shrink-0">
                       {tempLabel}
                     </span>
                   </button>
@@ -1647,18 +1674,18 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
                 key={st.id}
                 type="button"
                 onClick={() => focusStationOnMap(st.lat, st.lng)}
-                className="px-2 py-1 rounded-xl bg-white/10 border border-white/15 inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                className="tms-weather-hud-chip px-2 py-1 rounded-xl inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
               >
                 <span className="scale-90 shrink-0">{renderHudStationIcon(st)}</span>
                 <span className="flex flex-col items-start leading-none">
-                  <span className="text-[10.5px] font-bold whitespace-nowrap" style={{ color: '#ffffff' }}>
+                  <span className="tms-weather-hud-city text-[10.5px] font-bold whitespace-nowrap">
                     {st.city}
                   </span>
-                  <span className="text-[8.5px] font-medium whitespace-nowrap mt-0.5" style={{ color: 'rgba(186, 230, 253, 0.88)' }}>
+                  <span className="tms-weather-hud-desc text-[8.5px] font-medium whitespace-nowrap mt-0.5">
                     {shortDesc}
                   </span>
                 </span>
-                <span className="text-[11px] font-extrabold tabular-nums whitespace-nowrap ml-0.5" style={{ color: '#7dd3fc' }}>
+                <span className="tms-weather-hud-temp-chip text-[11px] font-extrabold tabular-nums whitespace-nowrap ml-0.5">
                   {tempLabel}
                 </span>
               </button>
@@ -1670,37 +1697,26 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
   };
 
   const renderMapControlsBar = () => (
-    <div className="absolute top-2.5 left-2 right-2 sm:left-auto sm:top-3 sm:right-3 z-[450] flex items-center justify-between sm:justify-end gap-1 sm:gap-1.5">
-      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+    <div className="absolute top-2.5 left-2 right-2 sm:left-auto sm:top-3 sm:right-3 z-[450] flex items-center justify-between sm:justify-end gap-1.5 shrink-0">
+      <div className="tms-map-glass-pill inline-flex items-center gap-0.5 p-[3px] rounded-full shrink-0">
         <button
           type="button"
           onClick={handleToggleGlobeView}
           aria-pressed={isGlobeOverview}
-          aria-label={isGlobeOverview ? 'Revino la coridorul din Europa' : 'Vezi unde este zi și noapte pe tot globul'}
-          className="h-8 px-2.5 sm:h-auto sm:px-3 sm:py-1.5 rounded-full backdrop-blur-md border text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 sm:gap-1.5 shadow-lg cursor-pointer transition shrink-0 whitespace-nowrap"
-          style={{
-            backgroundColor: isGlobeOverview
-              ? 'rgba(10, 132, 255, 0.94)'
-              : 'rgba(15, 23, 42, 0.92)',
-            borderColor: isGlobeOverview
-              ? 'rgba(125, 211, 252, 0.7)'
-              : 'rgba(255, 255, 255, 0.25)',
-            color: '#ffffff',
-          }}
+          aria-label={
+            isGlobeOverview
+              ? 'Revino la coridorul din Europa'
+              : 'Vezi unde este zi și noapte pe tot globul'
+          }
+          className="tms-map-glass-btn h-7 px-2.5 sm:px-3 rounded-full text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
           title={
             isGlobeOverview
               ? 'Revino la vederea pe Coridorul European'
               : 'Vedere pe Glob (Zi / Noapte în timp real pe Pământ)'
           }
         >
-          <Globe
-            className="w-3.5 h-3.5 shrink-0"
-            style={{ color: isGlobeOverview ? '#ffffff' : '#38bdf8' }}
-            aria-hidden="true"
-          />
-          <span style={{ color: '#ffffff' }}>
-            {isGlobeOverview ? 'Coridor' : 'Glob'}
-          </span>
+          <Globe className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>{isGlobeOverview ? 'Coridor' : 'Glob'}</span>
         </button>
 
         <button
@@ -1708,29 +1724,11 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
           onClick={() => setShowDayNight((prev) => !prev)}
           aria-pressed={showDayNight}
           aria-label="Comută umbra Zi / Noapte pe glob"
-          className="h-8 px-2 sm:h-auto sm:px-2.5 sm:py-1.5 rounded-full backdrop-blur-md border flex items-center justify-center gap-1 sm:gap-1.5 shadow-lg cursor-pointer transition shrink-0"
-          style={{
-            backgroundColor: 'rgba(15, 23, 42, 0.92)',
-            borderColor: showDayNight
-              ? 'rgba(251, 191, 36, 0.55)'
-              : 'rgba(255, 255, 255, 0.25)',
-            color: '#ffffff',
-          }}
+          className="tms-map-glass-btn h-7 px-2.5 sm:px-3 rounded-full text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
           title="Comută Umbra Zi / Noapte (Terminator Solar Live pe Glob)"
         >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" className="shrink-0" aria-hidden="true">
-            <circle cx="12" cy="12" r="8.5" stroke="#94A3B8" strokeWidth="1.5" fill="rgba(15,23,42,0.8)" />
-            <path d="M12 3.5A8.5 8.5 0 0 0 12 20.5Z" fill="#FBBF24" />
-            <path d="M15.6 14.3A3.8 3.8 0 0 1 12.8 9.2a3.6 3.6 0 1 0 2.8 5.1Z" fill="#E0E7FF" />
-          </svg>
-          <span
-            aria-hidden="true"
-            className="w-2 h-2 rounded-full transition-colors shrink-0"
-            style={{
-              backgroundColor: showDayNight ? '#30D158' : 'rgba(100, 116, 139, 0.75)',
-              boxShadow: showDayNight ? '0 0 6px #30D158' : 'none',
-            }}
-          />
+          <SunMoon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span className="hidden sm:inline">Zi / Noapte</span>
         </button>
 
         <button
@@ -1738,90 +1736,53 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
           onClick={() => setShowWeatherRadar((prev) => !prev)}
           aria-pressed={showWeatherRadar}
           aria-label="Comută radar meteo pe hartă"
-          className="h-8 px-2 sm:h-auto sm:px-3 sm:py-1.5 rounded-full backdrop-blur-md border border-white/25 flex items-center gap-1 sm:gap-2 shadow-lg cursor-pointer transition shrink-0"
-          style={{
-            backgroundColor: 'rgba(15, 23, 42, 0.92)',
-            color: '#ffffff',
-          }}
+          className="tms-map-glass-btn h-7 px-2.5 sm:px-3 rounded-full text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
           title="Comută Radar Vreme (Ploaie, Ninsoare & Vânt) pe Hartă"
         >
-          <span className="inline-flex items-center gap-1">
-            {renderAppleWeatherIcon('rain')}
-            <span className="hidden sm:inline-flex">{renderAppleWeatherIcon('wind')}</span>
-          </span>
-          <span
-            className="relative inline-flex items-center w-7 sm:w-8 h-4 rounded-full transition-colors duration-200 p-0.5"
-            style={{
-              backgroundColor: showWeatherRadar ? '#30D158' : 'rgba(100, 116, 139, 0.75)',
-            }}
-          >
-            <span
-              className="w-3 h-3 rounded-full bg-white shadow-sm transition-transform duration-200"
-              style={{
-                transform: showWeatherRadar ? 'translateX(13px)' : 'translateX(0px)',
-              }}
-            />
-          </span>
+          <CloudSun className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span className="hidden sm:inline">Vreme</span>
         </button>
       </div>
 
-      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+      <div
+        className={`tms-map-glass-pill ${
+          cleanCompactHud && !isFullScreen ? 'hidden sm:inline-flex' : 'inline-flex'
+        } items-center gap-0.5 p-[3px] rounded-full shrink-0`}
+      >
         <button
           type="button"
           onClick={handleZoomIn}
           aria-label="Mărește harta"
-          className={`${
-            cleanCompactHud && !isFullScreen ? 'hidden sm:flex' : 'flex'
-          } w-8 h-8 sm:w-auto sm:h-auto sm:px-3 sm:py-1.5 rounded-full backdrop-blur-md border border-white/25 text-xs font-extrabold items-center justify-center gap-1 shadow-lg cursor-pointer shrink-0 whitespace-nowrap`}
-          style={{
-            backgroundColor: 'rgba(15, 23, 42, 0.92)',
-            color: '#ffffff',
-          }}
+          className="tms-map-glass-btn w-7 h-7 rounded-full flex items-center justify-center cursor-pointer shrink-0"
         >
-          <ZoomIn className="w-3.5 h-3.5" style={{ color: '#4ade80' }} aria-hidden="true" />
-          <span className="hidden sm:inline" style={{ color: '#ffffff' }}>+</span>
+          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
         </button>
+
+        <span aria-hidden="true" className="tms-map-glass-divider" />
 
         <button
           type="button"
           onClick={handleZoomOut}
           aria-label="Micșorează harta"
-          className={`${
-            cleanCompactHud && !isFullScreen ? 'hidden sm:flex' : 'flex'
-          } w-8 h-8 sm:w-auto sm:h-auto sm:px-3 sm:py-1.5 rounded-full backdrop-blur-md border border-white/25 text-xs font-extrabold items-center justify-center gap-1 shadow-lg cursor-pointer shrink-0 whitespace-nowrap`}
-          style={{
-            backgroundColor: 'rgba(15, 23, 42, 0.92)',
-            color: '#ffffff',
-          }}
+          className="tms-map-glass-btn w-7 h-7 rounded-full flex items-center justify-center cursor-pointer shrink-0"
         >
-          <ZoomOut className="w-3.5 h-3.5" style={{ color: '#38bdf8' }} aria-hidden="true" />
-          <span className="hidden sm:inline" style={{ color: '#ffffff' }}>−</span>
+          <Minus className="w-3.5 h-3.5" aria-hidden="true" />
         </button>
 
-        <button
-          type="button"
-          onClick={handleToggleFullScreen}
-          aria-label={isFullScreen ? 'Închide harta pe tot ecranul' : 'Deschide harta pe tot ecranul'}
-          className="w-8 h-8 sm:w-auto sm:h-auto sm:px-3.5 sm:py-1.5 rounded-full backdrop-blur-md border border-white/25 text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-lg cursor-pointer shrink-0 whitespace-nowrap"
-          style={{
-            backgroundColor: isFullScreen
-              ? 'rgba(239, 68, 68, 0.95)'
-              : 'rgba(15, 23, 42, 0.92)',
-            color: '#ffffff',
-          }}
-        >
-          {isFullScreen ? (
-            <>
-              <Minimize2 className="w-3.5 h-3.5 shrink-0" style={{ color: '#ffffff' }} aria-hidden="true" />
-              <span className="hidden sm:inline" style={{ color: '#ffffff' }}>Închide</span>
-            </>
-          ) : (
-            <>
-              <Maximize2 className="w-3.5 h-3.5 shrink-0" style={{ color: '#38bdf8' }} aria-hidden="true" />
-              <span className="hidden sm:inline" style={{ color: '#ffffff' }}>Full Screen</span>
-            </>
-          )}
-        </button>
+        {!isFullScreen && (
+          <>
+            <span aria-hidden="true" className="tms-map-glass-divider" />
+            <button
+              type="button"
+              onClick={handleToggleFullScreen}
+              aria-label="Deschide harta pe tot ecranul"
+              className="tms-map-glass-btn h-7 px-2.5 rounded-full flex items-center justify-center gap-1.5 text-[11px] font-semibold cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <Maximize2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">Full Screen</span>
+            </button>
+          </>
+        )}
       </div>
     </div>
   );
@@ -1838,54 +1799,97 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
         {createPortal(
           <div className="fixed inset-0 z-[99999] w-screen h-screen h-[100dvh] bg-[#070b14] flex flex-col overflow-hidden">
             <div
-              className="px-4 py-2.5 border-b border-white/15 flex flex-nowrap items-center justify-between gap-3 shrink-0"
+              className="px-4 py-2.5 flex flex-nowrap items-center justify-between gap-3 shrink-0"
               style={{
-                backgroundColor: '#0f172a',
+                backgroundColor: 'rgba(13, 19, 34, 0.90)',
+                backdropFilter: 'blur(24px) saturate(180%)',
+                WebkitBackdropFilter: 'blur(24px) saturate(180%)',
+                borderBottom: '1px solid rgba(255, 255, 255, 0.12)',
                 color: '#ffffff',
                 paddingTop: 'max(0.625rem, env(safe-area-inset-top, 0px))',
               }}
             >
               <div className="min-w-0 flex-1 flex flex-nowrap items-center justify-between gap-3 overflow-x-auto no-scrollbar">
                 <div className="flex flex-nowrap items-center gap-2.5 shrink-0">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#4ade80] whitespace-nowrap">
-                    <Radio className="w-3.5 h-3.5 animate-pulse shrink-0" aria-hidden="true" />
-                    {activeRouteDef.tripCode}
+                  <span
+                    className="inline-flex items-center gap-1.5 text-xs font-bold whitespace-nowrap"
+                    style={{ color: '#ffffff' }}
+                  >
+                    <span className="w-2 h-2 rounded-full bg-[#0A84FF] shrink-0" aria-hidden="true" />
+                    <span>{activeRouteDef.tripCode}</span>
                   </span>
-                  <span className="text-xs font-bold text-white truncate max-w-[320px] sm:max-w-none">
+                  <span
+                    className="text-xs font-medium truncate max-w-[320px] sm:max-w-none"
+                    style={{ color: 'rgba(241, 245, 249, 0.85)' }}
+                  >
                     Coridor: {activeRouteDef.highwayCorridor}
                   </span>
-                  <span className="px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/30 text-[11px] font-extrabold text-sky-300 tabular-nums whitespace-nowrap shrink-0">
+                  <span
+                    className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold tabular-nums whitespace-nowrap shrink-0"
+                    style={{
+                      backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                      border: '1px solid rgba(255, 255, 255, 0.14)',
+                      color: 'rgba(241, 245, 249, 0.90)',
+                    }}
+                  >
                     {activeRouteDef.totalTechKm.toLocaleString('ro-RO')} km tehnici
                   </span>
                 </div>
 
                 {!isSingle && currentScopeItems.length > 1 && (
-                  <div className="flex flex-nowrap items-center gap-1 shrink-0">
+                  <div
+                    role="group"
+                    aria-label="Selectare cursă pe hartă"
+                    className="flex flex-nowrap items-center gap-0.5 p-0.5 rounded-full shrink-0"
+                    style={{
+                      backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                      border: '1px solid rgba(255, 255, 255, 0.12)',
+                    }}
+                  >
                     <button
                       type="button"
                       onClick={() => handleFocusCorridor('ALL')}
-                      className={`px-3 py-1 rounded-full text-[11px] font-bold cursor-pointer whitespace-nowrap ${
+                      className="px-3 py-1 rounded-full text-[11px] font-semibold cursor-pointer whitespace-nowrap transition"
+                      style={
                         focusedMapId === 'ALL'
-                          ? 'bg-[#0A84FF] text-white'
-                          : 'bg-slate-800 text-slate-300 hover:text-white'
-                      }`}
+                          ? {
+                              backgroundColor: 'rgba(255, 255, 255, 0.22)',
+                              color: '#ffffff',
+                              boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.22), 0 1px 3px rgba(0,0,0,0.35)',
+                            }
+                          : {
+                              backgroundColor: 'transparent',
+                              color: 'rgba(241, 245, 249, 0.72)',
+                            }
+                      }
                     >
                       Toate ({currentScopeItems.length})
                     </button>
-                    {currentScopeItems.map((it) => (
-                      <button
-                        key={it.mapId}
-                        type="button"
-                        onClick={() => handleFocusCorridor(it.mapId)}
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer whitespace-nowrap ${
-                          focusedMapId === it.mapId
-                            ? 'bg-[#0A84FF] text-white'
-                            : 'bg-slate-800 text-slate-300 hover:text-white'
-                        }`}
-                      >
-                        {it.trailer.id}
-                      </button>
-                    ))}
+                    {currentScopeItems.map((it) => {
+                      const active = focusedMapId === it.mapId;
+                      return (
+                        <button
+                          key={it.mapId}
+                          type="button"
+                          onClick={() => handleFocusCorridor(it.mapId)}
+                          className="px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer whitespace-nowrap transition"
+                          style={
+                            active
+                              ? {
+                                  backgroundColor: 'rgba(255, 255, 255, 0.22)',
+                                  color: '#ffffff',
+                                  boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.22), 0 1px 3px rgba(0,0,0,0.35)',
+                                }
+                              : {
+                                  backgroundColor: 'transparent',
+                                  color: 'rgba(241, 245, 249, 0.72)',
+                                }
+                          }
+                        >
+                          {it.trailer.id}
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1894,7 +1898,12 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
                 type="button"
                 onClick={() => setIsFullScreen(false)}
                 aria-label="Închide harta pe tot ecranul"
-                className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-white flex items-center justify-center cursor-pointer shrink-0"
+                className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer shrink-0 transition hover:brightness-110"
+                style={{
+                  backgroundColor: 'rgba(255, 255, 255, 0.12)',
+                  border: '1px solid rgba(255, 255, 255, 0.16)',
+                  color: '#ffffff',
+                }}
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
@@ -1943,6 +1952,14 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
         {/* ROW 1: Full-Width Interactive Leaflet Map Container */}
         <div
           ref={mapHostWrapperRef}
+          data-testid="europe-map-host"
+          data-scroll-zoom={isFullScreen || isMapScrollZoomUnlocked ? 'active' : 'locked'}
+          onMouseLeave={() => {
+            if (!isFullScreen) {
+              setIsMapScrollZoomUnlocked(false);
+              setShowScrollLockHint(false);
+            }
+          }}
           className={`w-full shrink-0 min-w-0 relative overflow-hidden ${
             !embeddedInCard && !singleTripMode && !hideRouteDetailsBelow
               ? 'tps-cockpit-map-box'
@@ -1963,6 +1980,27 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
         >
           <div
             ref={mapContainerRef}
+            onPointerDown={() => {
+              if (!isFullScreen) {
+                setShowScrollLockHint(false);
+                if (!isMapScrollZoomUnlocked) {
+                  setIsMapScrollZoomUnlocked(true);
+                  mapInstanceRef.current?.scrollWheelZoom.enable();
+                }
+              }
+            }}
+            onWheel={() => {
+              if (!isFullScreen && !isMapScrollZoomUnlocked) {
+                setShowScrollLockHint(true);
+                if (scrollHintTimerRef.current !== null) {
+                  window.clearTimeout(scrollHintTimerRef.current);
+                }
+                scrollHintTimerRef.current = window.setTimeout(() => {
+                  setShowScrollLockHint(false);
+                  scrollHintTimerRef.current = null;
+                }, 1800);
+              }
+            }}
             className="w-full h-full z-0"
             style={{
               height: '100%',
@@ -1978,6 +2016,34 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
             }`}
           />
 
+          {!isFullScreen && (isMapScrollZoomUnlocked || showScrollLockHint) && (
+            <div
+              data-testid="map-zoom-status-hint"
+              className="hidden sm:inline-flex absolute top-3 left-1/2 -translate-x-1/2 z-[450] px-2.5 py-1 rounded-full backdrop-blur-md border text-[10.5px] font-bold items-center gap-1.5 shadow-lg pointer-events-none select-none transition-opacity whitespace-nowrap"
+              style={{
+                backgroundColor: isMapScrollZoomUnlocked
+                  ? 'rgba(10, 132, 255, 0.90)'
+                  : 'rgba(15, 23, 42, 0.90)',
+                borderColor: isMapScrollZoomUnlocked
+                  ? 'rgba(125, 211, 252, 0.55)'
+                  : 'rgba(255, 255, 255, 0.22)',
+                color: '#ffffff',
+              }}
+            >
+              <span
+                aria-hidden="true"
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  isMapScrollZoomUnlocked ? 'bg-[#30D158]' : 'bg-amber-400'
+                }`}
+              />
+              <span style={{ color: '#ffffff' }}>
+                {isMapScrollZoomUnlocked
+                  ? 'Zoom scroll activ · ieși cu mouse-ul pt. blocare'
+                  : 'Click pe hartă pt. zoom cu rotița (sau + / −)'}
+              </span>
+            </div>
+          )}
+
           {renderMapControlsBar()}
           {renderWeatherCitiesHud()}
 
@@ -1986,22 +2052,18 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
           <div
             className={`${
               showWeatherRadar ? 'hidden sm:inline-flex' : 'inline-flex'
-            } absolute bottom-3 left-3 z-[400] px-3 py-1.5 rounded-full backdrop-blur-md border border-white/20 items-center gap-2 text-[11px] font-semibold shadow-lg pointer-events-none select-none`}
-            style={{
-              backgroundColor: 'rgba(15, 23, 42, 0.92)',
-              color: '#ffffff',
-            }}
+            } tms-map-glass-pill absolute bottom-3 left-3 z-[400] px-3 py-1.5 rounded-full items-center gap-2 text-[11px] font-semibold pointer-events-none select-none`}
           >
             <span className="inline-flex items-center gap-1.5">
               <span aria-hidden="true" className="w-2.5 h-2.5 rounded-full bg-[#38bdf8] shrink-0" />
-              <span style={{ color: '#ffffff' }}>Traseu Rutier Camioane</span>
+              <span className="tms-map-legend-text">Traseu Rutier Camioane</span>
             </span>
             {showDayNight && (
               <>
-                <span aria-hidden="true" style={{ color: 'rgba(148, 163, 184, 0.65)' }}>·</span>
-                <span className="inline-flex items-center gap-1" style={{ color: '#fde68a' }}>
+                <span aria-hidden="true" className="tms-weather-hud-meta">·</span>
+                <span className="tms-map-legend-daynight inline-flex items-center gap-1">
                   <span aria-hidden="true" className="w-2 h-2 rounded-full bg-amber-400 shadow-[0_0_5px_#fbbf24] shrink-0" />
-                  <span style={{ color: '#fde68a' }}>Zi / Noapte Live</span>
+                  <span>Zi / Noapte Live</span>
                 </span>
               </>
             )}
@@ -2025,16 +2087,16 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
             <div
               role="group"
               aria-label="Filtru stare curse pe hartă"
-              className="grid grid-cols-2 gap-1 p-1 rounded-full bg-black/20 border border-white/10 shrink-0"
+              className="tps-segmented-control grid grid-cols-2 gap-1 rounded-full border border-white/10 shrink-0"
             >
               <button
                 type="button"
                 aria-pressed={effectiveScope === 'active'}
                 onClick={() => setScope('active')}
-                className={`px-2.5 py-1.5 rounded-full text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer border ${
+                className={`tps-segmented-item px-2.5 py-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer border border-transparent ${
                   effectiveScope === 'active'
-                    ? 'bg-[#0A84FF] text-white border-[#64D2FF]/50 shadow-xs'
-                    : 'border-transparent text-white/70 hover:text-white'
+                    ? 'text-white'
+                    : 'text-white/70 hover:text-white'
                 }`}
               >
                 <Radio className="w-3 h-3 shrink-0" aria-hidden="true" />
@@ -2045,10 +2107,10 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
                 type="button"
                 aria-pressed={effectiveScope === 'past'}
                 onClick={() => setScope('past')}
-                className={`px-2.5 py-1.5 rounded-full text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer border ${
+                className={`tps-segmented-item px-2.5 py-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer border border-transparent ${
                   effectiveScope === 'past'
-                    ? 'bg-emerald-600 text-white border-emerald-300/50 shadow-xs'
-                    : 'border-transparent text-white/70 hover:text-white'
+                    ? 'text-white'
+                    : 'text-white/70 hover:text-white'
                 }`}
               >
                 <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
@@ -2248,7 +2310,10 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
                 </span>
                 <span className="text-white/75 font-semibold">
                   {activeLifecycle === 'past' ? (
-                    <strong className="text-emerald-400">Livrat 100% ✓</strong>
+                    <strong className="text-emerald-400 inline-flex items-center gap-1">
+                      <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Livrat 100%</span>
+                    </strong>
                   ) : (
                     <>
                       Rămas:{' '}

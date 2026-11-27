@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Temporal } from 'temporal-polyfill';
+import { getRomaniaZonedNow } from '../utils/romaniaTime';
 import {
-  Sparkles,
   CalendarClock,
   CheckCircle2,
   Building2,
@@ -12,6 +13,7 @@ import {
   ShieldCheck,
   RefreshCw,
 } from 'lucide-react';
+import { BtsLdmRulerIcon } from './BlueTransIcons';
 import {
   CargoOrder,
   SmartGroupageMatch,
@@ -30,6 +32,185 @@ import {
   detectDynamicCargoTransfers,
 } from '../utils/smartLogisticsEngine';
 
+const GROUPAGE_DECISIONS_STORAGE_KEY = 'bluetrans_groupage_decisions_v1';
+
+interface StoredGroupageDecisions {
+  acceptedMatchIds: string[];
+  confirmedVariantId: string | null;
+  approvedTransferIds: string[];
+}
+
+const MONTH_TOKEN_MAP: Record<string, number> = {
+  ian: 1,
+  ianuarie: 1,
+  jan: 1,
+  january: 1,
+  feb: 2,
+  februarie: 2,
+  february: 2,
+  mar: 3,
+  martie: 3,
+  march: 3,
+  apr: 4,
+  aprilie: 4,
+  april: 4,
+  mai: 5,
+  may: 5,
+  iun: 6,
+  iunie: 6,
+  jun: 6,
+  june: 6,
+  iul: 7,
+  iulie: 7,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  septembrie: 9,
+  september: 9,
+  oct: 10,
+  octombrie: 10,
+  october: 10,
+  noi: 11,
+  nov: 11,
+  noiembrie: 11,
+  november: 11,
+  dec: 12,
+  decembrie: 12,
+  december: 12,
+};
+
+const WEEKDAY_TOKEN_MAP: Record<string, number> = {
+  luni: 1,
+  marti: 2,
+  miercuri: 3,
+  joi: 4,
+  vineri: 5,
+  sambata: 6,
+  duminica: 7,
+};
+
+function resolveGroupageTenantKey(explicitTenantId?: string): string {
+  if (explicitTenantId) return explicitTenantId;
+  try {
+    return localStorage.getItem('bluetrans_tenant_id_v1') || 'blue-trans';
+  } catch {
+    return 'blue-trans';
+  }
+}
+
+function readStoredGroupageDecisions(tenantKey: string): StoredGroupageDecisions {
+  const empty: StoredGroupageDecisions = {
+    acceptedMatchIds: [],
+    confirmedVariantId: null,
+    approvedTransferIds: [],
+  };
+  try {
+    const raw = localStorage.getItem(GROUPAGE_DECISIONS_STORAGE_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return empty;
+    const scoped = (parsed as Record<string, unknown>)[tenantKey];
+    if (!scoped || typeof scoped !== 'object') return empty;
+    const rec = scoped as Record<string, unknown>;
+    return {
+      acceptedMatchIds: Array.isArray(rec.acceptedMatchIds)
+        ? rec.acceptedMatchIds.filter((id): id is string => typeof id === 'string')
+        : [],
+      confirmedVariantId:
+        typeof rec.confirmedVariantId === 'string' ? rec.confirmedVariantId : null,
+      approvedTransferIds: Array.isArray(rec.approvedTransferIds)
+        ? rec.approvedTransferIds.filter((id): id is string => typeof id === 'string')
+        : [],
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function writeStoredGroupageDecisions(
+  tenantKey: string,
+  decisions: StoredGroupageDecisions | null
+): void {
+  try {
+    const raw = localStorage.getItem(GROUPAGE_DECISIONS_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    const store: Record<string, StoredGroupageDecisions> =
+      parsed && typeof parsed === 'object' ? { ...parsed } : {};
+    if (
+      decisions === null ||
+      (decisions.acceptedMatchIds.length === 0 &&
+        decisions.confirmedVariantId === null &&
+        decisions.approvedTransferIds.length === 0)
+    ) {
+      delete store[tenantKey];
+    } else {
+      store[tenantKey] = decisions;
+    }
+    if (Object.keys(store).length === 0) {
+      localStorage.removeItem(GROUPAGE_DECISIONS_STORAGE_KEY);
+    } else {
+      localStorage.setItem(GROUPAGE_DECISIONS_STORAGE_KEY, JSON.stringify(store));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function parseSlotOffsetDays(
+  availableDate: string,
+  roToday: Temporal.PlainDate
+): number {
+  const rel = availableDate.match(/\+(\d+)\s*zile?/i);
+  if (rel) {
+    return Math.max(0, Math.min(7, Number(rel[1])));
+  }
+
+  const norm = availableDate
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  if (/\b(astazi|azi)\b/.test(norm)) return 0;
+  if (/\bpoimaine\b/.test(norm)) return 2;
+  if (/\bmaine\b/.test(norm)) return 1;
+
+  const dateMatch = norm.match(/\b(\d{1,2})\s+([a-z]{3,12})\b/);
+  if (dateMatch) {
+    const dayNum = Number(dateMatch[1]);
+    const monthNum = MONTH_TOKEN_MAP[dateMatch[2]];
+    if (monthNum && dayNum >= 1 && dayNum <= 31) {
+      let targetYear = roToday.year;
+      if (roToday.month >= 11 && monthNum <= 2) {
+        targetYear += 1;
+      } else if (roToday.month === 1 && monthNum === 12) {
+        targetYear -= 1;
+      }
+      try {
+        const candidate = Temporal.PlainDate.from({
+          year: targetYear,
+          month: monthNum,
+          day: dayNum,
+        });
+        const diffDays = roToday.until(candidate).days;
+        return Math.max(0, Math.min(7, diffDays));
+      } catch {
+        // invalid day-month combo, fall through
+      }
+    }
+  }
+
+  for (const [weekdayToken, dow] of Object.entries(WEEKDAY_TOKEN_MAP)) {
+    if (new RegExp(`\\b${weekdayToken}\\b`).test(norm)) {
+      return ((dow - roToday.dayOfWeek) + 7) % 7;
+    }
+  }
+
+  return 0;
+}
+
 interface SmartGroupageViewProps {
   trailers: TrailerUnit[];
   matches: SmartGroupageMatch[];
@@ -38,6 +219,7 @@ interface SmartGroupageViewProps {
   planningCards?: HourlyPlanningCard[];
   exchangeMatches?: SmartGroupageMatch[];
   isScanningExchanges?: boolean;
+  tenantId?: string;
   onScanExchanges?: () => void;
   onConfirmGroupageVariant?: (variant: GroupageCandidateVariant) => void;
   onApproveCargoTransfer?: (xfer: CargoTransferOpportunity) => void;
@@ -53,19 +235,52 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
   planningCards = [],
   exchangeMatches = [],
   isScanningExchanges = false,
+  tenantId,
   onScanExchanges,
   onConfirmGroupageVariant,
   onApproveCargoTransfer,
   onAcceptGroupageMatch,
   onNavigateToOffers,
 }) => {
+  const tenantKey = resolveGroupageTenantKey(tenantId);
+  const trailersEmptyOrReset =
+    trailers.length === 0 ||
+    trailers.every((t) => t.occupiedLdm === 0 && t.segments.length === 0);
+
   const [sourceFilter, setSourceFilter] = useState<string>('ALL');
-  const [acceptedMatchIds, setAcceptedMatchIds] = useState<string[]>([]);
+  const [acceptedMatchIds, setAcceptedMatchIds] = useState<string[]>(() =>
+    trailersEmptyOrReset ? [] : readStoredGroupageDecisions(tenantKey).acceptedMatchIds
+  );
   const [selectedOrderForComparison, setSelectedOrderForComparison] =
     useState<string>('CMD-951');
-  const [confirmedVariantId, setConfirmedVariantId] = useState<string | null>(null);
-  const [approvedTransferIds, setApprovedTransferIds] = useState<string[]>([]);
+  const [confirmedVariantId, setConfirmedVariantId] = useState<string | null>(() =>
+    trailersEmptyOrReset ? null : readStoredGroupageDecisions(tenantKey).confirmedVariantId
+  );
+  const [approvedTransferIds, setApprovedTransferIds] = useState<string[]>(() =>
+    trailersEmptyOrReset ? [] : readStoredGroupageDecisions(tenantKey).approvedTransferIds
+  );
   const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (trailersEmptyOrReset) {
+      setAcceptedMatchIds([]);
+      setConfirmedVariantId(null);
+      setApprovedTransferIds([]);
+      writeStoredGroupageDecisions(tenantKey, null);
+      return;
+    }
+    writeStoredGroupageDecisions(tenantKey, {
+      acceptedMatchIds,
+      confirmedVariantId,
+      approvedTransferIds,
+    });
+  }, [
+    trailersEmptyOrReset,
+    tenantKey,
+    acceptedMatchIds,
+    confirmedVariantId,
+    approvedTransferIds,
+  ]);
 
   const combinedMatches = useMemo(() => {
     const seen = new Set<string>();
@@ -80,10 +295,9 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
   }, [matches, exchangeMatches]);
 
   const isExchangeSource = (src: string) =>
-    src === 'Bursă (TimoCom / 123Cargo)' || src === 'Bursă (TimoCom / Trans.eu)';
+    src === 'Bursă (TimoCom / 123Cargo)';
 
-  const formatSourceLabel = (src: string) =>
-    src === 'Bursă (TimoCom / Trans.eu)' ? 'Bursă (TimoCom / 123Cargo)' : src;
+  const formatSourceLabel = (src: string) => src;
 
   const filteredMatches =
     sourceFilter === 'ALL'
@@ -172,15 +386,10 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
   );
 
   const [availHorizon, setAvailHorizon] = useState<number>(7);
-  // Suportă atât sloturi datate ('10 Nov') cât și sloturi dinamice relative ('+2 zile')
-  const DEMO_TODAY_DAY = 9;
-  const slotOffsetDays = (s: { availableDate: string }) => {
-    const rel = s.availableDate.match(/\+(\d+)\s*zile?/i);
-    if (rel) return Number(rel[1]);
-    const m = s.availableDate.match(/(\d{1,2})\s*Nov/i);
-    return m ? Number(m[1]) - DEMO_TODAY_DAY : 0;
-  };
-  const visibleSlots = mergedFutureSlots.filter((s) => slotOffsetDays(s) <= availHorizon);
+  const roToday = getRomaniaZonedNow().toPlainDate();
+  const visibleSlots = mergedFutureSlots.filter(
+    (s) => parseSlotOffsetDays(s.availableDate, roToday) <= availHorizon
+  );
   const slotState = (status: string) =>
     status.startsWith('Eliberată')
       ? { label: 'Simulat', bg: 'rgba(191,90,242,0.18)', color: '#BF5AF2' }
@@ -250,21 +459,28 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
             </h2>
           </div>
 
-          <div className="grid grid-cols-2 gap-1.5 w-full sm:w-auto sm:flex sm:flex-wrap sm:items-center sm:gap-2">
-            {comparisonOrderTabs.map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setSelectedOrderForComparison(tab.id)}
-                className={`min-w-0 px-2.5 sm:px-3.5 py-1.5 rounded-full text-[11px] sm:text-xs font-semibold truncate transition cursor-pointer ${
-                  selectedOrderForComparison === tab.id
-                    ? 'bg-[#0A84FF] text-white shadow-md'
-                    : 'bg-white/[0.06] text-white/70 hover:text-white'
-                }`}
-              >
-                <span className="sm:hidden">{tab.short}</span>
-                <span className="hidden sm:inline">{tab.full}</span>
-              </button>
-            ))}
+          <div
+            role="group"
+            aria-label="Selector comandă de comparat"
+            className="tps-segmented-control grid grid-cols-2 gap-1 w-full sm:w-auto sm:inline-flex sm:flex-wrap sm:items-center rounded-full border border-white/10"
+          >
+            {comparisonOrderTabs.map((tab) => {
+              const active = selectedOrderForComparison === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setSelectedOrderForComparison(tab.id)}
+                  className={`tps-segmented-item min-w-0 px-2.5 sm:px-3.5 py-1.5 rounded-full text-[11px] sm:text-xs font-semibold truncate cursor-pointer border border-transparent ${
+                    active ? 'text-white' : 'text-white/70 hover:text-white'
+                  }`}
+                >
+                  <span className="sm:hidden">{tab.short}</span>
+                  <span className="hidden sm:inline">{tab.full}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -379,7 +595,7 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
                   }`}
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  {isConfirmed ? 'Variantă Confirmată ' : 'Confirmă Varianta'}
+                  <span>{isConfirmed ? 'Variantă Confirmată' : 'Confirmă Varianta'}</span>
                 </button>
               </div>
             );
@@ -411,7 +627,11 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
             return (
               <div
                 key={xfer.id}
-                className="tahoe-card-inner rounded-[24px] p-4 sm:p-5 flex flex-col justify-between space-y-4"
+                className={`rounded-[24px] p-4 sm:p-5 flex flex-col justify-between space-y-4 transition ${
+                  isApproved
+                    ? 'tahoe-glass-elevated ring-1 ring-[#30D158]'
+                    : 'tahoe-card-inner'
+                }`}
               >
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
@@ -463,9 +683,10 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
                   <button
                     disabled={isApproved}
                     onClick={() => handleApproveCargoTransfer(xfer.id)}
-                    className="tahoe-btn-primary px-4 py-2 rounded-full text-xs disabled:opacity-40 cursor-pointer"
+                    className="tahoe-btn-primary px-4 py-2 rounded-full text-xs inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
                   >
-                    {isApproved ? 'Aprobat ' : 'Aprobă Transfer'}
+                    {isApproved && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+                    <span>{isApproved ? 'Aprobat' : 'Aprobă Transfer'}</span>
                   </button>
                 </div>
               </div>
@@ -478,7 +699,7 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
       <div className="tahoe-glass rounded-[28px] p-4 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-white/[0.08] pb-4">
           <h2 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-[#0A84FF]" />
+            <BtsLdmRulerIcon className="w-4 h-4 text-[#0A84FF]" />
             Sugestii de Marfă pentru Spațiul Liber ({trailersWithUnusedSpace.length} remorci)
           </h2>
 
@@ -494,28 +715,33 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
                 <span>{isScanningExchanges ? 'Se scanează...' : 'Scanează Burse'}</span>
               </button>
             )}
-            <div className="grid grid-cols-4 gap-1.5 w-full sm:w-auto sm:flex sm:items-center sm:gap-1.5 sm:overflow-x-auto no-scrollbar">
+            <div
+              role="group"
+              aria-label="Filtru sursă grupaje"
+              className="tps-segmented-control grid grid-cols-4 gap-1 w-full sm:w-auto sm:inline-flex sm:items-center sm:overflow-x-auto no-scrollbar rounded-full border border-white/10"
+            >
               {[
                 { id: 'ALL', label: `Toate (${combinedMatches.length})`, mobileLabel: `Toate (${combinedMatches.length})` },
                 { id: 'Comandă Internă', label: 'Interne', mobileLabel: 'Interne' },
                 { id: 'Client Recurent', label: 'Clienți Recurenți', mobileLabel: 'Recurenți' },
                 { id: 'Bursă (TimoCom / 123Cargo)', label: 'TimoCom / 123Cargo', mobileLabel: 'Burse' },
-              ].map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  aria-pressed={sourceFilter === tab.id}
-                  onClick={() => setSourceFilter(tab.id)}
-                  className={`min-w-0 w-full sm:w-auto min-h-[36px] sm:min-h-0 px-2 sm:px-3 py-1.5 rounded-full text-[11px] sm:text-xs font-semibold flex items-center justify-center whitespace-nowrap transition cursor-pointer border ${
-                    sourceFilter === tab.id
-                      ? 'bg-[#0A84FF] border-[#0A84FF] text-white'
-                      : 'bg-white/[0.06] border-transparent text-white/65 hover:text-white'
-                  }`}
-                >
-                  <span className="sm:hidden truncate">{tab.mobileLabel}</span>
-                  <span className="hidden sm:inline">{tab.label}</span>
-                </button>
-              ))}
+              ].map((tab) => {
+                const active = sourceFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setSourceFilter(tab.id)}
+                    className={`tps-segmented-item min-w-0 w-full sm:w-auto min-h-[34px] sm:min-h-0 px-2 sm:px-3 py-1 rounded-full text-[11px] sm:text-xs font-semibold flex items-center justify-center whitespace-nowrap border border-transparent cursor-pointer ${
+                      active ? 'text-white' : 'text-white/65 hover:text-white'
+                    }`}
+                  >
+                    <span className="sm:hidden truncate">{tab.mobileLabel}</span>
+                    <span className="hidden sm:inline">{tab.label}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -527,7 +753,11 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
             return (
               <div
                 key={m.id}
-                className="tahoe-card-inner rounded-[24px] p-4 sm:p-5 flex flex-col justify-between space-y-4"
+                className={`rounded-[24px] p-4 sm:p-5 flex flex-col justify-between space-y-4 transition ${
+                  isAccepted
+                    ? 'tahoe-glass-elevated ring-1 ring-[#30D158]'
+                    : 'tahoe-card-inner'
+                }`}
               >
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
@@ -585,7 +815,9 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
                   <button
                     disabled={isAccepted}
                     onClick={() => {
-                      setAcceptedMatchIds((prev) => [...prev, m.id]);
+                      setAcceptedMatchIds((prev) =>
+                        prev.includes(m.id) ? prev : [...prev, m.id]
+                      );
                       onAcceptGroupageMatch(m);
                       setToast(
                         `Grupajul "${m.clientName}" (${m.ldmRequired} LDM) a fost alocat pe ${m.targetTrailerId}!`
@@ -593,8 +825,8 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
                     }}
                     className="tahoe-btn-primary px-4 py-2 rounded-full text-xs flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
                   >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    {isAccepted ? 'Alocat ' : 'Alocă pe Remorcă'}
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{isAccepted ? 'Alocat' : 'Alocă pe Remorcă'}</span>
                   </button>
                 </div>
               </div>
@@ -618,22 +850,29 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
         </div>
 
         {/* Filtru orizont: 1 / 3 / 7 zile */}
-        <div className="flex flex-wrap items-center gap-2">
-          {[1, 3, 7].map((d) => (
-            <button
-              key={d}
-              type="button"
-              onClick={() => setAvailHorizon(d)}
-              className="px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer transition border"
-              style={
-                availHorizon === d
-                  ? { backgroundColor: '#0A84FF', color: '#ffffff', borderColor: '#0A84FF' }
-                  : { backgroundColor: 'rgba(255,255,255,0.06)', color: '#ffffff', borderColor: 'rgba(255,255,255,0.2)' }
-              }
-            >
-              {d === 1 ? '1 zi' : `${d} zile`}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div
+            role="group"
+            aria-label="Orizont disponibilități viitoare"
+            className="tps-segmented-control inline-flex items-center gap-1 rounded-full border border-white/10"
+          >
+            {[1, 3, 7].map((d) => {
+              const active = availHorizon === d;
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setAvailHorizon(d)}
+                  className={`tps-segmented-item px-3.5 py-1 rounded-full text-xs font-semibold cursor-pointer border border-transparent ${
+                    active ? 'text-white' : 'text-white/70 hover:text-white'
+                  }`}
+                >
+                  {d === 1 ? '1 zi' : `${d} zile`}
+                </button>
+              );
+            })}
+          </div>
           <span className="text-xs text-white/60">
             {visibleSlots.length} remorci disponibile · <strong className="text-[#30D158]">Confirmat</strong> = din planul confirmat · <strong className="text-[#FF9F0A]">Estimat</strong> = depinde de ETA la descărcare · <strong className="text-[#BF5AF2]">Simulat</strong> = depinde de un schimb încă neconfirmat
           </span>

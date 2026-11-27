@@ -4,7 +4,11 @@ import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 // @ts-expect-error shared Node ESM auth handler
-import { handleAuthApiRequest, resolveDefaultAuthDbPath } from './authServer.mjs'
+import {
+  authorizeActeFlotaRequest,
+  handleAuthApiRequest,
+  resolveDefaultAuthDbPath,
+} from './authServer.mjs'
 // @ts-expect-error shared Node ESM TMS engine handler
 import { handleTmsApiRequest } from './tmsServer.mjs'
 
@@ -158,26 +162,42 @@ function readJsonBody(
   maxBytes = 36 * 1024 * 1024
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
-    let rawBody = ''
-    let tooLarge = false
+    const chunks: Buffer[] = []
+    let totalBytes = 0
+    let settled = false
+    const fail = (err: Error & { statusCode?: number }) => {
+      if (settled) return
+      settled = true
+      reject(err)
+    }
     req.on('data', (chunk: Buffer) => {
-      rawBody += chunk.toString('utf8')
-      if (rawBody.length > maxBytes) {
-        tooLarge = true
-      }
-    })
-    req.on('end', () => {
-      if (tooLarge) {
-        reject(Object.assign(new Error('Fișierul depășește 25 MB.'), { statusCode: 413 }))
+      if (settled) return
+      totalBytes += chunk.length
+      if (totalBytes > maxBytes) {
+        chunks.length = 0
+        req.pause()
+        fail(Object.assign(new Error('Fișierul depășește 25 MB.'), { statusCode: 413 }))
+        setImmediate(() => {
+          if (!req.destroyed) req.destroy()
+        })
         return
       }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      if (settled) return
       try {
+        const rawBody = Buffer.concat(chunks).toString('utf8')
+        settled = true
         resolve(JSON.parse(rawBody || '{}') as Record<string, unknown>)
       } catch {
-        reject(Object.assign(new Error('Payload JSON invalid.'), { statusCode: 400 }))
+        fail(Object.assign(new Error('Payload JSON invalid.'), { statusCode: 400 }))
       }
     })
-    req.on('error', (err) => reject(err))
+    req.on('error', (err) => fail(err))
+    req.on('aborted', () => {
+      fail(Object.assign(new Error('Cererea a fost întreruptă.'), { statusCode: 400 }))
+    })
   })
 }
 
@@ -222,26 +242,64 @@ function acteFlotaSyncPlugin(): Plugin {
           return
         }
 
-        const reqUrl = (req.url || '').split('?')[0]
+        const rawUrl = req.url || '/'
+        const qIdx = rawUrl.indexOf('?')
+        const reqUrl = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl
+        const rawQuery = qIdx >= 0 ? rawUrl.slice(qIdx + 1) : ''
+        const queryParams = new URLSearchParams(rawQuery)
+        let decodedPath = reqUrl
+        try {
+          decodedPath = decodeURIComponent(reqUrl)
+        } catch {
+          decodedPath = reqUrl
+        }
 
-        if (req.method === 'GET' && reqUrl === '/acte-flota/index.json') {
+        if (
+          (req.method === 'GET' || req.method === 'HEAD') &&
+          (reqUrl === '/acte-flota/index.json' || decodedPath === '/acte-flota/index.json')
+        ) {
+          const auth = authorizeActeFlotaRequest(req, queryParams, authDbPath, {
+            requireWrite: false,
+          })
+          if (!auth.ok) {
+            sendJson(res, auth.status, { ok: false, error: auth.error })
+            return
+          }
           const { files, meta } = syncActeFlotaIndexFile(dirPath)
+          if (req.method === 'HEAD') {
+            res.statusCode = 200
+            res.setHeader('Content-Type', 'application/json; charset=utf-8')
+            res.setHeader('Cache-Control', 'no-store')
+            res.end()
+            return
+          }
           sendJson(res, 200, { files, meta })
           return
         }
 
         if (
-          (req.method === 'GET' || req.method === 'HEAD') &&
-          reqUrl.startsWith('/acte-flota/') &&
-          reqUrl !== '/acte-flota/index.json'
+          reqUrl === '/acte-flota' ||
+          reqUrl.startsWith('/acte-flota/') ||
+          decodedPath === '/acte-flota' ||
+          decodedPath.startsWith('/acte-flota/')
         ) {
-          let decodedName = ''
-          try {
-            decodedName = decodeURIComponent(reqUrl.slice('/acte-flota/'.length))
-          } catch {
-            decodedName = ''
+          const auth = authorizeActeFlotaRequest(req, queryParams, authDbPath, {
+            requireWrite: false,
+          })
+          if (!auth.ok) {
+            sendJson(res, auth.status, { ok: false, error: auth.error })
+            return
           }
-          const safeName = sanitizeSafeFileName(decodedName)
+          if (req.method !== 'GET' && req.method !== 'HEAD') {
+            sendJson(res, 405, { ok: false, error: 'Metodă HTTP nepermisă.' })
+            return
+          }
+          const rawTail = decodedPath.startsWith('/acte-flota/')
+            ? decodedPath.slice('/acte-flota/'.length)
+            : reqUrl.startsWith('/acte-flota/')
+              ? reqUrl.slice('/acte-flota/'.length)
+              : ''
+          const safeName = sanitizeSafeFileName(rawTail)
           if (safeName && isAllowedDocFileName(safeName)) {
             const filePath = path.resolve(dirPath, safeName)
             if (filePath.startsWith(dirPath + path.sep) && fs.existsSync(filePath)) {
@@ -269,9 +327,18 @@ function acteFlotaSyncPlugin(): Plugin {
               }
             }
           }
+          sendJson(res, 404, { ok: false, error: 'Documentul solicitat nu a fost găsit.' })
+          return
         }
 
         if (req.method === 'POST' && reqUrl === '/api/acte-flota/upload') {
+          const auth = authorizeActeFlotaRequest(req, queryParams, authDbPath, {
+            requireWrite: true,
+          })
+          if (!auth.ok) {
+            sendJson(res, auth.status, { ok: false, error: auth.error })
+            return
+          }
           void (async () => {
             try {
               const parsed = await readJsonBody(req)
@@ -379,6 +446,13 @@ function acteFlotaSyncPlugin(): Plugin {
         }
 
         if (req.method === 'POST' && reqUrl === '/api/acte-flota/update') {
+          const auth = authorizeActeFlotaRequest(req, queryParams, authDbPath, {
+            requireWrite: true,
+          })
+          if (!auth.ok) {
+            sendJson(res, auth.status, { ok: false, error: auth.error })
+            return
+          }
           void (async () => {
             try {
               const parsed = await readJsonBody(req, 2 * 1024 * 1024)
@@ -448,7 +522,11 @@ function acteFlotaSyncPlugin(): Plugin {
                 meta: synced.meta,
               })
             } catch (err) {
-              sendJson(res, 500, {
+              const code =
+                err && typeof err === 'object' && 'statusCode' in err
+                  ? Number((err as { statusCode?: number }).statusCode) || 500
+                  : 500
+              sendJson(res, code, {
                 ok: false,
                 error:
                   err instanceof Error
@@ -461,6 +539,13 @@ function acteFlotaSyncPlugin(): Plugin {
         }
 
         if (req.method === 'POST' && reqUrl === '/api/acte-flota/delete') {
+          const auth = authorizeActeFlotaRequest(req, queryParams, authDbPath, {
+            requireWrite: true,
+          })
+          if (!auth.ok) {
+            sendJson(res, auth.status, { ok: false, error: auth.error })
+            return
+          }
           void (async () => {
             try {
               const parsed = await readJsonBody(req, 512 * 1024)
@@ -490,7 +575,11 @@ function acteFlotaSyncPlugin(): Plugin {
                 meta: synced.meta,
               })
             } catch (err) {
-              sendJson(res, 500, {
+              const code =
+                err && typeof err === 'object' && 'statusCode' in err
+                  ? Number((err as { statusCode?: number }).statusCode) || 500
+                  : 500
+              sendJson(res, code, {
                 ok: false,
                 error:
                   err instanceof Error

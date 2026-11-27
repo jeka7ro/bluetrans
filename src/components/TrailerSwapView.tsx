@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   Repeat,
+  Check,
   CheckCircle2,
   MapPin,
   ShieldCheck,
@@ -110,7 +111,9 @@ interface TrailerSwapViewProps {
     scenario: TrailerSwapScenario,
     actionA: PostSwapAction,
     actionB: PostSwapAction,
-    meetingName: string
+    meetingName: string,
+    customDestA?: string,
+    customDestB?: string
   ) => void;
 }
 
@@ -148,6 +151,9 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
   const [customDestB, setCustomDestB] = useState<Record<string, string>>({});
   const [selectedMeetingIdx, setSelectedMeetingIdx] = useState<number>(0);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
+  const [destErrorSide, setDestErrorSide] = useState<'A' | 'B' | 'BOTH' | null>(null);
+  const customDestARef = useRef<HTMLInputElement | null>(null);
+  const customDestBRef = useRef<HTMLInputElement | null>(null);
 
   const activeScenario =
     scenarios.find((s) => s.id === activeScenarioId) || scenarios[0];
@@ -179,6 +185,44 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
       `Cargo Track AI a detectat ${discovered.length} ${discovered.length === 1 ? 'oportunitate nouă' : 'oportunități noi'} de schimb / releu tahograf!`
     );
   };
+
+  if (!activeScenario) {
+    return (
+      <div className="space-y-3">
+        <div className="tahoe-glass rounded-2xl px-4 py-3 flex items-center justify-between gap-3">
+          <div>
+            <h1 className="text-base sm:text-xl font-bold text-white tracking-tight">
+              Schimburi de remorci
+            </h1>
+            <p className="text-xs text-white/60">
+              Nu există scenarii active de schimb sau releu tahograf.
+            </p>
+          </div>
+          {trailers.length > 0 && (
+            <button
+              type="button"
+              onClick={handleScanLiveSwaps}
+              className="px-3 py-1.5 rounded-xl bg-[#0A84FF]/20 text-[#64D2FF] border border-[#0A84FF]/40 hover:bg-[#0A84FF]/30 font-bold text-xs cursor-pointer transition"
+            >
+              Scanează Flota
+            </button>
+          )}
+        </div>
+        {bannerMessage && (
+          <div className="tahoe-glass-elevated border border-[#0A84FF]/40 text-white px-4 py-2.5 rounded-full text-xs sm:text-sm flex items-center justify-between gap-3">
+            <span className="font-medium">{bannerMessage}</span>
+            <button
+              type="button"
+              onClick={() => setBannerMessage(null)}
+              className="px-3 py-1 rounded-full bg-white/10 text-xs text-[#64D2FF] font-bold shrink-0 cursor-pointer"
+            >
+              Închide
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   const handleToggleDriverConfirm = (tractorKey: 'tractorA' | 'tractorB') => {
     setBannerMessage(null);
@@ -224,6 +268,26 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
 
     const actA = tractorAActions[activeScenario.id] || activeScenario.tractorA.defaultPostAction;
     const actB = tractorBActions[activeScenario.id] || activeScenario.tractorB.defaultPostAction;
+    const trimmedDestA = customDestA[activeScenario.id]?.trim() || '';
+    const trimmedDestB = customDestB[activeScenario.id]?.trim() || '';
+    const missingDestA = actA === 'NEW_DESTINATION_EMPTY_OR_LOAD' && !trimmedDestA;
+    const missingDestB = actB === 'NEW_DESTINATION_EMPTY_OR_LOAD' && !trimmedDestB;
+
+    if (missingDestA || missingDestB) {
+      setDestErrorSide(missingDestA && missingDestB ? 'BOTH' : missingDestA ? 'A' : 'B');
+      setBannerMessage('Completează destinația nouă pentru tractorul selectat înainte de aprobare.');
+      if (missingDestA) {
+        customDestARef.current?.focus();
+      } else {
+        customDestBRef.current?.focus();
+      }
+      return;
+    }
+
+    setDestErrorSide(null);
+
+    const destAArg = actA === 'NEW_DESTINATION_EMPTY_OR_LOAD' ? trimmedDestA : undefined;
+    const destBArg = actB === 'NEW_DESTINATION_EMPTY_OR_LOAD' ? trimmedDestB : undefined;
 
     setScenarios((prev) =>
       prev.map((s) =>
@@ -232,7 +296,14 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
           : s
       )
     );
-    onExecuteSwap?.(activeScenario, actA, actB, currentMeetingName);
+    onExecuteSwap?.(
+      activeScenario,
+      actA,
+      actB,
+      currentMeetingName,
+      destAArg,
+      destBArg
+    );
 
     const plateA = extractPlate(activeScenario.tractorA.tractorId) || activeScenario.tractorA.tractorId;
     const plateB = extractPlate(activeScenario.tractorB.tractorId) || activeScenario.tractorB.tractorId;
@@ -242,7 +313,7 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
       POST_SWAP_OPTIONS.find((o) => o.value === actB)?.label || '';
 
     setBannerMessage(
-      `Schimb executat în Planning la ${getShortMeetingPlace(activeScenario)}: ${plateA} (${optALabel.toLowerCase()}) · ${plateB} (${optBLabel.toLowerCase()}).`
+      `Schimb executat în Planning la ${getShortMeetingPlace(activeScenario)}: ${plateA} (${optALabel.toLowerCase()}${destAArg ? ` → ${destAArg}` : ''}) · ${plateB} (${optBLabel.toLowerCase()}${destBArg ? ` → ${destBArg}` : ''}).`
     );
   };
 
@@ -261,6 +332,7 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
       )
     );
     setBannerMessage(null);
+    setDestErrorSide(null);
   };
 
   const plateTractorA =
@@ -271,6 +343,11 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
     extractPlate(activeScenario.tractorB.tractorId) ||
     activeScenario.tractorB.tractorId;
   const plateTrailerB = extractPlate(activeScenario.tractorB.currentTrailerId);
+
+  const selectedActA =
+    tractorAActions[activeScenario.id] || activeScenario.tractorA.defaultPostAction;
+  const selectedActB =
+    tractorBActions[activeScenario.id] || activeScenario.tractorB.defaultPostAction;
 
   const isReciprocal = activeScenario.scenarioType === 'RECIPROCAL_SWAP';
   const bothDriversConfirmed =
@@ -291,6 +368,44 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
       ? activeScenario.meetingPoint.waitWindowMinutes
       : activeScenario.meetingPoint.alternativePoints[selectedMeetingIdx - 1]
           ?.waitMin ?? activeScenario.meetingPoint.waitWindowMinutes;
+
+  const compatibilityBadges = [
+    {
+      key: 'fifthWheelHeightOk',
+      ok: activeScenario.compatibilityChecks.fifthWheelHeightOk,
+      okLabel: 'Cuplă 5th Wheel OK',
+      failLabel: 'Verifică înălțime cuplă',
+      kind: 'check' as const,
+    },
+    {
+      key: 'frigoPowerCableOk',
+      ok: activeScenario.compatibilityChecks.frigoPowerCableOk,
+      okLabel: 'Frigo & priză EBS OK',
+      failLabel: 'Verifică priză Frigo',
+      kind: 'check' as const,
+    },
+    {
+      key: 'tachoHoursLegalOk',
+      ok: activeScenario.compatibilityChecks.tachoHoursLegalOk,
+      okLabel: 'Tahograf CE 561 OK',
+      failLabel: 'Atenție ore tahograf',
+      kind: 'shield' as const,
+    },
+    {
+      key: 'deliverySlaSaved',
+      ok: activeScenario.compatibilityChecks.deliverySlaSaved,
+      okLabel: 'SLA Livrare Salvat',
+      failLabel: 'Risc întârziere SLA',
+      kind: 'check' as const,
+    },
+    {
+      key: 'cargoTrackLiveSync',
+      ok: activeScenario.compatibilityChecks.cargoTrackLiveSync,
+      okLabel: 'CargoTrack Live Sync',
+      failLabel: 'CargoTrack Offline',
+      kind: 'shield' as const,
+    },
+  ];
 
   return (
     <div className="space-y-2.5 sm:space-y-3.5">
@@ -332,10 +447,18 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
 
       {/* Feedback Banner */}
       {bannerMessage && (
-        <div className="tahoe-glass-elevated border border-[#0A84FF]/40 text-white px-4 py-2.5 rounded-full text-xs sm:text-sm flex items-center justify-between gap-3">
+        <div
+          className={`tahoe-glass-elevated border text-white px-4 py-2.5 rounded-full text-xs sm:text-sm flex items-center justify-between gap-3 ${
+            destErrorSide ? 'border-[#FF453A]/60' : 'border-[#0A84FF]/40'
+          }`}
+        >
           <span className="font-medium">{bannerMessage}</span>
           <button
-            onClick={() => setBannerMessage(null)}
+            type="button"
+            onClick={() => {
+              setBannerMessage(null);
+              setDestErrorSide(null);
+            }}
             className="px-3 py-1 rounded-full bg-white/10 text-xs text-[#64D2FF] font-bold shrink-0 cursor-pointer"
           >
             Închide
@@ -363,6 +486,7 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
                 setActiveScenarioId(s.id);
                 setSelectedMeetingIdx(0);
                 setBannerMessage(null);
+                setDestErrorSide(null);
               }}
               className={`text-left p-3.5 rounded-2xl transition cursor-pointer flex flex-col justify-between gap-2 ${
                 isSelected
@@ -372,7 +496,7 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
             >
               <div className="flex items-center justify-between gap-1.5">
                 <span
-                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold whitespace-nowrap ${
+                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold whitespace-nowrap inline-flex items-center gap-1 ${
                     sApproved
                       ? 'bg-[#30D158]/20 text-[#30D158]'
                       : sReady
@@ -380,11 +504,16 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
                       : 'bg-[#FF9F0A]/20 text-[#FF9F0A]'
                   }`}
                 >
-                  {sApproved
-                    ? '✓ Aprobat'
-                    : sReady
-                    ? 'Gata de aprobat'
-                    : 'Confirmă șoferul'}
+                  {sApproved ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Aprobat</span>
+                    </>
+                  ) : sReady ? (
+                    <span>Gata de aprobat</span>
+                  ) : (
+                    <span>Confirmă șoferul</span>
+                  )}
                 </span>
                 <span className="text-[11px] tabular-nums font-extrabold text-[#30D158] whitespace-nowrap">
                   +{s.financialImpact.savedHours}h · +{s.financialImpact.netBenefitEur} €
@@ -420,14 +549,25 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
               <h2 className="text-base sm:text-lg font-bold text-white">
                 {getPlainScenarioTitle(activeScenario)} — {getShortMeetingPlace(activeScenario)}
               </h2>
-              <span className="px-2.5 py-0.5 rounded-full bg-[#30D158]/15 text-[#30D158] text-[11px] font-semibold inline-flex items-center gap-1">
-                <ShieldCheck className="w-3.5 h-3.5" />
-                Tahograf OK
-              </span>
-              <span className="px-2.5 py-0.5 rounded-full bg-[#0A84FF]/15 text-[#64D2FF] text-[11px] font-semibold inline-flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                Frigo & cuplă OK
-              </span>
+              {compatibilityBadges.map((chk) => (
+                <span
+                  key={chk.key}
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 ${
+                    chk.ok
+                      ? 'bg-[#30D158]/15 text-[#30D158]'
+                      : 'bg-[#FF453A]/15 text-[#FF453A]'
+                  }`}
+                >
+                  {!chk.ok ? (
+                    <AlertCircle className="w-3.5 h-3.5" />
+                  ) : chk.kind === 'shield' ? (
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                  )}
+                  {chk.ok ? chk.okLabel : chk.failLabel}
+                </span>
+              ))}
             </div>
             <p className="text-xs sm:text-[13px] text-white/70">
               {getOneLineExplanation(activeScenario)}
@@ -457,10 +597,15 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
                       : 'bg-[#FF9F0A]/20 text-[#FF9F0A] border border-[#FF9F0A]/40'
                   }`}
                 >
-                  <UserCheck className="w-3.5 h-3.5" />
-                  {activeScenario.tractorA.driverConfirmed
-                    ? '✓ Șofer confirmat'
-                    : 'Confirmă cu șoferul'}
+                  <UserCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  {activeScenario.tractorA.driverConfirmed ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Șofer confirmat</span>
+                    </>
+                  ) : (
+                    <span>Confirmă cu șoferul</span>
+                  )}
                 </button>
               </div>
 
@@ -504,16 +649,14 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
                 Ce face {plateTractorA} după schimb?
               </label>
               <select
-                value={
-                  tractorAActions[activeScenario.id] ||
-                  activeScenario.tractorA.defaultPostAction
-                }
-                onChange={(e) =>
+                value={selectedActA}
+                onChange={(e) => {
+                  setDestErrorSide(null);
                   setTractorAActions((prev) => ({
                     ...prev,
                     [activeScenario.id]: e.target.value as PostSwapAction,
-                  }))
-                }
+                  }));
+                }}
                 className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-xs text-white font-semibold border border-white/15 focus:outline-none focus:border-[#0A84FF]"
               >
                 {POST_SWAP_OPTIONS.map((opt) => (
@@ -523,20 +666,27 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
                 ))}
               </select>
 
-              {(tractorAActions[activeScenario.id] ||
-                activeScenario.tractorA.defaultPostAction) ===
-                'NEW_DESTINATION_EMPTY_OR_LOAD' && (
+              {selectedActA === 'NEW_DESTINATION_EMPTY_OR_LOAD' && (
                 <input
+                  ref={customDestARef}
                   type="text"
                   value={customDestA[activeScenario.id] || ''}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    if (destErrorSide === 'A' || destErrorSide === 'BOTH') {
+                      setDestErrorSide(destErrorSide === 'BOTH' ? 'B' : null);
+                    }
                     setCustomDestA((prev) => ({
                       ...prev,
                       [activeScenario.id]: e.target.value,
-                    }))
-                  }
+                    }));
+                  }}
+                  aria-invalid={destErrorSide === 'A' || destErrorSide === 'BOTH'}
                   placeholder="Scrie destinația nouă..."
-                  className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-xs text-white border border-white/15"
+                  className={`w-full tahoe-card-inner rounded-xl px-3 py-2 text-xs text-white border focus:outline-none ${
+                    destErrorSide === 'A' || destErrorSide === 'BOTH'
+                      ? 'border-[#FF453A] ring-2 ring-[#FF453A]/35'
+                      : 'border-white/15 focus:border-[#0A84FF]'
+                  }`}
                 />
               )}
 
@@ -624,6 +774,38 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
                       </span>
                     </div>
                   </div>
+                ) : activeScenario.scenarioType === 'DOUBLE_CREW_RELAY' ? (
+                  <div className="space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="font-bold text-white">{plateTractorA}</span>
+                      <span className="text-white/75 font-semibold text-right">
+                        decuplează {plateTrailerA || 'remorca'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="font-bold text-white">
+                        {plateTractorB}{' '}
+                        <span className="text-[#64D2FF] font-semibold">(Echipaj 2 șoferi)</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[#30D158] font-bold text-right">
+                        preia <ArrowRight className="w-3 h-3 shrink-0" /> {plateTrailerA || 'remorca'} direct
+                      </span>
+                    </div>
+                    <div className="pt-1.5 border-t border-white/[0.06] text-[11px] flex items-center justify-between gap-1.5">
+                      <span className="text-white/55">
+                        {plateTrailerB ? `Remorca ${plateTrailerB}:` : 'Unitate releu:'}
+                      </span>
+                      <span className="text-[#64D2FF] font-semibold text-right">
+                        {plateTrailerB
+                          ? selectedActA === 'ORADEA_BASE'
+                            ? `preluată de ${plateTractorA} spre Oradea`
+                            : selectedActA === 'NEW_DESTINATION_EMPTY_OR_LOAD'
+                              ? `preluată de ${plateTractorA} (${customDestA[activeScenario.id]?.trim() || 'destinație nouă'})`
+                              : `rămâne securizată în hub / preluată de ${plateTractorA}`
+                          : `${plateTractorB} vine solo fără remorcă secundară`}
+                      </span>
+                    </div>
+                  </div>
                 ) : (
                   <div className="space-y-1.5 text-xs">
                     <div className="flex items-center justify-between gap-1.5">
@@ -708,10 +890,15 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
                       : 'bg-[#FF9F0A]/20 text-[#FF9F0A] border border-[#FF9F0A]/40'
                   }`}
                 >
-                  <UserCheck className="w-3.5 h-3.5" />
-                  {activeScenario.tractorB.driverConfirmed
-                    ? '✓ Șofer confirmat'
-                    : 'Confirmă cu șoferul'}
+                  <UserCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  {activeScenario.tractorB.driverConfirmed ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Șofer confirmat</span>
+                    </>
+                  ) : (
+                    <span>Confirmă cu șoferul</span>
+                  )}
                 </button>
               </div>
 
@@ -760,16 +947,14 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
                 Ce face {plateTractorB} după schimb?
               </label>
               <select
-                value={
-                  tractorBActions[activeScenario.id] ||
-                  activeScenario.tractorB.defaultPostAction
-                }
-                onChange={(e) =>
+                value={selectedActB}
+                onChange={(e) => {
+                  setDestErrorSide(null);
                   setTractorBActions((prev) => ({
                     ...prev,
                     [activeScenario.id]: e.target.value as PostSwapAction,
-                  }))
-                }
+                  }));
+                }}
                 className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-xs text-white font-semibold border border-white/15 focus:outline-none focus:border-[#30D158]"
               >
                 {POST_SWAP_OPTIONS.map((opt) => (
@@ -779,20 +964,27 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
                 ))}
               </select>
 
-              {(tractorBActions[activeScenario.id] ||
-                activeScenario.tractorB.defaultPostAction) ===
-                'NEW_DESTINATION_EMPTY_OR_LOAD' && (
+              {selectedActB === 'NEW_DESTINATION_EMPTY_OR_LOAD' && (
                 <input
+                  ref={customDestBRef}
                   type="text"
                   value={customDestB[activeScenario.id] || ''}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    if (destErrorSide === 'B' || destErrorSide === 'BOTH') {
+                      setDestErrorSide(destErrorSide === 'BOTH' ? 'A' : null);
+                    }
                     setCustomDestB((prev) => ({
                       ...prev,
                       [activeScenario.id]: e.target.value,
-                    }))
-                  }
+                    }));
+                  }}
+                  aria-invalid={destErrorSide === 'B' || destErrorSide === 'BOTH'}
                   placeholder="Scrie destinația nouă..."
-                  className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-xs text-white border border-white/15"
+                  className={`w-full tahoe-card-inner rounded-xl px-3 py-2 text-xs text-white border focus:outline-none ${
+                    destErrorSide === 'B' || destErrorSide === 'BOTH'
+                      ? 'border-[#FF453A] ring-2 ring-[#FF453A]/35'
+                      : 'border-white/15 focus:border-[#30D158]'
+                  }`}
                 />
               )}
 

@@ -7,6 +7,7 @@ import {
   FileCheck2,
   MapPin,
   Navigation,
+  Package,
   Printer,
   Radio,
   Receipt,
@@ -14,6 +15,7 @@ import {
   ThermometerSnowflake,
   X,
 } from 'lucide-react';
+import { EuroRoPlate } from './EuroRoPlate';
 import { TrailerUnit } from '../data/mockData';
 import type { HourlyPlanningCard } from './Planning7DaysView';
 import { EuropeLiveMap } from './EuropeLiveMap';
@@ -29,6 +31,19 @@ import {
   getPlanningWeekMeta,
   getRomaniaZonedNow,
 } from '../utils/romaniaTime';
+
+type AssignedCardWithMeta = HourlyPlanningCard & {
+  palletType?: 'Europallet' | 'Blokpallet' | 'CC TAG 6' | 'Eenmalige';
+  colli?: number;
+  tempMin?: number;
+  tempMax?: number;
+  stackable?: boolean;
+  palletExchange?: boolean;
+  loadingRef?: string;
+  deliveryRef?: string;
+  crossingInfo?: string;
+  subcontractorInfo?: string;
+};
 
 interface DriverAssignedTripModalProps {
   card: HourlyPlanningCard | null;
@@ -50,17 +65,7 @@ const WEEK_LABELS_FALLBACK = [
 ];
 
 function renderCompactEuroPlate(plate: string) {
-  return (
-    <span className="euro-ro-plate inline-flex items-stretch rounded-md overflow-hidden border border-slate-300/80 shadow-xs text-[11px] font-black leading-none shrink-0">
-      <span className="bg-[#003399] text-white px-1 py-0.5 flex flex-col items-center justify-center text-[7px] font-extrabold leading-none">
-        <span className="euro-ro-plate-star text-[#FFCC00] leading-none">★</span>
-        <span className="leading-none mt-0.5">RO</span>
-      </span>
-      <span className="euro-ro-plate-num bg-white text-slate-950 px-1.5 py-0.5 tracking-wide flex items-center">
-        {plate}
-      </span>
-    </span>
-  );
+  return <EuroRoPlate plate={plate} size="md" />;
 }
 
 export const DriverAssignedTripModal: React.FC<DriverAssignedTripModalProps> = ({
@@ -87,6 +92,32 @@ export const DriverAssignedTripModal: React.FC<DriverAssignedTripModalProps> = (
   }, [card, onClose]);
 
   if (!card) return null;
+
+  const extCard = card as AssignedCardWithMeta;
+  const formatTemp = (t: number) => `${t > 0 ? `+${t}` : t}°C`;
+  const tempDisplayLabel =
+    typeof extCard.tempMin === 'number' && typeof extCard.tempMax === 'number'
+      ? `${formatTemp(extCard.tempMin)} ... ${formatTemp(extCard.tempMax)}`
+      : typeof extCard.tempMin === 'number'
+        ? formatTemp(extCard.tempMin)
+        : typeof extCard.tempMax === 'number'
+          ? formatTemp(extCard.tempMax)
+          : formatTemp(card.tempCelsius);
+  const hasExactPallets =
+    typeof card.pallets === 'number' && Number.isFinite(card.pallets) && card.pallets > 0;
+  const exactPalletsCount = hasExactPallets ? Math.round(card.pallets!) : null;
+  const palletTypeLabel = extCard.palletType || 'Europallet';
+  const colliCount =
+    typeof extCard.colli === 'number' && Number.isFinite(extCard.colli) && extCard.colli > 0
+      ? Math.round(extCard.colli)
+      : null;
+  const pickupAddress = card.pickupAddress?.trim();
+  const deliveryAddress = card.deliveryAddress?.trim();
+  const clientRef = card.clientRef?.trim();
+  const loadingRef = extCard.loadingRef?.trim();
+  const deliveryRef = extCard.deliveryRef?.trim();
+  const crossingInfo = extCard.crossingInfo?.trim();
+  const subcontractorInfo = extCard.subcontractorInfo?.trim();
 
   const roNow = getRomaniaZonedNow();
   const detailMapTrip = buildSingleCardMapTrip(card, trailers, roNow);
@@ -210,8 +241,17 @@ export const DriverAssignedTripModal: React.FC<DriverAssignedTripModalProps> = (
             <div className="text-xs sm:text-base font-extrabold text-[#FF9F0A] tabular-nums mt-0.5 whitespace-nowrap">
               {card.weightTons.toFixed(1)} T
             </div>
-            <div className="hidden sm:block text-[10.5px] text-white/70 truncate" title={card.cargoSpec}>
-              {card.cargoSpec}
+            <div
+              className="hidden sm:block text-[10.5px] text-white/70 truncate"
+              title={
+                exactPalletsCount
+                  ? `${exactPalletsCount} ${palletTypeLabel}${colliCount ? ` · ${colliCount} colli` : ''} · ${card.cargoSpec}`
+                  : card.cargoSpec
+              }
+            >
+              {exactPalletsCount
+                ? `${exactPalletsCount} ${palletTypeLabel}${colliCount ? ` · ${colliCount} colli` : ''}`
+                : card.cargoSpec}
             </div>
           </div>
 
@@ -222,9 +262,7 @@ export const DriverAssignedTripModal: React.FC<DriverAssignedTripModalProps> = (
             </div>
             <div className="text-xs sm:text-base font-extrabold text-white tabular-nums mt-0.5 flex items-center justify-center sm:justify-start gap-0.5 sm:gap-1 whitespace-nowrap">
               <ThermometerSnowflake className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#64D2FF] shrink-0" />
-              <span>
-                {card.tempCelsius > 0 ? `+${card.tempCelsius}` : card.tempCelsius}°C
-              </span>
+              <span>{tempDisplayLabel}</span>
             </div>
             <div className="hidden sm:block text-[10px] text-white/60">
               Distanță traseu: {card.kmDist || `${detailMapTrip.routeDef.totalTechKm} km`}
@@ -240,8 +278,84 @@ export const DriverAssignedTripModal: React.FC<DriverAssignedTripModalProps> = (
               <FileCheck2 className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 hidden sm:inline" />
               <span className="truncate">{cmrStatusLabel}</span>
             </div>
-            <div className="hidden sm:block text-[10.5px] text-white/55 mt-0.5">
-              Ref: {card.linkedLoadId || card.id.toUpperCase()}
+            <div className="hidden sm:block text-[10.5px] text-white/55 mt-0.5 truncate">
+              Ref: {clientRef || card.linkedLoadId || card.id.toUpperCase()}
+            </div>
+          </div>
+        </div>
+
+        {/* Operational Laadlijst / Loslijst & Cargo Handling Badges (ZERO commercial prices) */}
+        <div className="tahoe-card-inner rounded-2xl p-2.5 sm:p-3 border border-white/10 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[10.5px] font-extrabold uppercase tracking-wider text-[#64D2FF] flex items-center gap-1.5">
+              <Package className="w-3.5 h-3.5 shrink-0" />
+              <span>Detalii Încărcare / Descărcare &amp; Marfă</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-bold">
+              {exactPalletsCount !== null && (
+                <span className="px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-white tabular-nums">
+                  {exactPalletsCount} {palletTypeLabel}
+                </span>
+              )}
+              {colliCount !== null && (
+                <span className="px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-white/85 tabular-nums">
+                  {colliCount} colli
+                </span>
+              )}
+              <span
+                className={`px-2 py-0.5 rounded-full border ${
+                  extCard.stackable === false
+                    ? 'bg-amber-500/15 border-amber-400/35 text-amber-300'
+                    : 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+                }`}
+              >
+                {extCard.stackable === false ? 'Nestivuibil' : 'Stivuibil'}
+              </span>
+              {typeof extCard.palletExchange === 'boolean' && (
+                <span className="px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-white/85">
+                  Schimb paleți: {extCard.palletExchange ? 'DA' : 'NU'}
+                </span>
+              )}
+              {crossingInfo && (
+                <span className="px-2 py-0.5 rounded-full bg-[#0A84FF]/15 border border-[#0A84FF]/35 text-[#64D2FF]">
+                  Crossing: {crossingInfo}
+                </span>
+              )}
+              {subcontractorInfo && (
+                <span className="px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-white/80">
+                  Subcontractor: {subcontractorInfo}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+            <div className="rounded-xl bg-white/[0.04] border border-white/10 px-2.5 py-2 space-y-0.5">
+              <div className="text-[10px] font-extrabold uppercase text-emerald-300">
+                Încărcare · {originCity}
+              </div>
+              <div className="text-white/90 font-semibold">
+                {pickupAddress || `Punct încărcare ${originCity}`}
+              </div>
+              {(loadingRef || clientRef) && (
+                <div className="text-[10.5px] text-white/60 tabular-nums">
+                  Ref: {loadingRef || clientRef}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl bg-white/[0.04] border border-white/10 px-2.5 py-2 space-y-0.5">
+              <div className="text-[10px] font-extrabold uppercase text-[#64D2FF]">
+                Descărcare · {destCity}
+              </div>
+              <div className="text-white/90 font-semibold">
+                {deliveryAddress || `Destinație ${destCity}`}
+              </div>
+              {(deliveryRef || clientRef) && (
+                <div className="text-[10.5px] text-white/60 tabular-nums">
+                  Ref: {deliveryRef || clientRef}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -362,39 +476,29 @@ export const DriverAssignedTripModal: React.FC<DriverAssignedTripModalProps> = (
         </div>
 
         {/* Footer Actions — CMR only (NO Factură!) + Expense Shortcut */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-white/15">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onOpenCmrOnly(card, detailTrailer, detailTractorPlate)}
-              className="px-4 py-2 rounded-full bg-[#0A84FF]/15 hover:bg-[#0A84FF]/25 border border-[#0A84FF]/40 text-[#64D2FF] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Vezi / Printează CMR</span>
-            </button>
-
-            {onQuickAddExpenseForTrip && (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onQuickAddExpenseForTrip(card);
-                }}
-                className="px-4 py-2 rounded-full bg-[#FF9F0A]/15 hover:bg-[#FF9F0A]/25 border border-[#FF9F0A]/40 text-[#FF9F0A] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Receipt className="w-3.5 h-3.5" />
-                <span>Atașează Bon / Cheltuială Cursă</span>
-              </button>
-            )}
-          </div>
-
+        <div className="flex flex-wrap items-center justify-start gap-2.5 pt-2 border-t border-white/15">
           <button
             type="button"
-            onClick={onClose}
-            className="px-4 py-2 rounded-full tahoe-btn-secondary text-xs font-bold text-white cursor-pointer"
+            onClick={() => onOpenCmrOnly(card, detailTrailer, detailTractorPlate)}
+            className="px-4 py-2 rounded-full bg-[#0A84FF]/15 hover:bg-[#0A84FF]/25 border border-[#0A84FF]/40 text-[#64D2FF] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
           >
-            Închide
+            <Printer className="w-3.5 h-3.5" />
+            <span>Vezi / Printează CMR</span>
           </button>
+
+          {onQuickAddExpenseForTrip && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onQuickAddExpenseForTrip(card);
+              }}
+              className="px-4 py-2 rounded-full bg-[#FF9F0A]/15 hover:bg-[#FF9F0A]/25 border border-[#FF9F0A]/40 text-[#FF9F0A] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Receipt className="w-3.5 h-3.5" />
+              <span>Atașează Bon / Cheltuială Cursă</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

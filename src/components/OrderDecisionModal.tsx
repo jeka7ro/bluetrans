@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { X, MapPin } from 'lucide-react';
+import { BtsAlertShieldIcon } from './BlueTransIcons';
 import type { CargoOrder, TrailerUnit } from '../data/mockData';
 import {
   rankTrailersForOrder,
@@ -88,6 +89,9 @@ export const OrderDecisionModal: React.FC<OrderDecisionModalProps> = ({
       className="modal-backdrop-lock fixed inset-0 z-[9999] bg-black/65 backdrop-blur-md flex items-center justify-center p-3 sm:p-4"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="order-decision-modal-title"
         onClick={(e) => e.stopPropagation()}
         className="tahoe-glass-elevated rounded-[28px] w-full max-w-3xl max-h-[92vh] overflow-y-auto p-4 sm:p-6 space-y-4 shadow-2xl border border-white/20"
       >
@@ -97,7 +101,7 @@ export const OrderDecisionModal: React.FC<OrderDecisionModalProps> = ({
             <div className="text-[11px] font-bold uppercase tracking-wider text-[#64D2FF]">
               Unde pun comanda?
             </div>
-            <h2 className="text-lg sm:text-xl font-extrabold text-white truncate">
+            <h2 id="order-decision-modal-title" className="text-lg sm:text-xl font-extrabold text-white truncate">
               {order.client}
             </h2>
             <div className="mt-0.5 text-xs sm:text-sm text-white/75 flex flex-wrap items-center gap-x-3 gap-y-0.5">
@@ -114,7 +118,7 @@ export const OrderDecisionModal: React.FC<OrderDecisionModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="w-9 h-9 rounded-full tahoe-card-inner border border-white/15 flex items-center justify-center text-white cursor-pointer shrink-0"
+            className="tps-modal-close"
             aria-label="Închide"
           >
             <X className="w-4 h-4" />
@@ -145,8 +149,8 @@ export const OrderDecisionModal: React.FC<OrderDecisionModalProps> = ({
             return (
               <div
                 key={ev.trailerId}
-                className="tahoe-card-inner rounded-2xl border p-3.5 sm:p-4 space-y-3"
-                style={{ borderColor: idx === 0 ? '#22c55e' : 'rgba(255,255,255,0.15)' }}
+                className="tahoe-card-inner rounded-2xl border border-white/15 p-3.5 sm:p-4 space-y-3"
+                style={idx === 0 ? { borderColor: '#22c55e' } : undefined}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -194,7 +198,10 @@ export const OrderDecisionModal: React.FC<OrderDecisionModalProps> = ({
                     className="ldm-warning-box rounded-xl px-3 py-2 text-[11.5px] font-semibold space-y-0.5"
                   >
                     {ev.warnings.map((w) => (
-                      <div key={w}>⚠ {w}</div>
+                      <div key={w} className="flex items-start gap-1.5">
+                        <BtsAlertShieldIcon className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span>{w}</span>
+                      </div>
                     ))}
                   </div>
                 )}

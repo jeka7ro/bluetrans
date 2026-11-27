@@ -1,5 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { Package, Mail, AlertTriangle, Truck, MapPin, Check, X, ChevronRight } from 'lucide-react';
+import { AlertTriangle, MapPin, Check, X, ChevronRight } from 'lucide-react';
+import {
+  BtsAlertShieldIcon,
+  BtsCommsIcon,
+  BtsFrigoCargoIcon,
+  BtsLdmRulerIcon,
+} from './BlueTransIcons';
 import type { CargoOrder, ClientShipmentProposal, TrailerUnit } from '../data/mockData';
 import { rankTrailersForOrder } from '../data/ldmEngine';
 import { OrderDecisionModal } from './OrderDecisionModal';
@@ -42,16 +48,18 @@ const SectionTitle: React.FC<{
   <div className="flex items-center justify-between gap-2 mb-3">
     <div className="flex items-center gap-2 min-w-0">
       <span
-        className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
-        style={{ background: `${tone}22`, color: tone }}
+        aria-hidden="true"
+        className="w-7 h-7 rounded-xl bg-white/[0.06] border border-white/10 text-white/75 flex items-center justify-center shrink-0"
       >
         {icon}
       </span>
-      <h2 className="text-sm font-extrabold text-white tracking-tight uppercase">{title}</h2>
       <span
-        className="px-2 py-0.5 rounded-full text-[11px] font-extrabold"
-        style={{ background: `${tone}22`, color: tone }}
-      >
+        aria-hidden="true"
+        className="w-2 h-2 rounded-full shrink-0"
+        style={{ backgroundColor: tone }}
+      />
+      <h2 className="text-sm font-extrabold text-white tracking-tight uppercase">{title}</h2>
+      <span className="px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-[11px] font-extrabold text-white/85 tabular-nums">
         {count}
       </span>
     </div>
@@ -167,6 +175,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
               n: unassignedOrders.length,
               t: 'de plasat',
               c: '#0A84FF',
+              numClass: 'text-[#0A84FF]',
               hint: 'Deschide alocarea comenzilor de plasat (Comenzi & curse)',
               onClick: () => onNavigate('orders-unassigned'),
             },
@@ -174,6 +183,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
               n: pendingProposals.length,
               t: 'de răspuns',
               c: '#FF9F0A',
+              numClass: 'text-[#FF9F0A]',
               hint: 'Deschide Oferte clienți (oferte de răspuns)',
               onClick: () => onNavigate('offers'),
             },
@@ -181,6 +191,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
               n: problemsCount,
               t: 'probleme',
               c: '#FF453A',
+              numClass: 'text-[#FF453A]',
               hint: 'Deschide alertele din Flotă (acte expirate / curând scadente)',
               onClick: () =>
                 onNavigate(
@@ -196,26 +207,28 @@ export const TodayView: React.FC<TodayViewProps> = ({
               onClick={c.onClick}
               title={c.hint}
               aria-label={`${c.n} ${c.t} — ${c.hint}`}
-              className="today-kpi-shortcut tahoe-card-inner rounded-2xl px-2 sm:px-4 py-1.5 sm:py-2 text-center sm:min-w-[96px] cursor-pointer select-none group"
+              className="today-kpi-shortcut tahoe-card-inner rounded-2xl px-2 sm:px-4 py-2 text-center sm:min-w-[100px] border border-white/12 cursor-pointer select-none group"
               style={
                 {
-                  borderTop: `3px solid ${c.c}`,
                   '--kpi-accent': c.c,
                 } as React.CSSProperties
               }
             >
               <div
-                className="text-xl sm:text-2xl font-extrabold leading-none tabular-nums"
-                style={{ color: c.c }}
+                className={`text-xl sm:text-2xl font-extrabold leading-none tabular-nums ${c.numClass}`}
               >
                 {c.n}
               </div>
-              <div className="text-[10.5px] sm:text-[11px] font-semibold text-white/65 mt-1 inline-flex items-center justify-center gap-0.5 whitespace-nowrap">
+              <div className="text-[10.5px] sm:text-[11px] font-semibold text-white/70 mt-1.5 inline-flex items-center justify-center gap-1 whitespace-nowrap">
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                  style={{ backgroundColor: c.c }}
+                />
                 <span>{c.t}</span>
                 <ChevronRight
                   aria-hidden="true"
-                  className="w-3 h-3 opacity-55 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all shrink-0"
-                  style={{ color: c.c }}
+                  className="w-3 h-3 text-white/45 group-hover:text-white/80 group-hover:translate-x-0.5 transition-all shrink-0"
                 />
               </div>
             </button>
@@ -227,7 +240,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
         {/* 1. DE PLASAT */}
         <section className="tahoe-glass rounded-[28px] p-4 sm:p-5">
           <SectionTitle
-            icon={<Package className="w-4 h-4" />}
+            icon={<BtsLdmRulerIcon className="w-[18px] h-[18px]" />}
             title="De plasat"
             count={unassignedOrders.length}
             tone="#0A84FF"
@@ -291,7 +304,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
         {/* 2. DE RĂSPUNS */}
         <section className="tahoe-glass rounded-[28px] p-4 sm:p-5">
           <SectionTitle
-            icon={<Mail className="w-4 h-4" />}
+            icon={<BtsCommsIcon className="w-[18px] h-[18px]" />}
             title="De răspuns"
             count={pendingProposals.length}
             tone="#FF9F0A"
@@ -387,7 +400,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
         {/* 3. PROBLEME */}
         <section className="xl:col-span-2 tahoe-glass rounded-[28px] p-4 sm:p-5">
           <SectionTitle
-            icon={<AlertTriangle className="w-4 h-4" />}
+            icon={<BtsAlertShieldIcon className="w-[18px] h-[18px]" />}
             title="Probleme"
             count={problemsCount}
             tone="#FF453A"
@@ -472,10 +485,10 @@ export const TodayView: React.FC<TodayViewProps> = ({
       {/* FLOTA AZI */}
       <section className="xl:col-span-2 tahoe-glass rounded-[28px] p-4 sm:p-5">
         <SectionTitle
-          icon={<Truck className="w-4 h-4" />}
+          icon={<BtsFrigoCargoIcon className="w-[18px] h-[18px]" />}
           title="Flota azi"
           count={realFleet.trailers.length}
-          tone="#64D2FF"
+          tone="#0A84FF"
         />
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-white/80">
           <span>

@@ -1,45 +1,41 @@
 export const COUNTRY_FLAGS: Record<string, string> = {
-  RO: '🇷🇴',
-  HU: '🇭🇺',
-  AT: '🇦🇹',
-  DE: '🇩🇪',
-  NL: '🇳🇱',
-  SE: '🇸🇪',
-  DK: '🇩🇰',
-  SK: '🇸🇰',
-  CZ: '🇨🇿',
-  BE: '🇧🇪',
-  FR: '🇫🇷',
-  IT: '🇮🇹',
-  PL: '🇵🇱',
-  ES: '🇪🇸',
-  CH: '🇨🇭',
-  GB: '🇬🇧',
-  UK: '🇬🇧',
-  EU: '🇪🇺',
+  RO: 'RO',
+  HU: 'HU',
+  AT: 'AT',
+  DE: 'DE',
+  NL: 'NL',
+  SE: 'SE',
+  DK: 'DK',
+  SK: 'SK',
+  CZ: 'CZ',
+  BE: 'BE',
+  FR: 'FR',
+  IT: 'IT',
+  PL: 'PL',
+  ES: 'ES',
+  CH: 'CH',
+  GB: 'GB',
+  UK: 'GB',
+  EU: 'EU',
 };
 
 export function getCountryFlag(countryCode: string): string {
   const clean = (countryCode || '').trim().toUpperCase();
+  if (!clean) return 'EU';
   if (clean.includes('/')) {
     return clean
       .split('/')
-      .map((c) => `${COUNTRY_FLAGS[c.trim()] || '🇪🇺'} ${c.trim()}`)
+      .map((c) => {
+        const code = c.trim();
+        return COUNTRY_FLAGS[code] || code || 'EU';
+      })
       .join(' / ');
   }
-  return COUNTRY_FLAGS[clean] || '🇪🇺';
+  return COUNTRY_FLAGS[clean] || clean;
 }
 
 export function formatCountryBadge(countryCode: string): string {
-  const clean = (countryCode || '').trim().toUpperCase();
-  if (clean.includes('/')) {
-    return clean
-      .split('/')
-      .map((c) => `${COUNTRY_FLAGS[c.trim()] || '🇪🇺'} ${c.trim()}`)
-      .join(' / ');
-  }
-  const flag = COUNTRY_FLAGS[clean] || '🇪🇺';
-  return `${flag} ${clean}`;
+  return getCountryFlag(countryCode);
 }
 
 export interface RouteSegment {
@@ -85,6 +81,18 @@ export interface CargoOrder {
   stackable: boolean;
   palletExchange: boolean;
   assignedTrailerId?: string;
+  pickupAddress?: string;
+  deliveryAddress?: string;
+  clientRef?: string;
+  palletType?: 'Europallet' | 'Blokpallet' | 'CC TAG 6' | 'Eenmalige';
+  colli?: number;
+  tempMin?: number;
+  tempMax?: number;
+  loadingRef?: string;
+  deliveryRef?: string;
+  crossingInfo?: string;
+  subcontractorInfo?: string;
+  sealNumber?: string;
 }
 
 export interface TrailerUnit {
@@ -151,8 +159,7 @@ export interface SmartGroupageMatch {
   sourceType:
     | 'Comandă Internă'
     | 'Client Recurent'
-    | 'Bursă (TimoCom / 123Cargo)'
-    | 'Bursă (TimoCom / Trans.eu)';
+    | 'Bursă (TimoCom / 123Cargo)';
   clientName: string;
   pickupCity: string;
   pickupCountry: string;

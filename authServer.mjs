@@ -1,9 +1,78 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { promisify } from 'node:util'
+
+const scryptAsync = promisify(crypto.scrypt)
 
 const VALID_ROLES = new Set(['ADMIN', 'DISPECER', 'FINANCIAR', 'SOFER'])
 const VALID_STATUSES = new Set(['ACTIVE', 'INVITED', 'DISABLED'])
+
+const DUMMY_SALT = '000102030405060708090a0b0c0d0e0f'
+const DUMMY_HASH = '0'.repeat(128)
+
+const AUTH_RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000
+const AUTH_RATE_LIMIT_MAX_ATTEMPTS = 10
+const authRateLimits = new Map()
+
+function getClientIp(req) {
+  const rawXff = req.headers['x-forwarded-for']
+  const firstXff = (Array.isArray(rawXff) ? rawXff[0] : String(rawXff || ''))
+    .split(',')[0]
+    .trim()
+  return firstXff || req.socket?.remoteAddress || 'unknown'
+}
+
+function pruneRateLimits(now = Date.now()) {
+  if (authRateLimits.size <= 500) return
+  for (const [k, v] of authRateLimits.entries()) {
+    if (!v || v.resetAt <= now) {
+      authRateLimits.delete(k)
+    }
+  }
+}
+
+function isAuthRateLimited(key) {
+  const now = Date.now()
+  const entry = authRateLimits.get(key)
+  if (!entry) return false
+  if (entry.resetAt <= now) {
+    authRateLimits.delete(key)
+    return false
+  }
+  return entry.count >= AUTH_RATE_LIMIT_MAX_ATTEMPTS
+}
+
+function recordAuthFailure(key) {
+  const now = Date.now()
+  pruneRateLimits(now)
+  const entry = authRateLimits.get(key)
+  if (!entry || entry.resetAt <= now) {
+    authRateLimits.set(key, { count: 1, resetAt: now + AUTH_RATE_LIMIT_WINDOW_MS })
+  } else {
+    entry.count += 1
+  }
+}
+
+function resetAuthRateLimit(key) {
+  authRateLimits.delete(key)
+}
+
+function writeJsonAtomic(filePath, payload) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + '\n', 'utf8')
+    fs.renameSync(tmpPath, filePath)
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath)
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err
+  }
+}
 
 function hashPassword(password, saltHex) {
   const salt = saltHex || crypto.randomBytes(16).toString('hex')
@@ -11,13 +80,17 @@ function hashPassword(password, saltHex) {
   return { salt, hash: derived }
 }
 
-function verifyPassword(password, salt, expectedHash) {
+async function hashPasswordAsync(password, saltHex) {
+  const salt = saltHex || crypto.randomBytes(16).toString('hex')
+  const derived = await scryptAsync(String(password), salt, 64)
+  return { salt, hash: Buffer.from(derived).toString('hex') }
+}
+
+async function verifyPasswordAsync(password, salt, expectedHash) {
   if (!salt || !expectedHash) return false
   try {
-    const actual = Buffer.from(
-      crypto.scryptSync(String(password), salt, 64).toString('hex'),
-      'hex'
-    )
+    const derived = await scryptAsync(String(password), salt, 64)
+    const actual = Buffer.from(derived)
     const expected = Buffer.from(String(expectedHash), 'hex')
     if (actual.length !== expected.length) return false
     return crypto.timingSafeEqual(actual, expected)
@@ -37,6 +110,8 @@ function normalizeUsername(raw, fallbackEmail = '') {
 
 function createDefaultUsers() {
   const now = new Date().toISOString()
+  const adminInitialPass = process.env.ADMIN_INITIAL_PASSWORD || 'BlueTrans2026!'
+  const staffOverridePass = process.env.DEMO_STAFF_INITIAL_PASSWORD || ''
   const seeds = [
     {
       id: 'usr-admin-1',
@@ -44,8 +119,9 @@ function createDefaultUsers() {
       email: 'admin@bluetrans.ro',
       username: 'admin',
       role: 'ADMIN',
+      tenantId: 'all',
       status: 'ACTIVE',
-      initialPass: 'BlueTrans2026!',
+      initialPass: adminInitialPass,
     },
     {
       id: 'usr-disp-1',
@@ -53,8 +129,9 @@ function createDefaultUsers() {
       email: 'elena.munteanu@bluetrans.ro',
       username: 'elena.munteanu',
       role: 'DISPECER',
+      tenantId: 'blue-trans',
       status: 'ACTIVE',
-      initialPass: 'DispecerVest26!',
+      initialPass: staffOverridePass || 'DispecerVest26!',
     },
     {
       id: 'usr-disp-2',
@@ -62,8 +139,9 @@ function createDefaultUsers() {
       email: 'radu.cristea@bluetrans.ro',
       username: 'radu.cristea',
       role: 'DISPECER',
+      tenantId: 'blue-trans',
       status: 'ACTIVE',
-      initialPass: 'DispecerNord26!',
+      initialPass: staffOverridePass || 'DispecerNord26!',
     },
     {
       id: 'usr-fin-1',
@@ -71,8 +149,9 @@ function createDefaultUsers() {
       email: 'anca.marinescu@bluetrans.ro',
       username: 'anca.marinescu',
       role: 'FINANCIAR',
+      tenantId: 'blue-trans',
       status: 'ACTIVE',
-      initialPass: 'Financiar2026!',
+      initialPass: staffOverridePass || 'Financiar2026!',
     },
   ]
 
@@ -84,6 +163,7 @@ function createDefaultUsers() {
       email: s.email,
       username: s.username,
       role: s.role,
+      tenantId: s.tenantId || 'blue-trans',
       driverTrailerId: s.driverTrailerId || '',
       status: s.status,
       passwordSalt: salt,
@@ -123,7 +203,6 @@ function loadAuthStore(dbFilePath) {
 
 function saveAuthStore(dbFilePath, store) {
   try {
-    fs.mkdirSync(path.dirname(dbFilePath), { recursive: true })
     const nowMs = Date.now()
     const cleanSessions = {}
     for (const [token, sess] of Object.entries(store.sessions || {})) {
@@ -135,19 +214,34 @@ function saveAuthStore(dbFilePath, store) {
       users: store.users,
       sessions: cleanSessions,
     }
-    fs.writeFileSync(dbFilePath, JSON.stringify(payload, null, 2) + '\n', 'utf8')
+    writeJsonAtomic(dbFilePath, payload)
   } catch (err) {
     console.error('[auth] Eroare salvare auth-users.json:', err)
   }
 }
 
+function normalizeTenantScope(rawTenant, role) {
+  const cleaned = String(rawTenant || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '')
+    .slice(0, 64)
+  if (cleaned === 'all' && role === 'ADMIN') return 'all'
+  if (cleaned && cleaned !== 'all') return cleaned
+  return role === 'ADMIN' && String(rawTenant || '').trim().toLowerCase() === 'all'
+    ? 'all'
+    : 'blue-trans'
+}
+
 function toPublicUser(u) {
+  const defaultTenant = u.id === 'usr-admin-1' ? 'all' : 'blue-trans'
   return {
     id: u.id,
     name: u.name,
     email: u.email,
     username: u.username,
     role: u.role,
+    tenantId: u.tenantId || defaultTenant,
     driverTrailerId: u.driverTrailerId || '',
     status: u.status,
     createdAt: u.createdAt || '',
@@ -172,17 +266,40 @@ function readBearerToken(req) {
   return ''
 }
 
-function resolveSessionUser(store, req) {
-  const token = readBearerToken(req)
-  if (!token) return null
+function pruneExpiredSessions(store) {
+  const nowMs = Date.now()
+  let changed = false
+  for (const [tok, sess] of Object.entries(store.sessions || {})) {
+    if (!sess || !sess.expiresAt || Date.parse(sess.expiresAt) <= nowMs) {
+      delete store.sessions[tok]
+      changed = true
+    }
+  }
+  return changed
+}
+
+function resolveSessionUser(store, req, authDbPath = '', fallbackToken = '') {
+  let dirty = pruneExpiredSessions(store)
+  const token = readBearerToken(req) || String(fallbackToken || '').trim()
+  if (!token) {
+    if (dirty && authDbPath) saveAuthStore(authDbPath, store)
+    return null
+  }
   const sess = store.sessions[token]
-  if (!sess) return null
-  if (!sess.expiresAt || Date.parse(sess.expiresAt) <= Date.now()) {
-    delete store.sessions[token]
+  if (!sess) {
+    if (dirty && authDbPath) saveAuthStore(authDbPath, store)
     return null
   }
   const user = store.users.find((u) => u.id === sess.userId)
-  if (!user || user.status !== 'ACTIVE') return null
+  if (!user || user.status !== 'ACTIVE') {
+    delete store.sessions[token]
+    dirty = true
+    if (authDbPath) saveAuthStore(authDbPath, store)
+    return null
+  }
+  if (dirty && authDbPath) {
+    saveAuthStore(authDbPath, store)
+  }
   return { user, token }
 }
 
@@ -202,28 +319,40 @@ function readSmallJsonBody(req, maxBytes = 256 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let total = 0
-    let tooLarge = false
+    let settled = false
+    const fail = (err) => {
+      if (settled) return
+      settled = true
+      reject(err)
+    }
     req.on('data', (chunk) => {
+      if (settled) return
       total += chunk.length
       if (total > maxBytes) {
-        tooLarge = true
+        chunks.length = 0
+        req.pause()
+        fail(Object.assign(new Error('Payload prea mare.'), { statusCode: 413 }))
+        setImmediate(() => {
+          if (!req.destroyed) req.destroy()
+        })
         return
       }
       chunks.push(chunk)
     })
     req.on('end', () => {
-      if (tooLarge) {
-        reject(Object.assign(new Error('Payload prea mare.'), { statusCode: 413 }))
-        return
-      }
+      if (settled) return
       try {
         const raw = Buffer.concat(chunks).toString('utf8')
+        settled = true
         resolve(JSON.parse(raw || '{}'))
       } catch {
-        reject(Object.assign(new Error('JSON invalid.'), { statusCode: 400 }))
+        fail(Object.assign(new Error('JSON invalid.'), { statusCode: 400 }))
       }
     })
-    req.on('error', reject)
+    req.on('error', (err) => fail(err))
+    req.on('aborted', () => {
+      fail(Object.assign(new Error('Cererea a fost întreruptă.'), { statusCode: 400 }))
+    })
   })
 }
 
@@ -277,6 +406,15 @@ export function handleAuthApiRequest(req, res, authDbPath) {
           return
         }
 
+        const rateKey = `login:${getClientIp(req)}:${identifier}`
+        if (isAuthRateLimited(rateKey)) {
+          sendJson(res, 429, {
+            ok: false,
+            error: 'Prea multe încercări eșuate de autentificare. Încearcă din nou peste 5 minute.',
+          })
+          return
+        }
+
         const store = loadAuthStore(authDbPath)
         const user = store.users.find(
           (u) =>
@@ -285,6 +423,46 @@ export function handleAuthApiRequest(req, res, authDbPath) {
         )
 
         if (!user) {
+          await verifyPasswordAsync(password, DUMMY_SALT, DUMMY_HASH)
+          recordAuthFailure(rateKey)
+          sendJson(res, 401, {
+            ok: false,
+            error: 'Email / utilizator sau parolă incorectă.',
+          })
+          return
+        }
+
+        if (!user.passwordHash || !user.passwordSalt) {
+          await verifyPasswordAsync(password, DUMMY_SALT, DUMMY_HASH)
+          recordAuthFailure(rateKey)
+          if (user.status === 'DISABLED') {
+            sendJson(res, 403, {
+              ok: false,
+              error: 'Acest cont este blocat. Contactează administratorul.',
+            })
+            return
+          }
+          if (user.status === 'INVITED') {
+            sendJson(res, 403, {
+              ok: false,
+              error: 'Contul așteaptă activarea prin linkul de invitație.',
+            })
+            return
+          }
+          sendJson(res, 401, {
+            ok: false,
+            error: 'Email / utilizator sau parolă incorectă.',
+          })
+          return
+        }
+
+        const passwordValid = await verifyPasswordAsync(
+          password,
+          user.passwordSalt,
+          user.passwordHash
+        )
+        if (!passwordValid) {
+          recordAuthFailure(rateKey)
           sendJson(res, 401, {
             ok: false,
             error: 'Email / utilizator sau parolă incorectă.',
@@ -293,6 +471,7 @@ export function handleAuthApiRequest(req, res, authDbPath) {
         }
 
         if (user.status === 'DISABLED') {
+          recordAuthFailure(rateKey)
           sendJson(res, 403, {
             ok: false,
             error: 'Acest cont este blocat. Contactează administratorul.',
@@ -300,7 +479,8 @@ export function handleAuthApiRequest(req, res, authDbPath) {
           return
         }
 
-        if (user.status === 'INVITED' && !user.passwordHash) {
+        if (user.status === 'INVITED') {
+          recordAuthFailure(rateKey)
           sendJson(res, 403, {
             ok: false,
             error: 'Contul așteaptă activarea prin linkul de invitație.',
@@ -308,26 +488,33 @@ export function handleAuthApiRequest(req, res, authDbPath) {
           return
         }
 
-        if (!verifyPassword(password, user.passwordSalt, user.passwordHash)) {
-          sendJson(res, 401, {
+        resetAuthRateLimit(rateKey)
+        const freshStore = loadAuthStore(authDbPath)
+        const freshUser = freshStore.users.find((u) => u.id === user.id)
+        if (!freshUser || freshUser.status === 'DISABLED') {
+          sendJson(res, 403, {
             ok: false,
-            error: 'Email / utilizator sau parolă incorectă.',
+            error: 'Acest cont este blocat. Contactează administratorul.',
           })
           return
         }
 
-        user.status = 'ACTIVE'
-        user.lastLoginAt = new Date().toISOString()
-        const token = createSessionToken(store, user.id, remember)
-        saveAuthStore(authDbPath, store)
+        freshUser.status = 'ACTIVE'
+        freshUser.lastLoginAt = new Date().toISOString()
+        const token = createSessionToken(freshStore, freshUser.id, remember)
+        saveAuthStore(authDbPath, freshStore)
 
         sendJson(res, 200, {
           ok: true,
           token,
-          user: toPublicUser(user),
+          user: toPublicUser(freshUser),
         })
       } catch (err) {
-        sendJson(res, 500, {
+        const code =
+          err && typeof err === 'object' && 'statusCode' in err
+            ? Number(err.statusCode) || 500
+            : 500
+        sendJson(res, code, {
           ok: false,
           error: err instanceof Error ? err.message : 'Eroare la autentificare.',
         })
@@ -339,7 +526,7 @@ export function handleAuthApiRequest(req, res, authDbPath) {
   // 2. GET /api/auth/me
   if (req.method === 'GET' && reqPath === '/api/auth/me') {
     const store = loadAuthStore(authDbPath)
-    const found = resolveSessionUser(store, req)
+    const found = resolveSessionUser(store, req, authDbPath)
     if (!found) {
       sendJson(res, 401, { ok: false, error: 'Sesiune expirată sau neautentificată.' })
       return true
@@ -364,17 +551,28 @@ export function handleAuthApiRequest(req, res, authDbPath) {
   if (req.method === 'GET' && reqPath === '/api/auth/invite') {
     const params = new URLSearchParams(rawQuery)
     const token = String(params.get('token') || '').trim()
+    const rateKey = `invite:${getClientIp(req)}:${token || 'empty'}`
+    if (isAuthRateLimited(rateKey)) {
+      sendJson(res, 429, {
+        ok: false,
+        error: 'Prea multe încercări eșuate pentru invitație. Încearcă din nou peste 5 minute.',
+      })
+      return true
+    }
     if (!token) {
+      recordAuthFailure(rateKey)
       sendJson(res, 400, { ok: false, error: 'Lipsește codul invitației.' })
       return true
     }
     const store = loadAuthStore(authDbPath)
     const user = store.users.find((u) => u.inviteToken && u.inviteToken === token)
     if (!user) {
+      recordAuthFailure(rateKey)
       sendJson(res, 404, { ok: false, error: 'Invitația nu există sau a fost deja folosită.' })
       return true
     }
     if (user.inviteExpiresAt && Date.parse(user.inviteExpiresAt) <= Date.now()) {
+      recordAuthFailure(rateKey)
       sendJson(res, 410, { ok: false, error: 'Linkul de invitație a expirat.' })
       return true
     }
@@ -400,12 +598,23 @@ export function handleAuthApiRequest(req, res, authDbPath) {
         const token = String(body.token || '').trim()
         const password = String(body.password || '')
         const remember = Boolean(body.remember)
+        const rateKey = `invite:${getClientIp(req)}:${token || 'empty'}`
+
+        if (isAuthRateLimited(rateKey)) {
+          sendJson(res, 429, {
+            ok: false,
+            error: 'Prea multe încercări eșuate pentru invitație. Încearcă din nou peste 5 minute.',
+          })
+          return
+        }
 
         if (!token) {
+          recordAuthFailure(rateKey)
           sendJson(res, 400, { ok: false, error: 'Lipsește codul invitației.' })
           return
         }
         if (password.length < 6) {
+          recordAuthFailure(rateKey)
           sendJson(res, 400, {
             ok: false,
             error: 'Parola trebuie să conțină cel puțin 6 caractere.',
@@ -416,6 +625,7 @@ export function handleAuthApiRequest(req, res, authDbPath) {
         const store = loadAuthStore(authDbPath)
         const user = store.users.find((u) => u.inviteToken && u.inviteToken === token)
         if (!user) {
+          recordAuthFailure(rateKey)
           sendJson(res, 404, {
             ok: false,
             error: 'Invitația nu există sau a fost deja activată.',
@@ -423,50 +633,88 @@ export function handleAuthApiRequest(req, res, authDbPath) {
           return
         }
         if (user.inviteExpiresAt && Date.parse(user.inviteExpiresAt) <= Date.now()) {
+          recordAuthFailure(rateKey)
           sendJson(res, 410, { ok: false, error: 'Linkul de invitație a expirat.' })
           return
         }
 
-        if (body.name !== undefined && String(body.name).trim()) {
-          user.name = String(body.name).trim().slice(0, 80)
-        }
-        if (body.username !== undefined && String(body.username).trim()) {
-          const desiredUsername = normalizeUsername(body.username, user.email)
+        const desiredUsername =
+          body.username !== undefined && String(body.username).trim()
+            ? normalizeUsername(body.username, user.email)
+            : ''
+        if (desiredUsername) {
           const conflict = store.users.some(
             (other) =>
               other.id !== user.id &&
               String(other.username || '').toLowerCase() === desiredUsername
           )
           if (conflict) {
+            recordAuthFailure(rateKey)
             sendJson(res, 409, {
               ok: false,
               error: 'Acest nume de utilizator este deja folosit.',
             })
             return
           }
-          if (desiredUsername) {
-            user.username = desiredUsername
-          }
         }
 
-        const { salt, hash } = hashPassword(password)
-        user.passwordSalt = salt
-        user.passwordHash = hash
-        user.status = 'ACTIVE'
-        user.inviteToken = ''
-        user.inviteExpiresAt = ''
-        user.lastLoginAt = new Date().toISOString()
+        const { salt, hash } = await hashPasswordAsync(password)
 
-        const sessionToken = createSessionToken(store, user.id, remember)
-        saveAuthStore(authDbPath, store)
+        const freshStore = loadAuthStore(authDbPath)
+        const freshUser = freshStore.users.find(
+          (u) => u.id === user.id && u.inviteToken && u.inviteToken === token
+        )
+        if (!freshUser) {
+          recordAuthFailure(rateKey)
+          sendJson(res, 404, {
+            ok: false,
+            error: 'Invitația nu există sau a fost deja activată.',
+          })
+          return
+        }
+
+        if (body.name !== undefined && String(body.name).trim()) {
+          freshUser.name = String(body.name).trim().slice(0, 80)
+        }
+        if (desiredUsername) {
+          const conflict = freshStore.users.some(
+            (other) =>
+              other.id !== freshUser.id &&
+              String(other.username || '').toLowerCase() === desiredUsername
+          )
+          if (conflict) {
+            recordAuthFailure(rateKey)
+            sendJson(res, 409, {
+              ok: false,
+              error: 'Acest nume de utilizator este deja folosit.',
+            })
+            return
+          }
+          freshUser.username = desiredUsername
+        }
+
+        freshUser.passwordSalt = salt
+        freshUser.passwordHash = hash
+        freshUser.status = 'ACTIVE'
+        freshUser.inviteToken = ''
+        freshUser.inviteExpiresAt = ''
+        freshUser.lastLoginAt = new Date().toISOString()
+
+        const sessionToken = createSessionToken(freshStore, freshUser.id, remember)
+        saveAuthStore(authDbPath, freshStore)
+        resetAuthRateLimit(rateKey)
 
         sendJson(res, 200, {
           ok: true,
           token: sessionToken,
-          user: toPublicUser(user),
+          user: toPublicUser(freshUser),
         })
       } catch (err) {
-        sendJson(res, 500, {
+        const code =
+          err && typeof err === 'object' && 'statusCode' in err
+            ? Number(err.statusCode) || 500
+            : 500
+        sendJson(res, code, {
           ok: false,
           error: err instanceof Error ? err.message : 'Eroare la activarea contului.',
         })
@@ -477,7 +725,7 @@ export function handleAuthApiRequest(req, res, authDbPath) {
 
   // Admin-only endpoints below
   const store = loadAuthStore(authDbPath)
-  const session = resolveSessionUser(store, req)
+  const session = resolveSessionUser(store, req, authDbPath)
   if (!session || session.user.role !== 'ADMIN') {
     sendJson(res, 403, {
       ok: false,
@@ -503,6 +751,11 @@ export function handleAuthApiRequest(req, res, authDbPath) {
         const name = String(body.name || '').trim().slice(0, 80)
         const email = String(body.email || '').trim().toLowerCase()
         const role = String(body.role || 'DISPECER').toUpperCase()
+        const requesterTenant = session.user.tenantId || (session.user.id === 'usr-admin-1' ? 'all' : 'blue-trans')
+        const requestedTenant =
+          requesterTenant === 'all'
+            ? normalizeTenantScope(body.tenantId || 'blue-trans', role)
+            : normalizeTenantScope(requesterTenant, role)
         const driverTrailerId =
           role === 'SOFER' ? String(body.driverTrailerId || 'BH 67 STS').trim() : ''
         const initialPassword = String(body.initialPassword || '')
@@ -518,6 +771,15 @@ export function handleAuthApiRequest(req, res, authDbPath) {
           sendJson(res, 400, { ok: false, error: 'Rol invalid.' })
           return
         }
+        if (initialPassword && initialPassword.length < 6) {
+          sendJson(res, 400, {
+            ok: false,
+            error: 'Parola trebuie să aibă cel puțin 6 caractere.',
+          })
+          return
+        }
+
+        const hashed = initialPassword ? await hashPasswordAsync(initialPassword) : null
 
         const freshStore = loadAuthStore(authDbPath)
         if (freshStore.users.some((u) => String(u.email).toLowerCase() === email)) {
@@ -546,15 +808,7 @@ export function handleAuthApiRequest(req, res, authDbPath) {
         let inviteToken = ''
         let inviteExpiresAt = ''
 
-        if (initialPassword) {
-          if (initialPassword.length < 6) {
-            sendJson(res, 400, {
-              ok: false,
-              error: 'Parola trebuie să aibă cel puțin 6 caractere.',
-            })
-            return
-          }
-          const hashed = hashPassword(initialPassword)
+        if (hashed) {
           passwordSalt = hashed.salt
           passwordHash = hashed.hash
           status = 'ACTIVE'
@@ -569,6 +823,7 @@ export function handleAuthApiRequest(req, res, authDbPath) {
           email,
           username,
           role,
+          tenantId: requestedTenant,
           driverTrailerId,
           status,
           passwordSalt,
@@ -589,7 +844,11 @@ export function handleAuthApiRequest(req, res, authDbPath) {
           users: freshStore.users.map(toAdminUser),
         })
       } catch (err) {
-        sendJson(res, 500, {
+        const code =
+          err && typeof err === 'object' && 'statusCode' in err
+            ? Number(err.statusCode) || 500
+            : 500
+        sendJson(res, code, {
           ok: false,
           error: err instanceof Error ? err.message : 'Eroare la crearea invitației.',
         })
@@ -604,6 +863,19 @@ export function handleAuthApiRequest(req, res, authDbPath) {
       try {
         const body = await readSmallJsonBody(req)
         const targetId = String(body.id || '').trim()
+        const hasNewPassword =
+          body.newPassword !== undefined && String(body.newPassword).length > 0
+        const rawPass = hasNewPassword ? String(body.newPassword) : ''
+        if (hasNewPassword && rawPass.length < 6) {
+          sendJson(res, 400, {
+            ok: false,
+            error: 'Parola nouă trebuie să aibă cel puțin 6 caractere.',
+          })
+          return
+        }
+
+        const hashed = hasNewPassword ? await hashPasswordAsync(rawPass) : null
+
         const freshStore = loadAuthStore(authDbPath)
         const user = freshStore.users.find((u) => u.id === targetId)
         if (!user) {
@@ -611,10 +883,17 @@ export function handleAuthApiRequest(req, res, authDbPath) {
           return
         }
 
+        const prevRole = user.role
+        const prevTenant = user.tenantId || (user.id === 'usr-admin-1' ? 'all' : 'blue-trans')
         const nextRole =
           body.role !== undefined ? String(body.role).toUpperCase() : user.role
         const nextStatus =
           body.status !== undefined ? String(body.status).toUpperCase() : user.status
+        const requesterTenant = session.user.tenantId || (session.user.id === 'usr-admin-1' ? 'all' : 'blue-trans')
+        const nextTenant =
+          body.tenantId !== undefined && requesterTenant === 'all'
+            ? normalizeTenantScope(body.tenantId, nextRole)
+            : normalizeTenantScope(prevTenant, nextRole)
 
         if (!VALID_ROLES.has(nextRole)) {
           sendJson(res, 400, { ok: false, error: 'Rol invalid.' })
@@ -671,22 +950,14 @@ export function handleAuthApiRequest(req, res, authDbPath) {
         }
 
         user.role = nextRole
+        user.tenantId = nextTenant
         user.driverTrailerId =
           nextRole === 'SOFER'
             ? String(body.driverTrailerId || user.driverTrailerId || 'BH 67 STS').trim()
             : ''
         user.status = nextStatus
 
-        if (body.newPassword !== undefined && String(body.newPassword).length > 0) {
-          const rawPass = String(body.newPassword)
-          if (rawPass.length < 6) {
-            sendJson(res, 400, {
-              ok: false,
-              error: 'Parola nouă trebuie să aibă cel puțin 6 caractere.',
-            })
-            return
-          }
-          const hashed = hashPassword(rawPass)
+        if (hashed) {
           user.passwordSalt = hashed.salt
           user.passwordHash = hashed.hash
           user.inviteToken = ''
@@ -704,7 +975,7 @@ export function handleAuthApiRequest(req, res, authDbPath) {
           }
         }
 
-        if (user.status === 'DISABLED') {
+        if (prevRole !== user.role || prevTenant !== user.tenantId || user.status !== 'ACTIVE' || Boolean(hashed)) {
           for (const [tok, s] of Object.entries(freshStore.sessions)) {
             if (s && s.userId === user.id) {
               delete freshStore.sessions[tok]
@@ -719,7 +990,11 @@ export function handleAuthApiRequest(req, res, authDbPath) {
           users: freshStore.users.map(toAdminUser),
         })
       } catch (err) {
-        sendJson(res, 500, {
+        const code =
+          err && typeof err === 'object' && 'statusCode' in err
+            ? Number(err.statusCode) || 500
+            : 500
+        sendJson(res, code, {
           ok: false,
           error: err instanceof Error ? err.message : 'Eroare la actualizarea contului.',
         })
@@ -772,7 +1047,11 @@ export function handleAuthApiRequest(req, res, authDbPath) {
           users: freshStore.users.map(toAdminUser),
         })
       } catch (err) {
-        sendJson(res, 500, {
+        const code =
+          err && typeof err === 'object' && 'statusCode' in err
+            ? Number(err.statusCode) || 500
+            : 500
+        sendJson(res, code, {
           ok: false,
           error: err instanceof Error ? err.message : 'Eroare la ștergerea contului.',
         })
@@ -787,13 +1066,145 @@ export function handleAuthApiRequest(req, res, authDbPath) {
 
 export function authenticateApiRequest(req, authDbPath, fallbackToken = '') {
   const store = loadAuthStore(authDbPath)
-  const bearer = readBearerToken(req) || String(fallbackToken || '').trim()
-  if (!bearer) return null
-  const sess = store.sessions[bearer]
-  if (!sess || !sess.expiresAt || Date.parse(sess.expiresAt) <= Date.now()) {
+  const found = resolveSessionUser(store, req, authDbPath, fallbackToken)
+  if (!found) return null
+  return { user: toPublicUser(found.user), token: found.token }
+}
+
+let cachedFallbackEphemeralSecret = ''
+
+function getOrCreateHmacSecret(authDbPath) {
+  const envSecret = String(process.env.TMS_TOKEN_SECRET || '').trim()
+  if (envSecret) {
+    return envSecret
+  }
+  const resolvedDbPath = authDbPath || resolveDefaultAuthDbPath(process.cwd())
+  const secretPath = path.join(path.dirname(resolvedDbPath), '.hmac-secret')
+  try {
+    if (fs.existsSync(secretPath)) {
+      const existing = fs.readFileSync(secretPath, 'utf8').trim()
+      if (existing) return existing
+    }
+    fs.mkdirSync(path.dirname(secretPath), { recursive: true })
+    const generated = crypto.randomBytes(32).toString('hex')
+    try {
+      fs.writeFileSync(secretPath, generated + '\n', {
+        encoding: 'utf8',
+        flag: 'wx',
+        mode: 0o600,
+      })
+      return generated
+    } catch (err) {
+      if (err && typeof err === 'object' && 'code' in err && err.code === 'EEXIST') {
+        const wonRace = fs.readFileSync(secretPath, 'utf8').trim()
+        if (wonRace) return wonRace
+      }
+      throw err
+    }
+  } catch {
+    if (!cachedFallbackEphemeralSecret) {
+      cachedFallbackEphemeralSecret = crypto.randomBytes(32).toString('hex')
+    }
+    return cachedFallbackEphemeralSecret
+  }
+}
+
+export function issueDriverPortalToken(authDbPath, options = {}) {
+  const { tenantId = 'blue-trans', plate = '', pinVerified = false } = options || {}
+  const nowMs = Date.now()
+  const ttlMs = 12 * 60 * 60 * 1000
+  const payload = {
+    tenantId: String(tenantId || 'blue-trans').trim() || 'blue-trans',
+    plate: String(plate || '').trim(),
+    pinVerified: Boolean(pinVerified),
+    iat: nowMs,
+    exp: nowMs + ttlMs,
+  }
+  const payloadB64Url = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
+  const secret = getOrCreateHmacSecret(authDbPath)
+  const sigB64Url = crypto
+    .createHmac('sha256', secret)
+    .update(`drv.${payloadB64Url}`)
+    .digest('base64url')
+  return `drv.${payloadB64Url}.${sigB64Url}`
+}
+
+export function verifyDriverPortalToken(authDbPath, token) {
+  if (!token || typeof token !== 'string') return null
+  const trimmed = token.trim()
+  if (!trimmed.startsWith('drv.')) return null
+  const parts = trimmed.split('.')
+  if (parts.length !== 3 || parts[0] !== 'drv' || !parts[1] || !parts[2]) {
     return null
   }
-  const user = store.users.find((u) => u.id === sess.userId)
-  if (!user || user.status !== 'ACTIVE') return null
-  return { user: toPublicUser(user), token: bearer }
+  try {
+    const secret = getOrCreateHmacSecret(authDbPath)
+    const expectedSig = crypto
+      .createHmac('sha256', secret)
+      .update(`drv.${parts[1]}`)
+      .digest()
+    const actualSig = Buffer.from(parts[2], 'base64url')
+    if (actualSig.length !== expectedSig.length) return null
+    if (!crypto.timingSafeEqual(actualSig, expectedSig)) return null
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))
+    if (!payload || typeof payload !== 'object') return null
+    if (typeof payload.exp !== 'number' || payload.exp <= Date.now()) return null
+    return payload
+  } catch {
+    return null
+  }
+}
+
+export function authorizeActeFlotaRequest(
+  req,
+  queryParams,
+  authDbPath,
+  { requireWrite = false } = {}
+) {
+  const qp =
+    queryParams && typeof queryParams.get === 'function'
+      ? queryParams
+      : new URLSearchParams('')
+  const session = authenticateApiRequest(req, authDbPath, qp.get('token') || '')
+  if (session) {
+    if (
+      requireWrite &&
+      session.user.role !== 'ADMIN' &&
+      session.user.role !== 'DISPECER'
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Acces permis doar administratorilor și dispecerilor.',
+      }
+    }
+    return {
+      ok: true,
+      mode: 'session',
+      session,
+    }
+  }
+
+  if (!requireWrite) {
+    const headerToken = req.headers['x-driver-token']
+    const rawDriverToken = String(
+      qp.get('driverToken') ||
+        (Array.isArray(headerToken) ? headerToken[0] : headerToken) ||
+        ''
+    ).trim()
+    const driverTokenPayload = verifyDriverPortalToken(authDbPath, rawDriverToken)
+    if (driverTokenPayload) {
+      return {
+        ok: true,
+        mode: 'driver-portal',
+        driverTokenPayload,
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    status: 401,
+    error: 'Autentificare necesară pentru accesarea documentelor flotei.',
+  }
 }

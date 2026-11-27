@@ -4,67 +4,131 @@
 @layer base {
   :root {
     color-scheme: dark;
-    --font-sans: "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif;
-    --tabular-nums: "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    --tabular-nums: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif;
+
+    /* ── Multi-Tenant Runtime Engine Tokens (overwritten by applyTenantTheme) ── */
+    --tenant-accent: #0A84FF;
+    --tenant-accent-fg: #FFFFFF;
+    --tenant-accent-text: #64D2FF;
+    --tenant-accent-hover: color-mix(in oklch, var(--tenant-accent) 84%, white);
+    --tenant-accent-soft: color-mix(in oklch, var(--tenant-accent) 16%, transparent);
+    --tenant-accent-soft-hover: color-mix(in oklch, var(--tenant-accent) 24%, transparent);
+    --tenant-accent-border: color-mix(in oklch, var(--tenant-accent) 34%, transparent);
+    --tenant-accent-gradient: linear-gradient(180deg,
+        color-mix(in oklch, var(--tenant-accent) 88%, white) 0%,
+        var(--tenant-accent) 100%);
+    --tenant-accent-shadow: color-mix(in oklch, var(--tenant-accent) 36%, transparent);
+    --tenant-focus-ring: var(--tenant-accent);
+
+    /* ── Pure Apple Charcoal Dark Surfaces (zero blue/slate cast) ── */
+    --ui-canvas: #0C0C0E;
+    --ui-canvas-mesh:
+      radial-gradient(ellipse 70% 50% at 14% 0%, color-mix(in oklch, var(--tenant-accent) 9%, transparent), transparent 56%),
+      radial-gradient(ellipse 60% 45% at 88% 100%, color-mix(in oklch, var(--tenant-accent) 6%, transparent), transparent 56%),
+      #0C0C0E;
+    --ui-surface: #1C1C1E;
+    --ui-surface-subtle: #262629;
+    --ui-label: #F5F5F7;
+    --ui-label-secondary: #AEAEB2;
+    --ui-label-tertiary: #8E8E93;
+    --ui-separator: rgba(255, 255, 255, 0.09);
+    --ui-separator-strong: rgba(255, 255, 255, 0.16);
+    --ui-glass-bar: rgba(26, 26, 28, 0.80);
+    --ui-glass-sidebar: rgba(24, 24, 26, 0.84);
+    --ui-row-hover: color-mix(in oklch, var(--tenant-accent) 12%, transparent);
+    --status-ok: #30D158;
+    --status-warn: #FF9F0A;
+    --status-danger: #FF453A;
+  }
+
+  html.dark {
+    color-scheme: dark;
+    /* Neutralize Tailwind v4 bluish slate scales into true Apple neutral charcoal */
+    --color-slate-950: #111113;
+    --color-slate-900: #1C1C1E;
+    --color-slate-800: #262629;
+    --color-slate-700: #36363A;
+    --color-slate-600: #48484A;
+    --color-slate-500: #8E8E93;
+    --color-slate-400: #9E9EA4;
+    --color-slate-300: #C7C7CC;
+    --color-slate-200: #E5E5EA;
+    --color-slate-100: #F2F2F7;
+    --color-slate-50: #F5F5F7;
   }
 
   html[data-theme="light"],
   [data-theme="light"] {
     color-scheme: light;
+    --tenant-accent-hover: color-mix(in oklch, var(--tenant-accent) 86%, black);
+    --tenant-accent-soft: color-mix(in oklch, var(--tenant-accent) 11%, transparent);
+    --tenant-accent-soft-hover: color-mix(in oklch, var(--tenant-accent) 17%, transparent);
+    --tenant-accent-border: color-mix(in oklch, var(--tenant-accent) 26%, transparent);
+    --ui-canvas: #F2F2F4;
+    --ui-canvas-mesh:
+      radial-gradient(ellipse 75% 55% at 12% 0%, color-mix(in oklch, var(--tenant-accent) 6%, transparent), transparent 58%),
+      radial-gradient(ellipse 65% 50% at 88% 100%, color-mix(in oklch, var(--tenant-accent) 4.5%, transparent), transparent 58%),
+      #F2F2F4;
+    --ui-surface: #FFFFFF;
+    --ui-surface-subtle: #F6F6F8;
+    --ui-label: #1D1D1F;
+    --ui-label-secondary: #48484A;
+    --ui-label-tertiary: #636366;
+    --ui-separator: rgba(0, 0, 0, 0.08);
+    --ui-separator-strong: rgba(0, 0, 0, 0.13);
+    --ui-glass-bar: rgba(255, 255, 255, 0.78);
+    --ui-glass-sidebar: rgba(255, 255, 255, 0.82);
+    --ui-row-hover: color-mix(in oklch, var(--tenant-accent) 6.5%, transparent);
+    --status-ok: #15803D;
+    --status-warn: #B45309;
+    --status-danger: #BE123C;
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: #070b14;
-    color: #f5f5f7;
+    background-color: var(--ui-canvas);
+    color: var(--ui-label);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     overflow-x: clip;
   }
 
-  code, pre, .tabular-nums {
+  code,
+  pre,
+  .tabular-nums {
     font-family: var(--tabular-nums);
   }
 }
 
-/* macOS Tahoe (macOS 26) Ambient Wallpaper Mesh */
+/* macOS Tahoe (macOS 26) Ambient Neutral Wallpaper Mesh */
 .tahoe-wallpaper {
-  background-color: #091326;
-  background-image:
-    radial-gradient(at 12% 10%, rgba(10, 132, 255, 0.24) 0px, transparent 50%),
-    radial-gradient(at 88% 14%, rgba(56, 120, 246, 0.20) 0px, transparent 48%),
-    radial-gradient(at 50% 88%, rgba(48, 209, 88, 0.11) 0px, transparent 52%),
-    radial-gradient(at 82% 75%, rgba(100, 210, 255, 0.13) 0px, transparent 45%);
+  background-color: var(--ui-canvas);
+  background-image: var(--ui-canvas-mesh);
   background-attachment: fixed;
 }
 
-/* macOS Tahoe Liquid Glass Surfaces */
+/* Apple Two-Layer Discipline: Functional Layer = Liquid Glass; Content Layer = Opaque Neutral */
 .tahoe-glass {
-  background: linear-gradient(145deg, rgba(28, 36, 56, 0.68) 0%, rgba(17, 23, 38, 0.78) 100%);
-  backdrop-filter: blur(28px) saturate(190%);
-  -webkit-backdrop-filter: blur(28px) saturate(190%);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-separator);
   box-shadow:
-    0 16px 40px -12px rgba(0, 0, 0, 0.55),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.18);
+    0 8px 24px -12px rgba(0, 0, 0, 0.42),
+    inset 0 0.5px 0 0 rgba(255, 255, 255, 0.08);
 }
 
 .tahoe-glass-elevated {
-  background: linear-gradient(145deg, rgba(38, 49, 76, 0.72) 0%, rgba(22, 30, 50, 0.82) 100%);
-  backdrop-filter: blur(32px) saturate(200%);
-  -webkit-backdrop-filter: blur(32px) saturate(200%);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: #222225;
+  border: 1px solid var(--ui-separator-strong);
   box-shadow:
-    0 20px 50px -12px rgba(0, 0, 0, 0.65),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.24);
+    0 20px 48px -14px rgba(0, 0, 0, 0.60),
+    inset 0 0.5px 0 0 rgba(255, 255, 255, 0.12);
 }
 
 .tahoe-card-inner {
-  background: rgba(12, 17, 30, 0.55);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  box-shadow: inset 0 0.5px 0 0 rgba(255, 255, 255, 0.04);
 }
 
 /* ============================================================================
@@ -72,11 +136,11 @@
 ============================================================================ */
 .planning-trip-card {
   container-type: inline-size;
-  background: linear-gradient(165deg, #131f38 0%, #0d1629 56%, #09101f 100%);
-  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: linear-gradient(165deg, #222226 0%, #1C1C1E 56%, #18181B 100%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow:
-    0 10px 24px -8px rgba(2, 6, 23, 0.78),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
+    0 10px 24px -8px rgba(0, 0, 0, 0.58),
+    inset 0 0.5px 0 0 rgba(255, 255, 255, 0.08);
   transition:
     transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 160ms ease,
@@ -93,6 +157,7 @@
 .planning-trip-card[data-card-theme="blue"] {
   border-color: rgba(56, 189, 248, 0.32);
 }
+
 .planning-trip-card[data-card-theme="blue"]:hover {
   border-color: rgba(56, 189, 248, 0.62);
 }
@@ -100,6 +165,7 @@
 .planning-trip-card[data-card-theme="green"] {
   border-color: rgba(52, 211, 153, 0.32);
 }
+
 .planning-trip-card[data-card-theme="green"]:hover {
   border-color: rgba(52, 211, 153, 0.62);
 }
@@ -107,6 +173,7 @@
 .planning-trip-card[data-card-theme="amber"] {
   border-color: rgba(251, 191, 36, 0.34);
 }
+
 .planning-trip-card[data-card-theme="amber"]:hover {
   border-color: rgba(251, 191, 36, 0.64);
 }
@@ -114,6 +181,7 @@
 .planning-trip-card[data-card-theme="purple"] {
   border-color: rgba(192, 132, 252, 0.34);
 }
+
 .planning-trip-card[data-card-theme="purple"]:hover {
   border-color: rgba(192, 132, 252, 0.64);
 }
@@ -123,20 +191,23 @@
 }
 
 .planning-trip-card[data-card-theme="blue"] .planning-card-header {
-  background: linear-gradient(90deg, rgba(14, 116, 244, 0.30) 0%, rgba(16, 29, 56, 0.94) 100%);
-  border-bottom-color: rgba(56, 189, 248, 0.30);
+  background: linear-gradient(90deg, rgba(14, 116, 244, 0.22) 0%, rgba(16, 29, 56, 0.94) 100%);
+  border-bottom-color: rgba(56, 189, 248, 0.24);
 }
+
 .planning-trip-card[data-card-theme="green"] .planning-card-header {
-  background: linear-gradient(90deg, rgba(16, 185, 129, 0.28) 0%, rgba(13, 33, 39, 0.94) 100%);
-  border-bottom-color: rgba(52, 211, 153, 0.30);
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.20) 0%, rgba(13, 33, 39, 0.94) 100%);
+  border-bottom-color: rgba(52, 211, 153, 0.24);
 }
+
 .planning-trip-card[data-card-theme="amber"] .planning-card-header {
-  background: linear-gradient(90deg, rgba(245, 158, 11, 0.26) 0%, rgba(23, 29, 49, 0.95) 100%);
-  border-bottom-color: rgba(251, 191, 36, 0.34);
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.18) 0%, rgba(23, 29, 49, 0.95) 100%);
+  border-bottom-color: rgba(251, 191, 36, 0.26);
 }
+
 .planning-trip-card[data-card-theme="purple"] .planning-card-header {
-  background: linear-gradient(90deg, rgba(168, 85, 247, 0.28) 0%, rgba(24, 24, 52, 0.94) 100%);
-  border-bottom-color: rgba(192, 132, 252, 0.32);
+  background: linear-gradient(90deg, rgba(168, 85, 247, 0.20) 0%, rgba(24, 24, 52, 0.94) 100%);
+  border-bottom-color: rgba(192, 132, 252, 0.24);
 }
 
 .planning-card-dot {
@@ -145,18 +216,22 @@
   border-radius: 9999px;
   flex-shrink: 0;
 }
+
 .planning-trip-card[data-card-theme="blue"] .planning-card-dot {
   background-color: #38bdf8;
   box-shadow: 0 0 8px rgba(56, 189, 248, 0.65);
 }
+
 .planning-trip-card[data-card-theme="green"] .planning-card-dot {
   background-color: #34d399;
   box-shadow: 0 0 8px rgba(52, 211, 153, 0.6);
 }
+
 .planning-trip-card[data-card-theme="amber"] .planning-card-dot {
   background-color: #fbbf24;
   box-shadow: 0 0 8px rgba(251, 191, 36, 0.6);
 }
+
 .planning-trip-card[data-card-theme="purple"] .planning-card-dot {
   background-color: #c084fc;
   box-shadow: 0 0 8px rgba(192, 132, 252, 0.6);
@@ -173,12 +248,10 @@
 }
 
 .planning-card-map-mask {
-  background: linear-gradient(
-    96deg,
-    rgba(11, 20, 38, 0.92) 0%,
-    rgba(13, 24, 46, 0.64) 46%,
-    rgba(15, 30, 58, 0.22) 100%
-  );
+  background: linear-gradient(96deg,
+      rgba(11, 20, 38, 0.92) 0%,
+      rgba(13, 24, 46, 0.64) 46%,
+      rgba(15, 30, 58, 0.22) 100%);
 }
 
 .planning-card-cargo {
@@ -190,21 +263,19 @@
 }
 
 .planning-pill-ldm {
-  background: rgba(8, 35, 64, 0.78);
-  backdrop-filter: blur(4px);
-  border: 1px solid rgba(56, 189, 248, 0.44);
-  color: #bae6fd;
+  background: rgba(14, 165, 233, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.26);
+  color: #7dd3fc;
 }
 
 .planning-pill-tons {
-  background: rgba(54, 32, 8, 0.80);
-  backdrop-filter: blur(4px);
-  border: 1px solid rgba(251, 191, 36, 0.46);
-  color: #fde68a;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(251, 191, 36, 0.26);
+  color: #fcd34d;
 }
 
 .planning-card-divider {
-  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  border-top: 1px solid rgba(148, 163, 184, 0.15);
 }
 
 .planning-card-route {
@@ -213,19 +284,17 @@
 }
 
 .planning-card-km {
-  background: rgba(11, 20, 38, 0.78);
-  backdrop-filter: blur(4px);
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  color: #e2e8f0;
+  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  color: #cbd5e1;
   border-radius: 0.375rem;
   padding: 1.5px 5px;
   line-height: 1.15;
 }
 
 .planning-card-temp {
-  background: rgba(8, 47, 73, 0.84);
-  backdrop-filter: blur(4px);
-  border: 1px solid rgba(56, 189, 248, 0.46);
+  background: rgba(14, 116, 144, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.26);
   color: #bae6fd;
   border-radius: 0.375rem;
   padding: 1.5px 5px;
@@ -237,9 +306,8 @@
 }
 
 .planning-driver-chip {
-  background: rgba(11, 20, 38, 0.76);
-  backdrop-filter: blur(4px);
-  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(9, 17, 34, 0.68);
+  border: 1px solid rgba(148, 163, 184, 0.14);
   color: #f1f5f9;
 }
 
@@ -278,12 +346,15 @@
 [data-theme="light"] .planning-trip-card[data-card-theme="blue"] {
   border-color: rgba(59, 130, 246, 0.45) !important;
 }
+
 [data-theme="light"] .planning-trip-card[data-card-theme="green"] {
   border-color: rgba(34, 197, 94, 0.45) !important;
 }
+
 [data-theme="light"] .planning-trip-card[data-card-theme="amber"] {
   border-color: rgba(245, 158, 11, 0.50) !important;
 }
+
 [data-theme="light"] .planning-trip-card[data-card-theme="purple"] {
   border-color: rgba(168, 85, 247, 0.45) !important;
 }
@@ -292,14 +363,17 @@
   background: linear-gradient(90deg, rgba(14, 165, 233, 0.16) 0%, rgba(240, 249, 255, 0.96) 100%) !important;
   border-bottom-color: rgba(56, 189, 248, 0.45) !important;
 }
+
 [data-theme="light"] .planning-trip-card[data-card-theme="green"] .planning-card-header {
   background: linear-gradient(90deg, rgba(16, 185, 129, 0.16) 0%, rgba(240, 253, 244, 0.96) 100%) !important;
   border-bottom-color: rgba(52, 211, 153, 0.48) !important;
 }
+
 [data-theme="light"] .planning-trip-card[data-card-theme="amber"] .planning-card-header {
   background: linear-gradient(90deg, rgba(245, 158, 11, 0.18) 0%, rgba(255, 251, 235, 0.96) 100%) !important;
   border-bottom-color: rgba(251, 191, 36, 0.55) !important;
 }
+
 [data-theme="light"] .planning-trip-card[data-card-theme="purple"] .planning-card-header {
   background: linear-gradient(90deg, rgba(168, 85, 247, 0.16) 0%, rgba(250, 245, 255, 0.96) 100%) !important;
   border-bottom-color: rgba(192, 132, 252, 0.48) !important;
@@ -309,14 +383,17 @@
   background-color: #0284c7 !important;
   box-shadow: none !important;
 }
+
 [data-theme="light"] .planning-trip-card[data-card-theme="green"] .planning-card-dot {
   background-color: #059669 !important;
   box-shadow: none !important;
 }
+
 [data-theme="light"] .planning-trip-card[data-card-theme="amber"] .planning-card-dot {
   background-color: #d97706 !important;
   box-shadow: none !important;
 }
+
 [data-theme="light"] .planning-trip-card[data-card-theme="purple"] .planning-card-dot {
   background-color: #9333ea !important;
   box-shadow: none !important;
@@ -342,24 +419,22 @@
 }
 
 [data-theme="light"] .planning-card-map-mask {
-  background: linear-gradient(
-    95deg,
-    rgba(255, 255, 255, 0.95) 0%,
-    rgba(255, 255, 255, 0.76) 48%,
-    rgba(255, 255, 255, 0.20) 100%
-  ) !important;
+  background: linear-gradient(95deg,
+      rgba(255, 255, 255, 0.95) 0%,
+      rgba(255, 255, 255, 0.76) 48%,
+      rgba(255, 255, 255, 0.20) 100%) !important;
 }
 
 [data-theme="light"] .planning-pill-ldm {
-  background: #f0f9ff !important;
-  border-color: #bae6fd !important;
+  background: rgba(2, 132, 199, 0.08) !important;
+  border-color: rgba(2, 132, 199, 0.22) !important;
   color: #0369a1 !important;
 }
 
 [data-theme="light"] .planning-pill-tons {
-  background: #fff7ed !important;
-  border-color: #fed7aa !important;
-  color: #c2410c !important;
+  background: rgba(217, 119, 6, 0.08) !important;
+  border-color: rgba(217, 119, 6, 0.22) !important;
+  color: #b45309 !important;
 }
 
 [data-theme="light"] .planning-card-divider {
@@ -367,14 +442,14 @@
 }
 
 [data-theme="light"] .planning-card-km {
-  background: #f1f5f9 !important;
-  border: 1px solid #cbd5e1 !important;
-  color: #334155 !important;
+  background: #f8fafc !important;
+  border: 1px solid #e2e8f0 !important;
+  color: #475569 !important;
 }
 
 [data-theme="light"] .planning-card-temp {
-  background: #e0f2fe !important;
-  border: 1px solid #7dd3fc !important;
+  background: rgba(2, 132, 199, 0.09) !important;
+  border: 1px solid rgba(2, 132, 199, 0.24) !important;
   color: #0369a1 !important;
   text-shadow: none !important;
 }
@@ -388,7 +463,7 @@
 }
 
 [data-theme="light"] .planning-driver-chip {
-  background: #f1f5f9 !important;
+  background: #f8fafc !important;
   border-color: #e2e8f0 !important;
   color: #1e293b !important;
 }
@@ -418,9 +493,11 @@
   .planning-trip-card {
     border: 1px solid CanvasText;
   }
+
   .planning-card-header {
     border-bottom: 1px solid CanvasText;
   }
+
   .planning-pill-ldm,
   .planning-pill-tons,
   .planning-card-km,
@@ -431,30 +508,70 @@
   }
 }
 
-.tahoe-pill-nav {
-  background: rgba(15, 21, 36, 0.78);
-  backdrop-filter: blur(30px) saturate(200%);
-  -webkit-backdrop-filter: blur(30px) saturate(200%);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow:
-    0 20px 50px rgba(0, 0, 0, 0.75),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.22);
-}
-
 .tahoe-btn-primary {
   border-radius: 9999px;
-  background-color: #007aff;
-  background-image: linear-gradient(180deg, #1a8cff 0%, #007aff 100%);
-  color: #ffffff;
-  border: 1px solid rgba(255, 255, 255, 0.25);
+  background-color: var(--tenant-accent);
+  background-image: var(--tenant-accent-gradient);
+  color: var(--tenant-accent-fg);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   box-shadow:
-    0 6px 20px -4px rgba(0, 122, 255, 0.55),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.35);
+    0 4px 14px -4px var(--tenant-accent-shadow),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.28);
 }
 
 .tahoe-btn-primary:hover {
-  background-color: #0a84ff;
-  background-image: linear-gradient(180deg, #3399ff 0%, #0a84ff 100%);
+  filter: brightness(1.06);
+}
+
+/* Sidebar Active Row — Dynamic multi-tenant translucent accent pill */
+.tps-sidebar-item-active {
+  background-color: var(--tenant-accent-soft) !important;
+  border-color: var(--tenant-accent-border) !important;
+  color: var(--tenant-accent-text) !important;
+  box-shadow: none !important;
+}
+
+.tps-sidebar-item-active svg.lucide {
+  color: var(--tenant-accent-text) !important;
+}
+
+.tps-sidebar-item-active .tps-sidebar-title {
+  color: #ffffff !important;
+  font-weight: 700;
+}
+
+.tps-sidebar-item-active .tps-sidebar-sub {
+  color: rgba(255, 255, 255, 0.70) !important;
+}
+
+.tps-sidebar-item-active .tps-sidebar-badge {
+  background-color: var(--tenant-accent-soft-hover) !important;
+  color: var(--tenant-accent-text) !important;
+}
+
+[data-theme="light"] .tps-sidebar-item-active {
+  background-color: var(--tenant-accent-soft) !important;
+  border-color: var(--tenant-accent-border) !important;
+  color: var(--tenant-accent-text) !important;
+  box-shadow: none !important;
+}
+
+[data-theme="light"] .tps-sidebar-item-active svg.lucide {
+  color: var(--tenant-accent-text) !important;
+}
+
+[data-theme="light"] .tps-sidebar-item-active .tps-sidebar-title {
+  color: var(--tenant-accent-text) !important;
+  font-weight: 700;
+}
+
+[data-theme="light"] .tps-sidebar-item-active .tps-sidebar-sub {
+  color: #48484a !important;
+}
+
+[data-theme="light"] .tps-sidebar-item-active .tps-sidebar-badge {
+  background-color: var(--tenant-accent-soft-hover) !important;
+  color: var(--tenant-accent-text) !important;
 }
 
 /* Zero Ghost Border / Residual Outline on Tab & Menu Switching */
@@ -463,7 +580,7 @@ aside nav button,
 nav[aria-label="Meniu mobil"] button,
 [role="tab"],
 [role="tablist"] button,
-[role="group"] > button {
+[role="group"]>button {
   transition: none !important;
   outline: none;
 }
@@ -473,18 +590,18 @@ aside nav button:focus-visible,
 nav[aria-label="Meniu mobil"] button:focus-visible,
 [role="tab"]:focus-visible,
 [role="tablist"] button:focus-visible,
-[role="group"] > button:focus-visible {
-  outline: 2px solid #0a84ff;
+[role="group"]>button:focus-visible {
+  outline: 2px solid var(--tenant-focus-ring);
   outline-offset: 2px;
 }
 
-[data-theme="light"] aside nav button:not(.tahoe-btn-primary) {
+[data-theme="light"] aside nav button:not(.tahoe-btn-primary):not(.tps-sidebar-item-active) {
   border-color: transparent !important;
   box-shadow: none !important;
 }
 
-[data-theme="light"] aside nav button:not(.tahoe-btn-primary):hover {
-  background-color: #f1f5f9 !important;
+[data-theme="light"] aside nav button:not(.tahoe-btn-primary):not(.tps-sidebar-item-active):hover {
+  background-color: rgba(15, 23, 42, 0.045) !important;
   border-color: transparent !important;
 }
 
@@ -500,38 +617,49 @@ nav[aria-label="Meniu mobil"] button:focus-visible,
   background: rgba(255, 255, 255, 0.13);
 }
 
-/* Accessible Capsule Tabs — styled directly from aria-selected with non-color border indicator */
+/* Accessible Apple Segmented Controls ([role="tablist"] + [role="tab"]) — neutral track & elevated active segment */
+[role="tablist"] {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 9999px;
+  padding: 3px;
+}
+
 [role="tab"] {
   position: relative;
   border-radius: 9999px;
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+[role="tab"]:hover:not([aria-selected="true"]) {
+  background: rgba(255, 255, 255, 0.06) !important;
+  color: #ffffff !important;
 }
 
 [role="tab"][aria-selected="true"] {
-  background: linear-gradient(180deg, #1a8cff 0%, #007aff 100%) !important;
-  border-color: #0a84ff !important;
+  background: rgba(255, 255, 255, 0.19) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
   color: #ffffff !important;
   box-shadow:
-    0 6px 18px -4px rgba(10, 132, 255, 0.45),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.32) !important;
+    0 2px 8px -2px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.24) !important;
 }
 
-[role="tab"][aria-selected="true"] > svg,
-[role="tab"][aria-selected="true"] > span:not(.demo-badge) {
+[role="tab"][aria-selected="true"]>svg,
+[role="tab"][aria-selected="true"]>span:not(.demo-badge) {
   color: #ffffff !important;
-}
-
-[role="tab"][aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  inset: auto 14px 2.5px;
-  border-block-end: 2px solid rgba(255, 255, 255, 0.85);
-  border-radius: 9999px;
-  pointer-events: none;
 }
 
 @media (forced-colors: active) {
   [role="tab"][aria-selected="true"]::after {
-    border-block-end-color: Highlight;
+    content: "";
+    position: absolute;
+    inset: auto 14px 2.5px;
+    border-block-end: 2px solid Highlight;
+    border-radius: 9999px;
+    pointer-events: none;
   }
 
   .tps-nav-tab-btn[aria-current="page"],
@@ -585,6 +713,7 @@ nav[aria-label="Meniu mobil"] button:focus-visible,
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
@@ -616,7 +745,13 @@ nav[aria-label="Meniu mobil"] button:focus-visible,
   --tabular-nums: "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif;
 }
 
-html, body, #root, button, input, select, textarea {
+html,
+body,
+#root,
+button,
+input,
+select,
+textarea {
   font-family: "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif;
   font-feature-settings: "liga" 0, "clig" 0, "calt" 0;
   -webkit-font-smoothing: antialiased;
@@ -625,13 +760,18 @@ html, body, #root, button, input, select, textarea {
 
 .tabular-nums,
 [class*="tabular-nums"],
-code, pre, kbd, samp {
+code,
+pre,
+kbd,
+samp {
   font-family: "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif;
   font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 1023px) {
-  html, body {
+
+  html,
+  body {
     max-width: 100%;
     overflow-x: clip;
   }
@@ -643,51 +783,44 @@ code, pre, kbd, samp {
 html[data-theme="light"] body,
 [data-theme="light"].tahoe-wallpaper,
 [data-theme="light"] .tahoe-wallpaper {
-  background-color: #eef2f7 !important;
-  background-image:
-    radial-gradient(at 12% 10%, rgba(2, 132, 199, 0.10) 0px, transparent 48%),
-    radial-gradient(at 88% 14%, rgba(99, 102, 241, 0.08) 0px, transparent 45%),
-    radial-gradient(at 50% 88%, rgba(22, 163, 74, 0.07) 0px, transparent 52%) !important;
+  background-color: var(--ui-canvas) !important;
+  background-image: var(--ui-canvas-mesh) !important;
   color: #0f172a !important;
 }
 
 [data-theme="light"] aside,
 [data-theme="light"] header {
-  background: rgba(255, 255, 255, 0.95) !important;
-  border-color: rgba(15, 23, 42, 0.11) !important;
+  background: var(--ui-glass-sidebar) !important;
+  backdrop-filter: blur(28px) saturate(185%) !important;
+  -webkit-backdrop-filter: blur(28px) saturate(185%) !important;
+  border-color: var(--ui-separator) !important;
   color: #0f172a !important;
-  box-shadow: 0 4px 20px -4px rgba(15, 23, 42, 0.06);
+  box-shadow: 0 4px 20px -4px rgba(0, 0, 0, 0.07);
 }
 
 [data-theme="light"] .tahoe-glass {
-  background: linear-gradient(145deg, rgba(255, 255, 255, 0.97) 0%, rgba(248, 250, 252, 0.99) 100%) !important;
-  border: 1px solid rgba(15, 23, 42, 0.11) !important;
+  background: var(--ui-surface) !important;
+  border: 1px solid var(--ui-separator) !important;
   box-shadow:
-    0 10px 28px -10px rgba(15, 23, 42, 0.08),
+    0 8px 24px -12px rgba(0, 0, 0, 0.08),
     inset 0 1px 0 0 rgba(255, 255, 255, 1) !important;
   color: #0f172a !important;
 }
 
 [data-theme="light"] .tahoe-glass-elevated {
-  background: linear-gradient(145deg, #ffffff 0%, #f8fafc 100%) !important;
-  border: 1px solid rgba(15, 23, 42, 0.14) !important;
+  background: var(--ui-surface) !important;
+  border: 1px solid var(--ui-separator-strong) !important;
   box-shadow:
-    0 14px 34px -10px rgba(15, 23, 42, 0.11),
+    0 12px 32px -12px rgba(0, 0, 0, 0.11),
     inset 0 1px 0 0 rgba(255, 255, 255, 1) !important;
   color: #0f172a !important;
 }
 
 [data-theme="light"] .tahoe-card-inner {
-  background: #ffffff !important;
-  border: 1px solid #e2e8f0 !important;
-  box-shadow: 0 2px 8px -2px rgba(15, 23, 42, 0.05) !important;
+  background: var(--ui-surface-subtle) !important;
+  border: 1px solid var(--ui-separator) !important;
+  box-shadow: 0 1px 4px -1px rgba(0, 0, 0, 0.04) !important;
   color: #0f172a !important;
-}
-
-[data-theme="light"] .tahoe-pill-nav {
-  background: rgba(255, 255, 255, 0.96) !important;
-  border: 1px solid rgba(15, 23, 42, 0.14) !important;
-  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.16) !important;
 }
 
 [data-theme="light"] .tahoe-btn-secondary:not([aria-selected="true"]) {
@@ -701,18 +834,36 @@ html[data-theme="light"] body,
   background: #e2e8f0 !important;
 }
 
-[data-theme="light"] [role="tab"][aria-selected="true"] {
-  background: linear-gradient(180deg, #1a8cff 0%, #007aff 100%) !important;
-  border-color: #0a84ff !important;
-  color: #ffffff !important;
-  box-shadow:
-    0 6px 18px -4px rgba(10, 132, 255, 0.40),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.35) !important;
+[data-theme="light"] [role="tablist"] {
+  background: rgba(118, 118, 128, 0.12) !important;
+  border-color: rgba(15, 23, 42, 0.06) !important;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.05) !important;
 }
 
-[data-theme="light"] [role="tab"][aria-selected="true"] > svg,
-[data-theme="light"] [role="tab"][aria-selected="true"] > span:not(.demo-badge) {
-  color: #ffffff !important;
+[data-theme="light"] [role="tab"] {
+  background: transparent !important;
+  border-color: transparent !important;
+  color: #475569 !important;
+  box-shadow: none !important;
+}
+
+[data-theme="light"] [role="tab"]:hover:not([aria-selected="true"]) {
+  background: rgba(15, 23, 42, 0.045) !important;
+  color: #0f172a !important;
+}
+
+[data-theme="light"] [role="tab"][aria-selected="true"] {
+  background: #ffffff !important;
+  border-color: rgba(15, 23, 42, 0.06) !important;
+  color: #0f172a !important;
+  box-shadow:
+    0 1px 3px rgba(15, 23, 42, 0.12),
+    0 0 0 0.5px rgba(15, 23, 42, 0.04) !important;
+}
+
+[data-theme="light"] [role="tab"][aria-selected="true"]>svg,
+[data-theme="light"] [role="tab"][aria-selected="true"]>span:not(.demo-badge) {
+  color: #0f172a !important;
 }
 
 /* Inner recessed boxes (`bg-black/20`, `bg-black/30`, etc. that are NOT fixed modal overlays) -> clean light slate `#f8fafc` instead of muddy gray */
@@ -726,6 +877,22 @@ html[data-theme="light"] body,
   background-color: #f8fafc !important;
   border-color: #e2e8f0 !important;
   color: #0f172a !important;
+}
+
+/* Hardcoded dark containers -> true neutral Apple charcoal in Dark Mode (zero bluish tint) */
+html.dark .bg-\[\#0e1526\],
+html.dark .bg-\[\#090d16\],
+html.dark .bg-\[\#111827\] {
+  background-color: #1C1C1E !important;
+  border-color: rgba(255, 255, 255, 0.10) !important;
+}
+
+html.dark .bg-\[\#0b101d\],
+html.dark .bg-\[\#141d33\],
+html.dark .bg-\[\#151e34\],
+html.dark .bg-\[\#161f33\] {
+  background-color: #262629 !important;
+  border-color: rgba(255, 255, 255, 0.10) !important;
 }
 
 /* Hardcoded dark containers & cards (`#0e1526`, `#090d16`, `#111827`, `#0b101d`, `#141d33`, `#151e34`, `#161f33`) */
@@ -840,7 +1007,7 @@ html[data-theme="light"] body,
 [data-theme="light"] .text-\[\#0A84FF\],
 [data-theme="light"] .text-blue-300,
 [data-theme="light"] .text-blue-400 {
-  color: #1d4ed8 !important;
+  color: var(--tenant-accent-text) !important;
 }
 
 [data-theme="light"] .text-\[\#30D158\],
@@ -861,12 +1028,30 @@ html[data-theme="light"] body,
 [data-theme="light"] .text-\[\#5E5CE6\],
 [data-theme="light"] .text-indigo-300,
 [data-theme="light"] .text-indigo-400 {
-  color: #4338ca !important;
+  color: #007aff !important;
 }
 
 [data-theme="light"] .text-purple-300,
 [data-theme="light"] .text-\[\#d8b4fe\] {
-  color: #6d28d9 !important;
+  color: #007aff !important;
+}
+
+[data-theme="light"] .bg-purple-500\/15,
+[data-theme="light"] .bg-purple-500\/20 {
+  background-color: rgba(0, 122, 255, 0.10) !important;
+  border-color: rgba(0, 122, 255, 0.28) !important;
+}
+
+.tps-chip-sofer {
+  background-color: rgba(255, 255, 255, 0.10);
+  color: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.20);
+}
+
+[data-theme="light"] .tps-chip-sofer {
+  background-color: #f1f5f9 !important;
+  color: #334155 !important;
+  border-color: #cbd5e1 !important;
 }
 
 [data-theme="light"] .text-\[\#f472b6\] {
@@ -876,39 +1061,57 @@ html[data-theme="light"] body,
 [data-theme="light"] .text-\[\#FF453A\],
 [data-theme="light"] .text-red-300,
 [data-theme="light"] .text-red-400,
+[data-theme="light"] .text-rose-200,
 [data-theme="light"] .text-rose-300,
 [data-theme="light"] .text-rose-400 {
   color: #be123c !important;
 }
 
-/* Preserve white text on solid primary/colored buttons & active badges in Light Mode */
+/* Preserve automatic WCAG AA foreground on dynamic tenant primary CTA in Light Mode */
 [data-theme="light"] .tahoe-btn-primary,
-[data-theme="light"] .tahoe-btn-primary *,
+[data-theme="light"] .tahoe-btn-primary * {
+  color: var(--tenant-accent-fg) !important;
+}
+
+/* Preserve white text on solid static status/colored pills & active badges in Light Mode */
 [data-theme="light"] .bg-\[\#0A84FF\],
 [data-theme="light"] .bg-\[\#0A84FF\] *,
 [data-theme="light"] .bg-\[\#007AFF\],
 [data-theme="light"] .bg-\[\#007AFF\] *,
 [data-theme="light"] .bg-\[\#0284c7\],
 [data-theme="light"] .bg-\[\#0284c7\] *,
-[data-theme="light"] .bg-indigo-600,
-[data-theme="light"] .bg-indigo-600 *,
-[data-theme="light"] .bg-indigo-500,
-[data-theme="light"] .bg-indigo-500 *,
 [data-theme="light"] .bg-emerald-600,
 [data-theme="light"] .bg-emerald-600 *,
 [data-theme="light"] .bg-emerald-500,
 [data-theme="light"] .bg-emerald-500 *,
-[data-theme="light"] .bg-\[\#30D158\],
-[data-theme="light"] .bg-\[\#30D158\] *,
 [data-theme="light"] .bg-blue-600,
 [data-theme="light"] .bg-blue-600 *,
 [data-theme="light"] .bg-blue-500,
 [data-theme="light"] .bg-blue-500 *,
 [data-theme="light"] .bg-rose-500,
-[data-theme="light"] .bg-rose-500 *,
-[data-theme="light"] [role="tab"][aria-selected="true"],
-[data-theme="light"] [role="tab"][aria-selected="true"] *:not(.demo-badge) {
+[data-theme="light"] .bg-rose-500 * {
   color: #ffffff !important;
+}
+
+/* .bg-[#30D158] contrast in Light Mode: dark emerald for white-text controls, dark ink for slate-950/black */
+[data-theme="light"] .bg-\[\#30D158\].text-white {
+  background-color: #15803d !important;
+  color: #ffffff !important;
+}
+
+[data-theme="light"] .bg-\[\#30D158\].text-white:hover {
+  background-color: #166534 !important;
+}
+
+[data-theme="light"] .bg-\[\#30D158\].text-white * {
+  color: #ffffff !important;
+}
+
+[data-theme="light"] .bg-\[\#30D158\].text-slate-950,
+[data-theme="light"] .bg-\[\#30D158\].text-slate-950 *,
+[data-theme="light"] .bg-\[\#30D158\].text-black,
+[data-theme="light"] .bg-\[\#30D158\].text-black * {
+  color: #052e16 !important;
 }
 
 [data-theme="light"] .bg-\[\#0A84FF\] .bg-white\/20,
@@ -959,9 +1162,9 @@ html[data-theme="light"] body,
   border-color: #e2e8f0 !important;
 }
 
-[data-theme="light"] .divide-white\/10 > :not([hidden]) ~ :not([hidden]),
-[data-theme="light"] .divide-slate-800\/80 > :not([hidden]) ~ :not([hidden]),
-[data-theme="light"] .divide-slate-800 > :not([hidden]) ~ :not([hidden]) {
+[data-theme="light"] .divide-white\/10> :not([hidden])~ :not([hidden]),
+[data-theme="light"] .divide-slate-800\/80> :not([hidden])~ :not([hidden]),
+[data-theme="light"] .divide-slate-800> :not([hidden])~ :not([hidden]) {
   border-color: #e2e8f0 !important;
 }
 
@@ -976,6 +1179,7 @@ html[data-theme="light"] body,
 [data-theme="light"] ::-webkit-scrollbar-thumb {
   background: rgba(15, 23, 42, 0.22);
 }
+
 [data-theme="light"] ::-webkit-scrollbar-thumb:hover {
   background: rgba(15, 23, 42, 0.35);
 }
@@ -994,6 +1198,8 @@ body.modal-scroll-locked {
   overscroll-behavior: none !important;
 }
 
+.modal-backdrop-lock,
+.modal-backdrop-lock [role="dialog"],
 dialog:modal {
   overscroll-behavior: contain;
 }
@@ -1014,76 +1220,113 @@ dialog.fleet-pdf-dialog::backdrop {
   display: none !important;
 }
 
-/* AccuWeather / Windy style animated wind streamlines & radar glow on Leaflet SVG paths */
-@keyframes windStreamFlow {
-  from {
-    stroke-dashoffset: 36;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
+/* Shared circular modal close button (`X`) — Dark & Light Mode Apple HIG */
+.tps-modal-close {
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  color: rgba(248, 250, 252, 0.85);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.12);
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
-.accuweather-wind-stream {
-  stroke-dasharray: 10 8;
-  animation: windStreamFlow 1.25s linear infinite;
+.tps-modal-close:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #ffffff;
 }
 
-.accuweather-radar-cell {
-  filter: blur(5px);
+[data-theme="light"] .tps-modal-close {
+  background: #f1f5f9 !important;
+  border-color: #cbd5e1 !important;
+  color: #334155 !important;
+  box-shadow: none !important;
 }
 
-
-
-
+[data-theme="light"] .tps-modal-close:hover {
+  background: #e2e8f0 !important;
+  border-color: #94a3b8 !important;
+  color: #0f172a !important;
+}
 
 /* Avertisment (ex. Soft-Lock) în fereastra „Unde pun comanda?” — lizibil în ambele teme */
 .ldm-warning-box {
   background-color: rgba(217, 119, 6, 0.22);
   color: #fde68a;
 }
+
 [data-theme="light"] .ldm-warning-box {
   background-color: rgba(217, 119, 6, 0.14);
   color: #92400e;
 }
 
-/* Antetul tabelului „Mașinile mele” (vederea Listă) — stil Finder, ambele teme */
+/* Antetul tuturor tabelelor de listă — stil Finder macOS Tahoe, ambele teme */
 .fleet-list-th {
-  background-color: rgba(15, 23, 42, 0.92) !important;
-  color: rgba(255, 255, 255, 0.65) !important;
+  background-color: rgba(15, 23, 42, 0.88) !important;
+  color: rgba(255, 255, 255, 0.68) !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.045em;
 }
+
+.fleet-list-th:not(:last-child) {
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.06);
+}
+
 .fleet-list-th button[data-active="true"] {
   color: #64d2ff !important;
+  background-color: rgba(10, 132, 255, 0.14);
 }
+
 [data-theme="light"] .fleet-list-th {
-  background-color: rgba(246, 247, 251, 0.94) !important;
-  color: rgba(15, 23, 42, 0.62) !important;
-  border-bottom-color: rgba(15, 23, 42, 0.14) !important;
+  background-color: rgba(246, 248, 252, 0.92) !important;
+  color: rgba(15, 23, 42, 0.64) !important;
+  border-bottom-color: rgba(15, 23, 42, 0.13) !important;
 }
+
+[data-theme="light"] .fleet-list-th:not(:last-child) {
+  box-shadow: inset -1px 0 0 rgba(15, 23, 42, 0.06);
+}
+
 [data-theme="light"] .fleet-list-th button:hover {
   color: #0f172a !important;
+  background-color: rgba(15, 23, 42, 0.06) !important;
 }
+
 [data-theme="light"] .fleet-list-th button[data-active="true"] {
-  color: #0a84ff !important;
+  color: #0066cc !important;
+  background-color: rgba(0, 122, 255, 0.10) !important;
 }
 
 .tahoe-bulk-bar {
   background-color: rgba(10, 132, 255, 0.12);
   border-color: rgba(10, 132, 255, 0.4);
 }
+
 [data-theme="light"] .tahoe-bulk-bar {
   background-color: rgba(10, 132, 255, 0.08);
   border-color: rgba(10, 132, 255, 0.35);
 }
 
-/* Pastilă DEMO — vizibilă în ambele teme */
-.demo-badge,
+/* Pastilă DEMO — subtilă, neutră Apple HIG în ambele teme */
+.demo-badge {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: rgba(255, 255, 255, 0.72) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+}
+
 [data-theme="light"] .demo-badge,
 [data-theme="light"] .bg-\[\#0A84FF\] .demo-badge,
 [data-theme="light"] .tahoe-btn-primary .demo-badge {
-  background: #fff3cd !important;
-  color: #7a4a00 !important;
-  border: 1px solid #f0b429 !important;
+  background: rgba(118, 118, 128, 0.10) !important;
+  color: #475569 !important;
+  border: 1px solid rgba(15, 23, 42, 0.10) !important;
 }
 
 /* ============================================================================
@@ -1156,10 +1399,21 @@ dialog.fleet-pdf-dialog::backdrop {
   transform-origin: right center;
 }
 
-.bts-speed-streak-1 { animation-delay: 0s; }
-.bts-speed-streak-2 { animation-delay: 0.22s; }
-.bts-speed-streak-3 { animation-delay: 0.44s; }
-.bts-speed-streak-4 { animation-delay: 0.66s; }
+.bts-speed-streak-1 {
+  animation-delay: 0s;
+}
+
+.bts-speed-streak-2 {
+  animation-delay: 0.22s;
+}
+
+.bts-speed-streak-3 {
+  animation-delay: 0.44s;
+}
+
+.bts-speed-streak-4 {
+  animation-delay: 0.66s;
+}
 
 .bts-wind-arc {
   animation: btsWindArc 2.3s ease-in-out infinite;
@@ -1176,15 +1430,25 @@ dialog.fleet-pdf-dialog::backdrop {
 }
 
 @keyframes btsRigCruise {
-  0%, 100% { transform: translate(0px, 0px); }
-  50% { transform: translate(1.1px, -1.1px); }
+
+  0%,
+  100% {
+    transform: translate(0px, 0px);
+  }
+
+  50% {
+    transform: translate(1.1px, -1.1px);
+  }
 }
 
 @keyframes btsSlipstream {
-  0%, 100% {
+
+  0%,
+  100% {
     opacity: 0.42;
     transform: translateX(0px) scaleX(0.94);
   }
+
   50% {
     opacity: 1;
     transform: translateX(-4.5px) scaleX(1.05);
@@ -1192,24 +1456,51 @@ dialog.fleet-pdf-dialog::backdrop {
 }
 
 @keyframes btsWindArc {
-  0%, 100% { opacity: 0.78; transform: translateX(0px); }
-  50% { opacity: 1; transform: translateX(-1.8px); }
+
+  0%,
+  100% {
+    opacity: 0.78;
+    transform: translateX(0px);
+  }
+
+  50% {
+    opacity: 1;
+    transform: translateX(-1.8px);
+  }
 }
 
 @keyframes btsSheenSweep {
-  0%, 18% { transform: translateX(0px) skewX(-18deg); }
-  52%, 100% { transform: translateX(620px) skewX(-18deg); }
+
+  0%,
+  18% {
+    transform: translateX(0px) skewX(-18deg);
+  }
+
+  52%,
+  100% {
+    transform: translateX(620px) skewX(-18deg);
+  }
 }
 
 @keyframes btsRoadFlow {
-  from { stroke-dashoffset: 0; }
-  to { stroke-dashoffset: 34; }
+  from {
+    stroke-dashoffset: 0;
+  }
+
+  to {
+    stroke-dashoffset: 34;
+  }
 }
 
 /* Native Calendar Date Input (.tms-calendar-input) — theme-aware popup & zero duplicate icon */
 .tms-calendar-input {
   color-scheme: dark;
   min-height: 38px;
+}
+
+/* Prevent native dropdown chevrons from clipping against tight pill borders */
+select.rounded-full:not(.appearance-none) {
+  padding-inline-end: 2.125rem;
 }
 
 [data-theme="light"] .tms-calendar-input {
@@ -1397,6 +1688,7 @@ dialog.fleet-pdf-dialog::backdrop {
 }
 
 @media (forced-colors: active) {
+
   .tps-offers-badge,
   .tps-lang-menu,
   .tps-lang-option[data-active="true"],
@@ -1446,7 +1738,7 @@ input[type="datetime-local"] {
   color-scheme: light;
 }
 
-[data-theme="light"] .divide-white\/8 > :not([hidden]) ~ :not([hidden]) {
+[data-theme="light"] .divide-white\/8> :not([hidden])~ :not([hidden]) {
   border-color: #e2e8f0 !important;
 }
 
@@ -1454,8 +1746,9 @@ input[type="datetime-local"] {
   background-color: #f8fafc !important;
 }
 
-[data-theme="light"] .hover\:bg-white\/\[0\.03\]:hover {
-  background-color: #f8fafc !important;
+[data-theme="light"] .hover\:bg-white\/\[0\.03\]:hover,
+[data-theme="light"] .hover\:bg-white\/10:hover {
+  background-color: rgba(15, 23, 42, 0.06) !important;
 }
 
 /* Responsive Users & Roles Table — @container stacked layout on < 640px */
@@ -1464,6 +1757,7 @@ input[type="datetime-local"] {
    Zero impact on Desktop (`>= 1024px` PC layout remains 100% untouched)
 ============================================================================ */
 @media (max-width: 1023px) {
+
   h1,
   h2,
   h3 {
@@ -1509,11 +1803,9 @@ input[type="datetime-local"] {
     bottom: 0;
     border-radius: 0;
     background-color: #0b1d3a;
-    background-image: linear-gradient(
-      180deg,
-      rgba(12, 32, 64, 0.98) 0%,
-      #09172e 100%
-    );
+    background-image: linear-gradient(180deg,
+        rgba(12, 32, 64, 0.98) 0%,
+        #09172e 100%);
     backdrop-filter: blur(24px) saturate(180%);
     -webkit-backdrop-filter: blur(24px) saturate(180%);
     border-top: 1px solid rgba(255, 255, 255, 0.12);
@@ -1543,11 +1835,9 @@ input[type="datetime-local"] {
 
   [data-theme="light"] .tps-mobile-dock {
     background-color: #ffffff !important;
-    background-image: linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.99) 0%,
-      #f8fafc 100%
-    ) !important;
+    background-image: linear-gradient(180deg,
+        rgba(255, 255, 255, 0.99) 0%,
+        #f8fafc 100%) !important;
     border-top: 1px solid rgba(15, 23, 42, 0.12) !important;
     box-shadow: 0 -8px 24px -6px rgba(15, 23, 42, 0.1) !important;
   }
@@ -1556,9 +1846,7 @@ input[type="datetime-local"] {
     background-color: #f8fafc !important;
   }
 
-  [data-theme="light"]
-    .tps-mobile-dock
-    .tps-nav-tab-btn:not([aria-current="page"]):not([aria-expanded="true"]) {
+  [data-theme="light"] .tps-mobile-dock .tps-nav-tab-btn:not([aria-current="page"]):not([aria-expanded="true"]) {
     color: #334155 !important;
   }
 
@@ -1578,19 +1866,19 @@ input[type="datetime-local"] {
     touch-action: pan-x;
   }
 
-  .tps-subtab-scroller > button {
+  .tps-subtab-scroller>button {
     scroll-snap-align: start;
   }
 }
 
 @media (max-width: 639px) {
-  /* Prevent iOS Safari WebKit auto-zoom when tapping search inputs or form fields */
-  @supports (-webkit-touch-callout: none) {
-    input:not([type="checkbox"]):not([type="radio"]),
-    select,
-    textarea {
-      font-size: 16px !important;
-    }
+
+  /* Prevent mobile WebKit / iOS Safari auto-zoom across all text/number inputs, selects & textareas */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+    min-width: 0;
   }
 
   .tps-top-header {
@@ -1615,16 +1903,18 @@ input[type="datetime-local"] {
     line-height: 1.15;
   }
 
-  .tps-header-right-actions > button {
+  .tps-header-right-actions>button,
+  .tps-top-header .tps-offers-icon-btn {
     position: relative;
     width: 2.125rem;
     height: 2.125rem;
   }
 
-  .tps-header-right-actions > button::after {
+  .tps-header-right-actions>button::after,
+  .tps-top-header .tps-offers-icon-btn::after {
     content: "";
     position: absolute;
-    inset: -3px;
+    inset: -7px;
   }
 
   .tps-top-header .tps-lang-trigger {
@@ -1633,7 +1923,7 @@ input[type="datetime-local"] {
     gap: 0.25rem;
   }
 
-  .modal-backdrop-lock > div {
+  .modal-backdrop-lock>div {
     max-height: 92dvh;
   }
 
@@ -1648,7 +1938,7 @@ input[type="datetime-local"] {
     gap: 0.35rem;
   }
 
-  .tps-top-header .tps-mobile-brand-wrap .bts-dynamic-logo > div {
+  .tps-top-header .tps-mobile-brand-wrap .bts-dynamic-logo>div {
     display: none;
   }
 
@@ -1656,7 +1946,7 @@ input[type="datetime-local"] {
     gap: 0.25rem !important;
   }
 
-  .tps-header-right-actions > button,
+  .tps-header-right-actions>button,
   .tps-top-header .tps-offers-icon-btn {
     width: 1.95rem;
     height: 1.95rem;
@@ -1745,54 +2035,45 @@ dialog.tps-confirm-dialog::backdrop {
 
 /* Mobile directional scrim: keeps top 40% highway & BLUE TRANS SPEDITION truck crystal clear */
 .login-highway-scrim {
-  background: linear-gradient(
-    180deg,
-    rgba(4, 9, 20, 0.14) 0%,
-    rgba(4, 9, 20, 0.04) 34%,
-    rgba(6, 11, 24, 0.56) 62%,
-    rgba(5, 9, 20, 0.78) 100%
-  );
+  background: linear-gradient(180deg,
+      rgba(4, 9, 20, 0.14) 0%,
+      rgba(4, 9, 20, 0.04) 34%,
+      rgba(6, 11, 24, 0.56) 62%,
+      rgba(5, 9, 20, 0.78) 100%);
 }
 
 [data-theme="light"] .login-highway-scrim {
-  background: linear-gradient(
-    180deg,
-    rgba(15, 23, 42, 0.08) 0%,
-    rgba(255, 255, 255, 0) 36%,
-    rgba(241, 245, 249, 0.32) 64%,
-    rgba(226, 232, 240, 0.55) 100%
-  );
+  background: linear-gradient(180deg,
+      rgba(15, 23, 42, 0.08) 0%,
+      rgba(255, 255, 255, 0) 36%,
+      rgba(241, 245, 249, 0.32) 64%,
+      rgba(226, 232, 240, 0.55) 100%);
 }
 
 @media (min-width: 768px) {
+
   /* Desktop directional scrim: keeps left 64% highway & BLUE TRANS SPEDITION truck 100% crisp */
   .login-highway-scrim {
-    background: linear-gradient(
-      90deg,
-      rgba(4, 9, 20, 0.04) 0%,
-      rgba(4, 9, 20, 0.08) 54%,
-      rgba(6, 12, 26, 0.54) 76%,
-      rgba(5, 10, 22, 0.74) 100%
-    );
+    background: linear-gradient(90deg,
+        rgba(4, 9, 20, 0.04) 0%,
+        rgba(4, 9, 20, 0.08) 54%,
+        rgba(6, 12, 26, 0.54) 76%,
+        rgba(5, 10, 22, 0.74) 100%);
   }
 
   [data-theme="light"] .login-highway-scrim {
-    background: linear-gradient(
-      90deg,
-      rgba(255, 255, 255, 0) 0%,
-      rgba(255, 255, 255, 0) 56%,
-      rgba(248, 250, 252, 0.28) 78%,
-      rgba(241, 245, 249, 0.48) 100%
-    );
+    background: linear-gradient(90deg,
+        rgba(255, 255, 255, 0) 0%,
+        rgba(255, 255, 255, 0) 56%,
+        rgba(248, 250, 252, 0.28) 78%,
+        rgba(241, 245, 249, 0.48) 100%);
   }
 }
 
 .login-auth-glass {
-  background: linear-gradient(
-    155deg,
-    rgba(17, 25, 46, 0.8) 0%,
-    rgba(10, 16, 32, 0.88) 100%
-  ) !important;
+  background: linear-gradient(155deg,
+      rgba(17, 25, 46, 0.8) 0%,
+      rgba(10, 16, 32, 0.88) 100%) !important;
   backdrop-filter: blur(22px) saturate(175%);
   -webkit-backdrop-filter: blur(22px) saturate(175%);
   border: 1px solid rgba(255, 255, 255, 0.2) !important;
@@ -1802,11 +2083,9 @@ dialog.tps-confirm-dialog::backdrop {
 }
 
 [data-theme="light"] .login-auth-glass {
-  background: linear-gradient(
-    155deg,
-    rgba(255, 255, 255, 0.86) 0%,
-    rgba(248, 250, 252, 0.92) 100%
-  ) !important;
+  background: linear-gradient(155deg,
+      rgba(255, 255, 255, 0.86) 0%,
+      rgba(248, 250, 252, 0.92) 100%) !important;
   backdrop-filter: blur(22px) saturate(180%);
   -webkit-backdrop-filter: blur(22px) saturate(180%);
   border: 1px solid rgba(255, 255, 255, 0.88) !important;
@@ -1829,43 +2108,55 @@ dialog.tps-confirm-dialog::backdrop {
 }
 
 /* ==========================================================================
-   Unified Page-Background Deep Navy Sidebar, Header & Toolbar (Dark Mode)
-   Matches `.tahoe-wallpaper` (`#0b1e3b` / `#0a1a34`) — neither black nor bright cobalt
+   Unified Neutral Charcoal Liquid Glass Sidebar & Header (Dark Mode)
+   Matches Apple Tahoe Charcoal (`#18181A` / `#1A1A1C`) — zero bluish tint
    ========================================================================== */
 .tps-navy-sidebar {
-  background-color: #0b1e3b;
-  background-image: linear-gradient(
-    180deg,
-    #0c2244 0%,
-    #0b1e3b 48%,
-    #09172e 100%
-  );
+  background-color: var(--ui-glass-sidebar);
+  backdrop-filter: blur(36px) saturate(190%);
+  -webkit-backdrop-filter: blur(36px) saturate(190%);
   box-shadow:
-    4px 0 24px -8px rgba(2, 6, 20, 0.45),
-    inset -1px 0 0 rgba(255, 255, 255, 0.09);
+    4px 0 24px -8px rgba(0, 0, 0, 0.50),
+    inset -1px 0 0 rgba(255, 255, 255, 0.08);
 }
 
 .tps-navy-header {
-  background-color: #0b1e3b;
-  background-image: linear-gradient(
-    90deg,
-    rgba(12, 34, 68, 0.96) 0%,
-    rgba(11, 30, 59, 0.96) 55%,
-    rgba(11, 29, 57, 0.97) 100%
-  );
+  background-color: var(--ui-glass-bar);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
   box-shadow:
-    0 6px 22px -8px rgba(2, 6, 20, 0.42),
+    0 6px 22px -8px rgba(0, 0, 0, 0.45),
     inset 0 -1px 0 rgba(255, 255, 255, 0.09);
 }
 
+/* Liquid Glass Scroll Edge Effect: soft transition where scrolled content meets sticky top bar */
+.tps-navy-header::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 14px;
+  pointer-events: none;
+  background: linear-gradient(to bottom,
+      rgba(12, 12, 14, 0.44) 0%,
+      rgba(12, 12, 14, 0) 100%);
+}
+
+[data-theme="light"] .tps-navy-header::after {
+  background: linear-gradient(to bottom,
+      rgba(242, 242, 244, 0.72) 0%,
+      rgba(242, 242, 244, 0) 100%);
+}
+
 .tps-navy-sidebar .tahoe-card-inner {
-  background: rgba(15, 32, 63, 0.62);
-  border-color: rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.10);
 }
 
 .tps-navy-header .tahoe-btn-secondary {
-  background: rgba(16, 34, 66, 0.68);
-  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.12);
 }
 
 .login-auth-glass input:-webkit-autofill,
@@ -1890,18 +2181,46 @@ dialog.tps-confirm-dialog::backdrop {
    Semi-Transparent Live Weather Cities HUD Container on Map (`EuropeLiveMap`)
    ========================================================================== */
 .tms-weather-hud-glass {
-  background: linear-gradient(
-    160deg,
-    rgba(12, 31, 61, 0.72) 0%,
-    rgba(9, 23, 46, 0.78) 100%
-  );
-  backdrop-filter: blur(14px) saturate(165%);
-  -webkit-backdrop-filter: blur(14px) saturate(165%);
-  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: linear-gradient(160deg,
+      rgba(16, 24, 42, 0.68) 0%,
+      rgba(11, 18, 34, 0.76) 100%);
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow:
-    0 14px 34px -8px rgba(2, 6, 23, 0.55),
-    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    0 14px 36px -10px rgba(2, 6, 23, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
   color: #f8fafc;
+}
+
+.tms-weather-hud-title {
+  color: rgba(248, 250, 252, 0.92);
+}
+
+.tms-weather-hud-meta {
+  color: rgba(226, 232, 240, 0.8);
+}
+
+.tms-weather-hud-divider {
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.tms-weather-hud-city,
+.tms-weather-hud-temp {
+  color: #ffffff;
+}
+
+.tms-weather-hud-desc {
+  color: rgba(186, 230, 253, 0.88);
+}
+
+.tms-weather-hud-temp-chip {
+  color: #7dd3fc;
+}
+
+.tms-weather-hud-chip {
+  background-color: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 .tms-weather-hud-row {
@@ -1909,19 +2228,142 @@ dialog.tps-confirm-dialog::backdrop {
 }
 
 .tms-weather-hud-row:hover {
-  background-color: rgba(56, 189, 248, 0.18);
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="light"] .tms-weather-hud-glass {
+  background: rgba(255, 255, 255, 0.88) !important;
+  border: 0.5px solid rgba(15, 23, 42, 0.1) !important;
+  box-shadow:
+    0 8px 24px -4px rgba(15, 23, 42, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.94) !important;
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .tms-weather-hud-title,
+[data-theme="light"] .tms-weather-hud-city,
+[data-theme="light"] .tms-weather-hud-temp {
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .tms-weather-hud-meta {
+  color: #475569 !important;
+}
+
+[data-theme="light"] .tms-weather-hud-divider {
+  border-color: rgba(15, 23, 42, 0.1) !important;
+}
+
+[data-theme="light"] .tms-weather-hud-desc,
+[data-theme="light"] .tms-weather-hud-temp-chip {
+  color: #0369a1 !important;
+}
+
+[data-theme="light"] .tms-weather-hud-chip {
+  background-color: rgba(241, 245, 249, 0.92) !important;
+  border-color: rgba(15, 23, 42, 0.1) !important;
+}
+
+[data-theme="light"] .tms-weather-hud-row:hover {
+  background-color: rgba(15, 23, 42, 0.05) !important;
+}
+
+.tms-map-legend-text {
+  color: #f8fafc;
+}
+
+.tms-map-legend-daynight {
+  color: #fde68a;
+}
+
+[data-theme="light"] .tms-map-legend-text {
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .tms-map-legend-daynight {
+  color: #b45309 !important;
+}
+
+/* ==========================================================================
+   Apple Maps Liquid Glass Floating Map Controls (`EuropeLiveMap`)
+   ========================================================================== */
+.tms-map-glass-pill {
+  background: rgba(24, 30, 44, 0.78);
+  backdrop-filter: blur(22px) saturate(185%);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  border: 0.5px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 8px 24px -6px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+[data-theme="light"] .tms-map-glass-pill {
+  background: rgba(255, 255, 255, 0.88) !important;
+  border: 0.5px solid rgba(15, 23, 42, 0.1) !important;
+  box-shadow:
+    0 6px 20px -4px rgba(15, 23, 42, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92) !important;
+}
+
+.tms-map-glass-btn {
+  background: transparent;
+  color: rgba(241, 245, 249, 0.82);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.tms-map-glass-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+.tms-map-glass-btn[aria-pressed="true"] {
+  background: rgba(10, 132, 255, 0.24);
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.tms-map-glass-btn[aria-pressed="true"] svg {
+  color: #60a5fa;
+}
+
+[data-theme="light"] .tms-map-glass-btn {
+  color: #334155 !important;
+}
+
+[data-theme="light"] .tms-map-glass-btn:hover {
+  background: rgba(15, 23, 42, 0.06) !important;
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .tms-map-glass-btn[aria-pressed="true"] {
+  background: var(--tenant-accent-soft) !important;
+  color: var(--tenant-accent-text) !important;
+  box-shadow: none !important;
+}
+
+[data-theme="light"] .tms-map-glass-btn[aria-pressed="true"] svg {
+  color: var(--tenant-accent-text) !important;
+}
+
+.tms-map-glass-divider {
+  width: 1px;
+  height: 14px;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+[data-theme="light"] .tms-map-glass-divider {
+  background: rgba(15, 23, 42, 0.12) !important;
 }
 
 /* ==========================================================================
    Clean Corporate Planning Toolbar & On-Demand Bi-Temp Bulkhead Disclosure
    ========================================================================== */
 .planning-toolbar-header {
-  background: linear-gradient(
-    90deg,
-    rgba(12, 34, 68, 0.92) 0%,
-    rgba(11, 30, 59, 0.90) 55%,
-    rgba(10, 26, 52, 0.92) 100%
-  );
+  background: linear-gradient(90deg,
+      rgba(12, 34, 68, 0.92) 0%,
+      rgba(11, 30, 59, 0.90) 55%,
+      rgba(10, 26, 52, 0.92) 100%);
   border-bottom: 1px solid rgba(255, 255, 255, 0.11);
 }
 
@@ -1963,11 +2405,9 @@ dialog.tps-confirm-dialog::backdrop {
   .bitemp-range-slider::-webkit-slider-runnable-track {
     width: 100%;
     height: 8px;
-    background: linear-gradient(
-      to right,
-      var(--bitemp-slider-accent, #0284c7) var(--progress, 50%),
-      rgba(148, 163, 184, 0.4) var(--progress, 50%)
-    );
+    background: linear-gradient(to right,
+        var(--bitemp-slider-accent, #0284c7) var(--progress, 50%),
+        rgba(148, 163, 184, 0.4) var(--progress, 50%));
     border-radius: 4px;
   }
 
@@ -2026,7 +2466,7 @@ dialog.tps-confirm-dialog::backdrop {
   background: rgba(255, 255, 255, 0.03);
 }
 
-.tps-notif-list > button + button {
+.tps-notif-list>button+button {
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
@@ -2074,12 +2514,6 @@ dialog.tps-confirm-dialog::backdrop {
   color: #ffb340;
 }
 
-.tps-notif-tone-purple {
-  background: rgba(168, 85, 247, 0.16);
-  border-color: rgba(168, 85, 247, 0.35);
-  color: #d8b4fe;
-}
-
 .tps-notif-tone-rose {
   background: rgba(244, 63, 94, 0.16);
   border-color: rgba(244, 63, 94, 0.38);
@@ -2098,7 +2532,7 @@ dialog.tps-confirm-dialog::backdrop {
   background: #f8fafc;
 }
 
-[data-theme="light"] .tps-notif-list > button + button {
+[data-theme="light"] .tps-notif-list>button+button {
   border-top: 1px solid #e2e8f0;
 }
 
@@ -2144,12 +2578,6 @@ dialog.tps-confirm-dialog::backdrop {
   background: #fffbeb;
   border-color: #fde68a;
   color: #d97706;
-}
-
-[data-theme="light"] .tps-notif-tone-purple {
-  background: #f5f3ff;
-  border-color: #ddd6fe;
-  color: #7c3aed;
 }
 
 [data-theme="light"] .tps-notif-tone-rose {
@@ -2201,7 +2629,7 @@ dialog.tps-confirm-dialog::backdrop {
   }
 
   /* Când modalul Foaie Trip este deschis, ascunde complet #root și Planificarea din spate */
-  body:has(> .tps-trip-pdf-overlay) > *:not(.tps-trip-pdf-overlay) {
+  body:has(> .tps-trip-pdf-overlay)>*:not(.tps-trip-pdf-overlay) {
     display: none !important;
   }
 
@@ -2242,7 +2670,8 @@ dialog.tps-confirm-dialog::backdrop {
    ULTRA-WIDE / SUPER ULTRA-WIDE COCKPIT (100% FULL WIDTH — ZERO SPAȚIU GOL)
    Pe laptop/desktop normal (< 2050px & raport < 21:10) interfața rămâne 100% neschimbată.
    ============================================================================ */
-@media (min-width: 2050px), (min-width: 1700px) and (min-aspect-ratio: 21/10) {
+@media (min-width: 2050px),
+(min-width: 1700px) and (min-aspect-ratio: 21/10) {
   .tps-main-workspace {
     max-width: 100%;
     width: 100%;
@@ -2255,19 +2684,19 @@ dialog.tps-confirm-dialog::backdrop {
     gap: 1rem;
   }
 
-  .tps-cockpit-map-layout > .tps-cockpit-map-box {
+  .tps-cockpit-map-layout>.tps-cockpit-map-box {
     height: clamp(500px, 60dvh, 720px) !important;
     min-height: 500px !important;
   }
 
-  .tps-cockpit-map-layout > .tps-cockpit-side-panels {
+  .tps-cockpit-map-layout>.tps-cockpit-side-panels {
     display: grid !important;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
     gap: 0.875rem;
     height: clamp(500px, 60dvh, 720px);
   }
 
-  .tps-cockpit-map-layout > .tps-cockpit-side-panels > div {
+  .tps-cockpit-map-layout>.tps-cockpit-side-panels>div {
     grid-column: auto !important;
     min-width: 0;
     height: 100% !important;
@@ -2277,23 +2706,20 @@ dialog.tps-confirm-dialog::backdrop {
 
 /* Pe monitoare 32:9 / 5K (>= 2900px sau raport >= 25:10, ex. 5120x1440):
    Toate cele 5 panouri Control Center umplu 100% lățimea într-un singur rând panoramic */
-@media (min-width: 2900px), (min-width: 2350px) and (min-aspect-ratio: 25/10) {
+@media (min-width: 2900px),
+(min-width: 2350px) and (min-aspect-ratio: 25/10) {
   .tps-cc-ultrawide-cockpit {
     display: grid !important;
     grid-template-columns:
-      minmax(0, 1.65fr)
-      minmax(0, 0.72fr)
-      minmax(0, 0.82fr)
-      minmax(0, 0.96fr)
-      minmax(0, 0.85fr);
+      minmax(0, 1.65fr) minmax(0, 0.72fr) minmax(0, 0.82fr) minmax(0, 0.96fr) minmax(0, 0.85fr);
     gap: 1rem;
     align-items: stretch;
   }
 
-  .tps-cc-ultrawide-cockpit > .tps-europe-map-shell,
+  .tps-cc-ultrawide-cockpit>.tps-europe-map-shell,
   .tps-cc-ultrawide-cockpit .tps-cockpit-map-layout,
   .tps-cc-ultrawide-cockpit .tps-cockpit-side-panels,
-  .tps-cc-ultrawide-cockpit > .tps-cc-lower-split {
+  .tps-cc-ultrawide-cockpit>.tps-cc-lower-split {
     display: contents !important;
   }
 
@@ -2302,7 +2728,7 @@ dialog.tps-confirm-dialog::backdrop {
     min-height: 540px !important;
   }
 
-  .tps-cc-ultrawide-cockpit .tps-cockpit-side-panels > div {
+  .tps-cc-ultrawide-cockpit .tps-cockpit-side-panels>div {
     height: clamp(540px, 68dvh, 960px) !important;
     max-height: none !important;
   }
@@ -2344,7 +2770,8 @@ dialog.tps-confirm-dialog::backdrop {
 
 /* Pe monitoare Ultra-Wide / Full-Screen lat (>= 2480px sau >= 2350px & 25:10):
    Planificare 14 zile, Operațional pe 4 coloane și Comenzi & curse în split-screen cu alocare live */
-@media (min-width: 2480px), (min-width: 2350px) and (min-aspect-ratio: 25/10) {
+@media (min-width: 2480px),
+(min-width: 2350px) and (min-aspect-ratio: 25/10) {
   .tps-planning-dock-list {
     display: grid !important;
     grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
@@ -2352,11 +2779,11 @@ dialog.tps-confirm-dialog::backdrop {
     align-items: start;
   }
 
-  .tps-planning-dock-list > * {
+  .tps-planning-dock-list>* {
     margin-top: 0 !important;
   }
 
-  .tps-planning-dock-list > .tps-planning-dock-span-full {
+  .tps-planning-dock-list>.tps-planning-dock-span-full {
     grid-column: 1 / -1;
   }
 
@@ -2364,15 +2791,12 @@ dialog.tps-confirm-dialog::backdrop {
   .tps-today-ultrawide-grid {
     display: grid !important;
     grid-template-columns:
-      minmax(0, 1fr)
-      minmax(0, 1.08fr)
-      minmax(0, 1.05fr)
-      minmax(0, 0.92fr);
+      minmax(0, 1fr) minmax(0, 1.08fr) minmax(0, 1.05fr) minmax(0, 0.92fr);
     gap: 1rem;
     align-items: stretch;
   }
 
-  .tps-today-ultrawide-grid > section {
+  .tps-today-ultrawide-grid>section {
     grid-column: auto !important;
     min-width: 0;
     display: flex;
@@ -2401,12 +2825,12 @@ dialog.tps-confirm-dialog::backdrop {
     align-items: start;
   }
 
-  .tps-orders-ultrawide-split > .tps-orders-table-panel,
-  .tps-orders-ultrawide-split > .tps-orders-wizard-panel {
+  .tps-orders-ultrawide-split>.tps-orders-table-panel,
+  .tps-orders-ultrawide-split>.tps-orders-wizard-panel {
     min-width: 0;
   }
 
-  .tps-orders-ultrawide-split > .tps-orders-wizard-panel {
+  .tps-orders-ultrawide-split>.tps-orders-wizard-panel {
     position: sticky;
     top: 1rem;
     max-height: calc(100dvh - 110px);
@@ -2433,11 +2857,11 @@ dialog.tps-confirm-dialog::backdrop {
     align-items: stretch;
   }
 
-  .tps-uw-fleet-cards-grid > * {
+  .tps-uw-fleet-cards-grid>* {
     margin-top: 0 !important;
   }
 
-  .tps-uw-fleet-cards-grid > .tps-uw-grid-span-full {
+  .tps-uw-fleet-cards-grid>.tps-uw-grid-span-full {
     grid-column: 1 / -1;
   }
 
@@ -2454,11 +2878,533 @@ dialog.tps-confirm-dialog::backdrop {
     align-items: start;
   }
 
-  .tps-uw-match-cards-grid > * {
+  .tps-uw-match-cards-grid>* {
     margin-top: 0 !important;
   }
 }
 
+/* ============================================================================
+   Apple Dynamic Island (Center Header Liquid Glass Capsule) — Dark & Light
+   ============================================================================ */
+.tps-dynamic-island-shell {
+  position: absolute;
+  top: 1px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 50;
+  width: 176px;
+  max-width: 100%;
+  border-radius: 24px;
+  background: linear-gradient(155deg,
+      rgba(13, 30, 64, 0.98) 0%,
+      rgba(9, 20, 44, 0.99) 100%);
+  border: 1px solid rgba(100, 210, 255, 0.26);
+  box-shadow:
+    0 8px 24px -6px rgba(2, 6, 23, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  transition:
+    width 680ms cubic-bezier(0.22, 1.08, 0.36, 1),
+    top 620ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 560ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 480ms ease;
+}
 
+.tps-dynamic-island-shell--compact {
+  width: min(176px, 100%);
+}
 
+.tps-dynamic-island-shell--peek {
+  top: 0;
+  width: min(336px, 100%);
+  border-color: rgba(100, 210, 255, 0.44);
+  box-shadow:
+    0 12px 28px -6px rgba(2, 6, 23, 0.56),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
 
+.tps-dynamic-island-shell--open {
+  top: -4px;
+  width: min(428px, calc(100vw - 2rem));
+  max-width: calc(100vw - 2rem);
+  border-radius: 24px;
+  border-color: rgba(100, 210, 255, 0.34);
+  box-shadow:
+    0 28px 64px -12px rgba(2, 6, 23, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.tps-dynamic-island-trigger {
+  outline: none;
+  border-radius: 9999px;
+}
+
+.tps-dynamic-island-trigger:focus {
+  outline: none;
+}
+
+.tps-dynamic-island-shell:has(.tps-dynamic-island-trigger:focus-visible) {
+  box-shadow:
+    0 0 0 2px rgba(10, 132, 255, 0.7),
+    0 10px 26px -6px rgba(2, 6, 23, 0.5);
+}
+
+.tps-di-badge-neutral {
+  background: rgba(255, 255, 255, 0.14);
+  color: #f8fafc;
+}
+
+[data-theme="light"] .tps-di-badge-neutral {
+  background: rgba(15, 23, 42, 0.08) !important;
+  color: #0f172a !important;
+}
+
+.tps-dynamic-island-shell--alert {
+  border-color: rgba(255, 159, 10, 0.58);
+  box-shadow:
+    0 0 0 1px rgba(255, 159, 10, 0.24),
+    0 22px 48px -8px rgba(255, 159, 10, 0.24);
+}
+
+.tps-dynamic-island-body {
+  animation: tpsIslandExpandIn 580ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: top center;
+}
+
+.tps-di-ticker-slide {
+  animation: tpsTickerSlideUp 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes tpsIslandExpandIn {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.97);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes tpsTickerSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.tps-di-text {
+  color: #f8fafc;
+}
+
+.tps-di-muted {
+  color: rgba(226, 232, 240, 0.7);
+}
+
+.tps-di-accent {
+  color: #64d2ff;
+}
+
+.tps-di-amber {
+  color: #ff9f0a;
+}
+
+.tps-di-emerald {
+  color: #30d158;
+}
+
+.tps-di-dot-active {
+  background-color: #64d2ff;
+}
+
+.tps-di-dot-idle {
+  background-color: rgba(255, 255, 255, 0.28);
+}
+
+.tps-di-highlight {
+  background: rgba(10, 132, 255, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+}
+
+.tps-di-tile {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.tps-di-tile:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(100, 210, 255, 0.38);
+}
+
+.tps-di-strip {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.tps-di-quick {
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+}
+
+.tps-di-quick:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+/* Light Mode: sticlă Liquid Glass luminoasă, armonizată perfect cu header-ul alb Tahoe */
+[data-theme="light"] .tps-dynamic-island-shell {
+  background: linear-gradient(155deg,
+      rgba(255, 255, 255, 0.99) 0%,
+      rgba(248, 250, 252, 0.99) 100%) !important;
+  border-color: rgba(15, 23, 42, 0.14) !important;
+  box-shadow:
+    0 10px 24px -8px rgba(15, 23, 42, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 1) !important;
+}
+
+[data-theme="light"] .tps-dynamic-island-shell:not(.tps-dynamic-island-shell--open):hover {
+  border-color: rgba(2, 132, 199, 0.36) !important;
+  box-shadow:
+    0 14px 30px -8px rgba(2, 132, 199, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 1) !important;
+}
+
+[data-theme="light"] .tps-dynamic-island-shell--open {
+  border-color: rgba(15, 23, 42, 0.16) !important;
+  box-shadow:
+    0 24px 54px -12px rgba(15, 23, 42, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 1) !important;
+}
+
+[data-theme="light"] .tps-dynamic-island-shell--alert {
+  border-color: rgba(217, 119, 6, 0.55) !important;
+  box-shadow:
+    0 0 0 1px rgba(217, 119, 6, 0.22),
+    0 20px 44px -10px rgba(217, 119, 6, 0.22) !important;
+}
+
+[data-theme="light"] .tps-di-text {
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .tps-di-muted {
+  color: #475569 !important;
+}
+
+[data-theme="light"] .tps-di-accent {
+  color: #0369a1 !important;
+}
+
+[data-theme="light"] .tps-di-amber {
+  color: #b45309 !important;
+}
+
+[data-theme="light"] .tps-di-emerald {
+  color: #047857 !important;
+}
+
+[data-theme="light"] .tps-di-dot-active {
+  background-color: #0284c7 !important;
+}
+
+[data-theme="light"] .tps-di-dot-idle {
+  background-color: rgba(15, 23, 42, 0.18) !important;
+}
+
+[data-theme="light"] .tps-di-highlight {
+  background: rgba(2, 132, 199, 0.08) !important;
+  border-color: rgba(2, 132, 199, 0.24) !important;
+}
+
+[data-theme="light"] .tps-di-tile {
+  background: #f8fafc !important;
+  border-color: #e2e8f0 !important;
+}
+
+[data-theme="light"] .tps-di-tile:hover {
+  background: #eff6ff !important;
+  border-color: rgba(2, 132, 199, 0.34) !important;
+}
+
+[data-theme="light"] .tps-di-strip {
+  background: #f8fafc !important;
+  border-color: #e2e8f0 !important;
+}
+
+[data-theme="light"] .tps-di-quick {
+  background: #f1f5f9 !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .tps-di-quick:hover {
+  background: #e2e8f0 !important;
+}
+
+/* ============================================================================
+   Apple HIG / macOS 26 Tahoe Global System: ALL Icons, ALL Tables & ALL Pages
+   ============================================================================ */
+
+/* 1. ALL UI Icons — SF Symbols optical stroke harmony with Inter typography */
+:where(svg.lucide) {
+  stroke-width: 1.72;
+  shape-rendering: geometricPrecision;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+}
+
+.tps-nav-tab-btn[aria-current="page"] :where(svg.lucide),
+[role="tab"][aria-selected="true"] :where(svg.lucide),
+[role="group"]>button[aria-pressed="true"] :where(svg.lucide),
+button.tahoe-btn-primary :where(svg.lucide) {
+  stroke-width: 1.95;
+}
+
+/* Subtle Apple tactile button press feedback (zero-specificity, preserves Dynamic Island & tab transitions) */
+:where(button:not(.tps-nav-tab-btn):not(aside nav button):not(nav[aria-label="Meniu mobil"] button):not([role="tab"]):not([role="tablist"] button):not([role="group"] > button):not(.tps-di-pill):not(:disabled)) {
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease, color 180ms ease;
+}
+
+:where(button:not(.tps-nav-tab-btn):not(aside nav button):not(nav[aria-label="Meniu mobil"] button):not([role="tab"]):not([role="tablist"] button):not([role="group"] > button):not(.tps-di-pill):not(:disabled)):active {
+  transform: scale(0.982);
+}
+
+:where(button:not(.tps-nav-tab-btn):not(aside nav button):not(nav[aria-label="Meniu mobil"] button):not([role="tab"]):not([role="tablist"] button):not([role="group"] > button):not(.tps-di-pill):not(:disabled)):active :where(svg.lucide) {
+  transform: scale(0.94);
+}
+
+/* Unified interactive focus-visible ring across all pages & tables */
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--tenant-focus-ring);
+  outline-offset: 2px;
+}
+
+/* 2. ALL Tables — Finder / NSTableView macOS Tahoe styling (Dark + Light) */
+.tps-tahoe-table-scroll table {
+  font-variant-numeric: tabular-nums;
+}
+
+.tps-tahoe-table-scroll thead th.fleet-list-th:first-child {
+  border-top-left-radius: 12px;
+}
+
+.tps-tahoe-table-scroll thead th.fleet-list-th:last-child {
+  border-top-right-radius: 12px;
+}
+
+.tps-tahoe-table-scroll tbody tr {
+  transition: background-color 140ms ease;
+}
+
+.tps-tahoe-table-scroll tbody tr:hover {
+  background-color: var(--ui-row-hover) !important;
+}
+
+.tps-tahoe-table-scroll tbody tr:last-child>td,
+.tps-tahoe-table-scroll tbody tr:last-child>th {
+  border-bottom-color: transparent !important;
+}
+
+/* Finder-style inline icon & link polish inside table cells */
+.tps-tahoe-table-scroll tbody td button,
+.tps-tahoe-table-scroll tbody td a {
+  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms ease;
+}
+
+.tps-tahoe-table-scroll tbody td button:hover svg.lucide,
+.tps-tahoe-table-scroll tbody td a:hover svg.lucide {
+  transform: scale(1.06);
+}
+
+/* Light Mode macOS Finder table surface, zebra striping & hover contrast */
+[data-theme="light"] .tps-tahoe-table-wrap {
+  background-color: #ffffff !important;
+  border-color: rgba(15, 23, 42, 0.12) !important;
+  box-shadow: 0 6px 22px -8px rgba(15, 23, 42, 0.08) !important;
+}
+
+[data-theme="light"] .tps-tahoe-table-scroll tbody tr:nth-child(even):not(:hover) {
+  background-color: rgba(15, 23, 42, 0.025) !important;
+}
+
+[data-theme="light"] .tps-tahoe-table-scroll tbody tr:hover {
+  background-color: var(--ui-row-hover) !important;
+}
+
+[data-theme="light"] .tps-tahoe-table-scroll tbody tr[style*="rgba(10, 132, 255, 0.16)"] {
+  background-color: var(--tenant-accent-soft) !important;
+}
+
+[data-theme="light"] .tps-tahoe-table-scroll tbody td,
+[data-theme="light"] .tps-tahoe-table-scroll tbody th {
+  border-bottom-color: rgba(15, 23, 42, 0.08) !important;
+}
+
+.tps-tahoe-table-footer {
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+[data-theme="light"] .tps-tahoe-table-footer {
+  background: rgba(248, 250, 252, 0.92) !important;
+  border-top-color: rgba(15, 23, 42, 0.10) !important;
+  color: #334155 !important;
+}
+
+[data-theme="light"] .tps-tahoe-table-footer .text-white {
+  color: #0f172a !important;
+}
+
+/* 3. ALL Pages & Controls — Apple Segmented Controls, Form Inputs & Modal Sheets */
+.tps-segmented-control {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  padding: 3px;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+
+.tps-segmented-item[aria-pressed="true"] {
+  background: rgba(255, 255, 255, 0.19) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  color: #ffffff !important;
+  box-shadow:
+    0 2px 8px -2px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
+}
+
+.tps-segmented-item[aria-pressed="false"]:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+
+[data-theme="light"] .tps-segmented-control {
+  background: rgba(118, 118, 128, 0.12) !important;
+  border-color: rgba(15, 23, 42, 0.06) !important;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.05) !important;
+}
+
+.tps-segmented-item[aria-pressed="true"],
+.tps-segmented-item[aria-current="page"] {
+  background: rgba(255, 255, 255, 0.19) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  color: #ffffff !important;
+  box-shadow:
+    0 2px 8px -2px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
+}
+
+[data-theme="light"] .tps-segmented-item[aria-pressed="true"],
+[data-theme="light"] .tps-segmented-item[aria-current="page"] {
+  background: #ffffff !important;
+  border-color: rgba(15, 23, 42, 0.06) !important;
+  color: #0f172a !important;
+  box-shadow:
+    0 1px 3px rgba(15, 23, 42, 0.12),
+    0 0 0 0.5px rgba(15, 23, 42, 0.04) !important;
+}
+
+[data-theme="light"] .tps-segmented-item[aria-pressed="true"]>svg,
+[data-theme="light"] .tps-segmented-item[aria-pressed="true"]>span:not(.demo-badge),
+[data-theme="light"] .tps-segmented-item[aria-current="page"]>svg,
+[data-theme="light"] .tps-segmented-item[aria-current="page"]>span:not(.demo-badge) {
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .tps-segmented-item[aria-pressed="false"] {
+  background: transparent !important;
+  border-color: transparent !important;
+  color: #475569 !important;
+  box-shadow: none !important;
+}
+
+[data-theme="light"] .tps-segmented-item[aria-pressed="false"]:hover {
+  color: #0f172a !important;
+  background-color: rgba(15, 23, 42, 0.045) !important;
+}
+
+/* Refined Apple focus rings across all form inputs, selects & textareas (excludes bg-transparent inline fields) */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(.bg-transparent):focus,
+select:not(.bg-transparent):focus,
+textarea:not(.bg-transparent):focus {
+  outline: none;
+  border-color: var(--tenant-accent) !important;
+  box-shadow: 0 0 0 3px var(--tenant-accent-soft);
+}
+
+/* Interactive summary/entity cards across Control Center, Flotă, Comenzi, Clienți, Șoferi */
+div.cursor-pointer.tahoe-card-inner,
+article.tahoe-card-inner.cursor-pointer {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease, box-shadow 200ms ease, background-color 180ms ease;
+}
+
+div.cursor-pointer.tahoe-card-inner:hover,
+article.tahoe-card-inner.cursor-pointer:hover {
+  border-color: var(--tenant-accent-border) !important;
+  box-shadow:
+    0 10px 26px -12px rgba(0, 0, 0, 0.45),
+    0 0 0 1px var(--tenant-accent-soft);
+}
+
+[data-theme="light"] div.cursor-pointer.tahoe-card-inner:hover,
+[data-theme="light"] article.tahoe-card-inner.cursor-pointer:hover {
+  border-color: var(--tenant-accent-border) !important;
+  box-shadow:
+    0 10px 26px -10px rgba(0, 0, 0, 0.10),
+    0 0 0 1px var(--tenant-accent-soft) !important;
+}
+
+/* Subtle top specular rim on modal sheets across all pages */
+[role="dialog"].tahoe-glass,
+[role="dialog"].tahoe-glass-elevated {
+  box-shadow:
+    0 24px 64px -16px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.14);
+}
+
+[data-theme="light"] [role="dialog"].tahoe-glass,
+[data-theme="light"] [role="dialog"].tahoe-glass-elevated {
+  box-shadow:
+    0 24px 64px -16px rgba(0, 0, 0, 0.18),
+    inset 0 1px 0 0 #ffffff !important;
+}
+
+/* Accessibility: honor macOS Reduced Transparency & Reduced Motion preferences */
+@media (prefers-reduced-transparency: reduce) {
+
+  .tps-navy-sidebar,
+  .tps-navy-header,
+  .tahoe-btn-secondary,
+  [data-theme="light"] aside,
+  [data-theme="light"] header {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  :root {
+    --ui-glass-bar: #1C1C1E;
+    --ui-glass-sidebar: #18181A;
+  }
+
+  html[data-theme="light"],
+  [data-theme="light"] {
+    --ui-glass-bar: #FFFFFF;
+    --ui-glass-sidebar: #F6F6F8;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -43,12 +43,10 @@ export const AttentionMenu: React.FC<AttentionMenuProps> = ({ items, onNavigate 
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="px-3 py-1.5 rounded-full border text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
-        style={{
-          backgroundColor: 'rgba(255,255,255,0.06)',
-          borderColor: items.length ? DOT[worst] : 'rgba(255,255,255,0.2)',
-          color: '#ffffff',
-        }}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        className="tahoe-btn-secondary px-3 py-1.5 rounded-full text-xs font-semibold text-white flex items-center gap-1.5 transition cursor-pointer"
+        style={items.length ? { borderColor: DOT[worst] } : undefined}
         title="Ce cere atenție azi"
       >
         <AlertTriangle className="w-3.5 h-3.5" style={{ color: DOT[worst] }} />
@@ -57,42 +55,43 @@ export const AttentionMenu: React.FC<AttentionMenuProps> = ({ items, onNavigate 
       </button>
 
       {open && (
-        <>
-          <div className="absolute right-0 mt-2 z-[490] w-[min(92vw,400px)] rounded-2xl border border-white/20 shadow-2xl p-3 space-y-2"
-            style={{ backgroundColor: '#0f172a', color: '#ffffff' }}>
-            <div className="px-1 text-xs font-extrabold uppercase tracking-wider" style={{ color: '#64D2FF' }}>
-              Ce cere atenție azi
-            </div>
-            {items.length === 0 ? (
-              <div className="px-1 py-3 text-sm" style={{ color: '#cbd5e1' }}>Nimic urgent. Totul e în regulă.</div>
-            ) : (
-              items.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setOpen(false);
-                    onNavigate(item.tab);
-                  }}
-                  className="w-full text-left flex items-start gap-2.5 rounded-xl px-2.5 py-2 hover:bg-white/10 transition cursor-pointer"
-                >
-                  <span
-                    className="mt-1.5 w-2.5 h-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: DOT[item.severity] }}
-                  />
-                  <span className="min-w-0">
-                    <span className="block text-[13px] font-bold leading-snug" style={{ color: '#ffffff' }}>
-                      {item.title}
-                    </span>
-                    <span className="block text-[11.5px] leading-snug" style={{ color: '#cbd5e1' }}>
-                      {item.detail}
-                    </span>
-                  </span>
-                </button>
-              ))
-            )}
+        <div
+          role="menu"
+          className="tahoe-glass-elevated absolute right-0 mt-2 z-[490] w-[min(92vw,400px)] rounded-2xl border border-white/20 shadow-2xl p-3 space-y-2"
+        >
+          <div className="px-1 text-xs font-extrabold uppercase tracking-wider text-[#64D2FF]">
+            Ce cere atenție azi
           </div>
-        </>
+          {items.length === 0 ? (
+            <div className="px-1 py-3 text-sm text-white/70">Nimic urgent. Totul e în regulă.</div>
+          ) : (
+            items.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false);
+                  onNavigate(item.tab);
+                }}
+                className="w-full text-left flex items-start gap-2.5 rounded-xl px-2.5 py-2 hover:bg-white/10 transition cursor-pointer"
+              >
+                <span
+                  className="mt-1.5 w-2.5 h-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: DOT[item.severity] }}
+                />
+                <span className="min-w-0">
+                  <span className="block text-[13px] font-bold leading-snug text-white">
+                    {item.title}
+                  </span>
+                  <span className="block text-[11.5px] leading-snug text-white/70">
+                    {item.detail}
+                  </span>
+                </span>
+              </button>
+            ))
+          )}
+        </div>
       )}
     </div>
   );

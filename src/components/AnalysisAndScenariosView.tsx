@@ -96,7 +96,7 @@ export const AnalysisAndScenariosView: React.FC = () => {
 
         {/* 4. Ce situații de grupaj sau schimb de remorci trebuie testate */}
         <div className="tahoe-glass rounded-[24px] p-5 space-y-3">
-          <div className="flex items-center gap-2 text-indigo-400 font-bold text-sm uppercase">
+          <div className="flex items-center gap-2 text-[#0A84FF] font-bold text-sm uppercase">
             <Repeat className="w-4 h-4" />
             4. Ce situații de grupaj și schimb de remorci trebuie testate
           </div>

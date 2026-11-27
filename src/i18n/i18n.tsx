@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Check, ChevronDown } from 'lucide-react';
+import { Check, ChevronDown, Globe } from 'lucide-react';
 
 export type AppLanguage = 'ro' | 'en' | 'fr' | 'de';
 
@@ -18,10 +18,10 @@ export interface LanguageOption {
 }
 
 export const LANGUAGE_OPTIONS: LanguageOption[] = [
-  { code: 'ro', flag: '🇷🇴', label: 'RO', name: 'Română' },
-  { code: 'en', flag: '🇬🇧', label: 'EN', name: 'English' },
-  { code: 'fr', flag: '🇫🇷', label: 'FR', name: 'Français' },
-  { code: 'de', flag: '🇩🇪', label: 'DE', name: 'Deutsch' },
+  { code: 'ro', flag: 'RO', label: 'RO', name: 'Română' },
+  { code: 'en', flag: 'EN', label: 'EN', name: 'English' },
+  { code: 'fr', flag: 'FR', label: 'FR', name: 'Français' },
+  { code: 'de', flag: 'DE', label: 'DE', name: 'Deutsch' },
 ];
 
 type TranslationTuple = [ro: string, en: string, fr: string, de: string];
@@ -126,7 +126,24 @@ const RAW_DICTIONARY: TranslationTuple[] = [
   ['Facturare', 'Invoicing', 'Facturation', 'Abrechnung'],
   ['Facturi', 'Billing', 'Factures', 'Rechnungen'],
   ['Facturi · CMR · e-Factura XML', 'Invoices · CMR · e-Invoice XML', 'Factures · CMR · e-Facture XML', 'Rechnungen · CMR · E-Rechnung XML'],
+  ['Rapoarte', 'Reports', 'Rapports', 'Berichte'],
+  ['Financiar · LDM · Flotă · Șoferi', 'Finance · LDM · Fleet · Drivers', 'Finances · LDM · Flotte · Chauffeurs', 'Finanzen · LDM · Flotte · Fahrer'],
+  ['Rapoarte Operaționale & Financiare', 'Operational & Financial Reports', 'Rapports Opérationnels & Financiers', 'Betriebs- & Finanzberichte'],
+  ['Profitabilitate curse · Grad încărcare LDM · Cheltuieli șoferi · Conformitate acte', 'Trip profitability · LDM load factor · Driver expenses · Document compliance', 'Rentabilité des trajets · Taux de remplissage LDM · Frais chauffeurs · Conformité docs', 'Tourenrentabilität · LDM-Auslastung · Fahrerausgaben · Dokumenten-Compliance'],
+  ['Prezentare Generală', 'Overview', 'Vue Générale', 'Gesamtübersicht'],
+  ['Financiar & Clienți', 'Financial & Clients', 'Finances & Clients', 'Finanzen & Kunden'],
+  ['Flotă, LDM & Conformitate', 'Fleet, LDM & Compliance', 'Flotte, LDM & Conformité', 'Flotte, LDM & Compliance'],
+  ['Export Excel (.xlsx)', 'Export Excel (.xlsx)', 'Exporter Excel (.xlsx)', 'Excel (.xlsx) exportieren'],
+  ['Încărcare Flotă (LDM Live)', 'Fleet Load Factor (Live LDM)', 'Remplissage Flotte (LDM Live)', 'Flottenauslastung (LDM Live)'],
+  ['Performanță Financiară & Status Curse', 'Financial Performance & Trip Status', 'Performance Financière & Statut Trajets', 'Finanzleistung & Tourenstatus'],
+  ['Rapoarte complete', 'Full Reports', 'Rapports complets', 'Vollständige Berichte'],
   ['Integrări & SaaS', 'Integrations & SaaS', 'Intégrations & SaaS', 'Integrationen & SaaS'],
+  ['Conturi · Companii SaaS', 'Accounts · SaaS Companies', 'Comptes · Sociétés SaaS', 'Konten · SaaS-Firmen'],
+  ['Companii SaaS', 'SaaS Companies', 'Sociétés SaaS', 'SaaS-Firmen'],
+  ['Multi-Tenant SaaS · Spații & Date Izolate', 'Multi-Tenant SaaS · Isolated Workspaces', 'SaaS Multi-Tenant · Espaces Isolés', 'Multi-Tenant SaaS · Isolierte Mandanten'],
+  ['Adaugă Companie de Transport & Brand White-Label', 'Add Transport Company & White-Label Brand', 'Ajouter Société de Transport & Marque Blanche', 'Transportunternehmen & White-Label-Marke hinzufügen'],
+  ['Spațiu Curat (Producție Client Real)', 'Clean Workspace (Real Client Production)', 'Espace Propre (Production Client Réel)', 'Leerer Mandant (Echte Kundenproduktion)'],
+  ['Date Demo Complete (Prezentare)', 'Full Demo Data (Sales Presentation)', 'Données Démo Complètes (Présentation)', 'Vollständige Demodaten (Präsentation)'],
   ['Utilizatori', 'Users', 'Utilisateurs', 'Benutzer'],
   ['Mai mult', 'More', 'Plus', 'Mehr'],
 
@@ -238,16 +255,16 @@ const RAW_DICTIONARY: TranslationTuple[] = [
   ['Averse / Ploaie', 'Showers / Rain', 'Averses / Pluie', 'Schauer / Regen'],
   ['Lapoviță / Ninsoare', 'Sleet / Snow', 'Neige fondue / Neige', 'Schneeregen / Schnee'],
   ['Curenți Vânt (km/h)', 'Wind Streams (km/h)', 'Courants de vent (km/h)', 'Windströmungen (km/h)'],
-  ['🌧️ Front Ploaie A3/A61 (80% precip.)', '🌧️ Rain Front A3/A61 (80% precip.)', '🌧️ Front de Pluie A3/A61 (80 % précip.)', '🌧️ Regenfront A3/A61 (80 % Niederschlag)'],
-  ['🌧️ Averse & Vânt Marea Nordului (A1/A12)', '🌧️ North Sea Showers & Wind (A1/A12)', '🌧️ Averses & Vent Mer du Nord (A1/A12)', '🌧️ Nordsee-Schauer & Wind (A1/A12)'],
-  ['🌬️ Rafale Vânt 42 km/h & Ploaie (Pod Øresund)', '🌬️ Wind Gusts 42 km/h & Rain (Øresund Bridge)', '🌬️ Rafales 42 km/h & Pluie (Pont de l’Øresund)', '🌬️ Windböen 42 km/h & Regen (Öresundbrücke)'],
-  ['❄️ Front Lapoviță & Ninsoare Suedia (E4)', '❄️ Sleet & Snow Front Sweden (E4)', '❄️ Front Neige Fondue & Neige Suède (E4)', '❄️ Schneeregen- & Schneefront Schweden (E4)'],
-  ['☀️ Cer Senin & Carosabil Uscat (M35/M3)', '☀️ Clear Sky & Dry Roadway (M35/M3)', '☀️ Ciel Dégagé & Chaussée Sèche (M35/M3)', '☀️ Klarer Himmel & Trockene Fahrbahn (M35/M3)'],
-  ['🌬️ Vânt V-SV 38 km/h', '🌬️ W-SW Wind 38 km/h', '🌬️ Vent O-SO 38 km/h', '🌬️ Wind W-SW 38 km/h'],
-  ['🌬️ Rafale Pod 42 km/h', '🌬️ Bridge Gusts 42 km/h', '🌬️ Rafales Pont 42 km/h', '🌬️ Brückenböen 42 km/h'],
-  ['❄️ Vânt Polar 34 km/h', '❄️ Polar Wind 34 km/h', '❄️ Vent Polaire 34 km/h', '❄️ Polarwind 34 km/h'],
-  ['🌬️ Curenți Vest 28 km/h', '🌬️ Westerly Streams 28 km/h', '🌬️ Courants Ouest 28 km/h', '🌬️ Westströmung 28 km/h'],
-  ['🌬️ Vânt Ușor 18 km/h', '🌬️ Light Breeze 18 km/h', '🌬️ Vent Léger 18 km/h', '🌬️ Leichter Wind 18 km/h'],
+  ['Front Ploaie A3/A61 (80% precip.)', 'Rain Front A3/A61 (80% precip.)', 'Front de Pluie A3/A61 (80 % précip.)', 'Regenfront A3/A61 (80 % Niederschlag)'],
+  ['Averse & Vânt Marea Nordului (A1/A12)', 'North Sea Showers & Wind (A1/A12)', 'Averses & Vent Mer du Nord (A1/A12)', 'Nordsee-Schauer & Wind (A1/A12)'],
+  ['Rafale Vânt 42 km/h & Ploaie (Pod Øresund)', 'Wind Gusts 42 km/h & Rain (Øresund Bridge)', 'Rafales 42 km/h & Pluie (Pont de l’Øresund)', 'Windböen 42 km/h & Regen (Öresundbrücke)'],
+  ['Front Lapoviță & Ninsoare Suedia (E4)', 'Sleet & Snow Front Sweden (E4)', 'Front Neige Fondue & Neige Suède (E4)', 'Schneeregen- & Schneefront Schweden (E4)'],
+  ['Cer Senin & Carosabil Uscat (M35/M3)', 'Clear Sky & Dry Roadway (M35/M3)', 'Ciel Dégagé & Chaussée Sèche (M35/M3)', 'Klarer Himmel & Trockene Fahrbahn (M35/M3)'],
+  ['Vânt V-SV 38 km/h', 'W-SW Wind 38 km/h', 'Vent O-SO 38 km/h', 'Wind W-SW 38 km/h'],
+  ['Rafale Pod 42 km/h', 'Bridge Gusts 42 km/h', 'Rafales Pont 42 km/h', 'Brückenböen 42 km/h'],
+  ['Vânt Polar 34 km/h', 'Polar Wind 34 km/h', 'Vent Polaire 34 km/h', 'Polarwind 34 km/h'],
+  ['Curenți Vest 28 km/h', 'Westerly Streams 28 km/h', 'Courants Ouest 28 km/h', 'Westströmung 28 km/h'],
+  ['Vânt Ușor 18 km/h', 'Light Breeze 18 km/h', 'Vent Léger 18 km/h', 'Leichter Wind 18 km/h'],
   ['Toate Cursele', 'All Trips', 'Tous les Trajets', 'Alle Touren'],
   ['Toată Flota', 'Entire Fleet', 'Toute la Flotte', 'Gesamte Flotte'],
   ['7.750 km tehnici', '7,750 tech km', '7 750 km techniques', '7.750 Technik-km'],
@@ -814,7 +831,7 @@ const RAW_DICTIONARY: TranslationTuple[] = [
   ['Schimb Reciproc pe A1/M1 (Hegyeshalom HU/AT) — Optimizare Tahograf & Retur Bază Oradea', 'Reciprocal Swap on A1/M1 (Hegyeshalom HU/AT) — Tachograph Optimization & Oradea Base Return', 'Échange Réciproque sur A1/M1 (Hegyeshalom HU/AT) — Optimisation Tachygraphe & Retour Base Oradea', 'Gegenseitiger Tausch auf A1/M1 (Hegyeshalom HU/AT) — Tachographen-Optimierung & Rückkehr Oradea'],
   ['Preluare Unilaterală în München (A8/A99) — Preluare Semiremorcă de Tractor Solo', 'Unilateral Handover in Munich (A8/A99) — Solo Tractor Hooks Semi-Trailer', 'Reprise Unilatérale à Munich (A8/A99) — Tracteur Solo Reprend la Semi-Remorque', 'Einseitige Übernahme in München (A8/A99) — Solo-Zugmaschine übernimmt Auflieger'],
   ['Preluare cu Echipaj de 2 Șoferi în Suben (AT/DE) — Cursă Expres Pharma/Fresh spre Benelux', '2-Driver Team Relay in Suben (AT/DE) — Express Pharma/Fresh Run to Benelux', 'Relais Équipage 2 Chauffeurs à Suben (AT/DE) — Transport Express Pharma/Frais vers Benelux', '2-Fahrer-Team-Übernahme in Suben (AT/DE) — Pharma/Frische-Expresstour Richtung Benelux'],
-  ['Eliberare Anticipată Remorcă în Venlo (🇳🇱 NL) pentru Încărcare Urgentă Client Unilever', 'Early Trailer Drop & Hook in Venlo (🇳🇱 NL) for Urgent Unilever Loading', 'Libération Anticipée de Remorque à Venlo (🇳🇱 NL) pour Chargement Urgent Unilever', 'Vorzeitige Aufliegerfreigabe in Venlo (🇳🇱 NL) für dringende Unilever-Beladung'],
+  ['Eliberare Anticipată Remorcă în Venlo (NL) pentru Încărcare Urgentă Client Unilever', 'Early Trailer Drop & Hook in Venlo (NL) for Urgent Unilever Loading', 'Libération Anticipée de Remorque à Venlo (NL) pour Chargement Urgent Unilever', 'Vorzeitige Aufliegerfreigabe in Venlo (NL) für dringende Unilever-Beladung'],
   ['Scenariul 1 · Schimb Reciproc de Remorci (A ↔ B)', 'Scenario 1 · Reciprocal Trailer Swap (A ↔ B)', 'Scénario 1 · Échange Réciproque de Remorques (A ↔ B)', 'Szenario 1 · Gegenseitiger Aufliegertausch (A ↔ B)'],
   ['Scenariul 2 · Preluare Unilaterală (Tractor Solo preia Remorca)', 'Scenario 2 · Unilateral Handover (Solo Tractor hooks Trailer)', 'Scénario 2 · Reprise Unilatérale (Tracteur Solo reprend Remorque)', 'Szenario 2 · Einseitige Übernahme (Solo-Zugmaschine übernimmt Auflieger)'],
   ['Scenariul 3 · Preluare Echipaj 2 Șoferi (Relay Rapid)', 'Scenario 3 · 2-Driver Crew Relay (Express SLA Save)', 'Scénario 3 · Relais Équipage 2 Chauffeurs (Relais Rapide)', 'Szenario 3 · 2-Fahrer-Team-Stafette (Schnell-Relay)'],
@@ -1357,10 +1374,11 @@ export const LanguageToggleBar: React.FC = () => {
           isOpen ? 'is-open' : ''
         }`}
       >
-        <span className="text-sm leading-none" aria-hidden="true">
-          {activeOption.flag}
-        </span>
-        <span className="tps-lang-label tracking-wide">{activeOption.label}</span>
+        <Globe
+          aria-hidden="true"
+          className="tps-lang-label w-3.5 h-3.5 shrink-0 opacity-75"
+        />
+        <span className="tracking-wide">{activeOption.label}</span>
         <ChevronDown
           aria-hidden="true"
           className={`tps-lang-chevron w-3.5 h-3.5 transition-transform duration-150 ${
@@ -1398,22 +1416,20 @@ export const LanguageToggleBar: React.FC = () => {
                 className="tps-lang-option w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-xs font-semibold transition cursor-pointer text-left"
               >
                 <span className="flex items-center gap-2 min-w-0">
-                  <span className="text-sm leading-none shrink-0" aria-hidden="true">
-                    {opt.flag}
+                  <span
+                    className="tps-lang-code inline-flex items-center justify-center px-1.5 py-0.5 rounded-md bg-white/10 border border-white/10 text-[10px] font-extrabold tracking-wider uppercase shrink-0"
+                    aria-hidden="true"
+                  >
+                    {opt.label}
                   </span>
                   <span className="truncate">{opt.name}</span>
                 </span>
-                <span className="flex items-center gap-1.5 shrink-0">
-                  <span className="tps-lang-code text-[10px] font-extrabold tracking-wider uppercase">
-                    {opt.label}
-                  </span>
-                  <Check
-                    aria-hidden="true"
-                    className={`w-3.5 h-3.5 transition-opacity ${
-                      isActive ? 'opacity-100 tps-lang-check' : 'opacity-0'
-                    }`}
-                  />
-                </span>
+                <Check
+                  aria-hidden="true"
+                  className={`w-3.5 h-3.5 shrink-0 transition-opacity ${
+                    isActive ? 'opacity-100 tps-lang-check' : 'opacity-0'
+                  }`}
+                />
               </button>
             );
           })}

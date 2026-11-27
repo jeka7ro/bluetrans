@@ -15,6 +15,8 @@ export interface TenantInfo {
   plan: string;
   maxTrucks: number;
   primaryColor?: string;
+  slogan?: string;
+  seedMode?: 'clean' | 'demo';
   createdAt?: string;
 }
 
@@ -134,10 +136,8 @@ export interface IntegrationStatusPayload {
   burse: {
     timoComConfigured: boolean;
     cargo123Configured?: boolean;
-    transEuConfigured: boolean;
     maskedTimoCom: string;
     masked123Cargo?: string;
-    maskedTransEu: string;
     lastScanAt: string;
     matchesCount: number;
   };
@@ -160,11 +160,20 @@ export interface IntegrationStatusPayload {
     companyName: string;
     ublVersion: string;
   };
+  legalProfile?: {
+    companyName: string;
+    companyCif: string;
+    regCom: string;
+    address: string;
+    ibanEur: string;
+    swift: string;
+  };
 }
 
 export interface TmsWorkspacePayload {
   tenantId: string;
   initialized: boolean;
+  productionMode?: boolean;
   rev: number;
   updatedAt: string;
   updatedBy: string;
@@ -526,6 +535,53 @@ export async function apiSaveIntegrationConfig(
   return res.json();
 }
 
+export async function apiIssueSmartBillInvoice(
+  authToken: string,
+  tenantId: string,
+  payload: {
+    invoiceNo: string;
+    client: string;
+    clientVat?: string;
+    clientCountry?: string;
+    route?: string;
+    amountEur: number;
+    dueDate?: string;
+    uitCode?: string;
+  }
+): Promise<{
+  ok: boolean;
+  mode?: 'issued_live' | 'dry_run_preview';
+  message?: string;
+  smartBillNumber?: string;
+  smartBillSeries?: string;
+  payloadPreview?: Record<string, unknown>;
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/integrations/smartbill-issue', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiResetWorkspaceToProduction(
+  authToken: string,
+  tenantId: string,
+  options?: { keepClients?: boolean }
+): Promise<{ ok: boolean; workspace?: TmsWorkspacePayload; error?: string }> {
+  const res = await fetch('/api/tms/workspace/reset-production', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({
+      tenantId,
+      keepClients: options?.keepClients ?? true,
+    }),
+  });
+  return res.json();
+}
+
 export async function apiSendNotification(
   authToken: string,
   tenantId: string,
@@ -541,7 +597,16 @@ export async function apiSendNotification(
 
 export async function apiCreateTenant(
   authToken: string,
-  payload: { name: string; vatCode: string; city: string; plan: string; maxTrucks: number }
+  payload: {
+    name: string;
+    vatCode: string;
+    city: string;
+    plan: string;
+    maxTrucks: number;
+    primaryColor?: string;
+    slogan?: string;
+    seedMode?: 'clean' | 'demo';
+  }
 ): Promise<{ ok: boolean; tenant?: TenantInfo; tenants?: TenantInfo[]; error?: string }> {
   const res = await fetch('/api/tms/tenants', {
     method: 'POST',
@@ -551,19 +616,59 @@ export async function apiCreateTenant(
   return res.json();
 }
 
+export async function apiUpdateTenant(
+  authToken: string,
+  tenantId: string,
+  payload: Partial<{
+    name: string;
+    vatCode: string;
+    city: string;
+    plan: string;
+    maxTrucks: number;
+    primaryColor: string;
+    slogan: string;
+  }>
+): Promise<{ ok: boolean; tenant?: TenantInfo; tenants?: TenantInfo[]; error?: string }> {
+  const res = await fetch(`/api/tms/tenants/${encodeURIComponent(tenantId)}`, {
+    method: 'PATCH',
+    headers: authHeaders(authToken),
+    body: JSON.stringify(payload),
+  });
+  return res.json();
+}
+
+export async function apiDeleteTenant(
+  authToken: string,
+  tenantId: string
+): Promise<{ ok: boolean; deletedId?: string; tenants?: TenantInfo[]; error?: string }> {
+  const res = await fetch(`/api/tms/tenants/${encodeURIComponent(tenantId)}`, {
+    method: 'DELETE',
+    headers: authHeaders(authToken),
+  });
+  return res.json();
+}
+
 export function buildTripDocFileUrl(
   fileName?: string,
   tenantId = 'blue-trans',
-  authToken = ''
+  authToken = '',
+  driverToken = ''
 ): string {
   if (!fileName) return '';
-  return `/api/tms/trip-doc/${encodeURIComponent(fileName)}?tenantId=${encodeURIComponent(tenantId)}&token=${encodeURIComponent(authToken)}`;
+  const base = `/api/tms/trip-doc/${encodeURIComponent(fileName)}?tenantId=${encodeURIComponent(tenantId)}`;
+  if (authToken) {
+    return `${base}&token=${encodeURIComponent(authToken)}`;
+  }
+  if (driverToken) {
+    return `${base}&driverToken=${encodeURIComponent(driverToken)}`;
+  }
+  return `${base}&token=`;
 }
 
 export async function apiFetchDriverPortalStatus(
   tenantId: string,
   plate: string
-): Promise<{ ok: boolean; pinRequired?: boolean; plate?: string }> {
+): Promise<{ ok: boolean; pinRequired?: boolean; plate?: string; driverToken?: string }> {
   const res = await fetch(
     `/api/public/driver-portal-status?tenantId=${encodeURIComponent(tenantId)}&plate=${encodeURIComponent(plate)}`
   );
@@ -574,7 +679,7 @@ export async function apiVerifyDriverPortalPin(
   tenantId: string,
   plate: string,
   pin: string
-): Promise<{ ok: boolean; unlocked?: boolean; plate?: string; error?: string }> {
+): Promise<{ ok: boolean; unlocked?: boolean; plate?: string; driverToken?: string; error?: string }> {
   const res = await fetch('/api/public/driver-verify-pin', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
