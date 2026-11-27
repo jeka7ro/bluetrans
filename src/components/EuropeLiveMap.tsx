@@ -909,7 +909,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
                   align-items:center;
                   gap:5px;
                   width:max-content;
-                  background:rgba(15, 23, 42, 0.76);
+                  background:rgba(24, 24, 26, 0.84);
                   backdrop-filter:blur(12px);
                   -webkit-backdrop-filter:blur(12px);
                   border:1px solid rgba(255, 255, 255, 0.22);
@@ -1029,7 +1029,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
                   transform:translateX(-50%);
                   padding:1px 6px;
                   border-radius:5px;
-                  background:rgba(15,23,42,0.92);
+                  background:rgba(24,24,26,0.92);
                   color:#ffffff;
                   font-size:9px;
                   font-weight:700;
@@ -1124,7 +1124,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
               ${iconGlyph}
             </div>
             <div style="
-              background:rgba(15, 23, 42, 0.96);
+              background:rgba(24, 24, 26, 0.96);
               border:1.5px solid ${pinBg};
               border-radius:9999px;
               padding:3px 8px;
@@ -1253,7 +1253,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
                 align-items:center;
                 gap:4px;
                 width:max-content;
-                background:rgba(15,23,42,0.92);
+                background:rgba(24,24,26,0.92);
                 border:1.5px solid #64748b;
                 border-radius:9999px;
                 padding:2px 8px 2px 4px;
@@ -1697,8 +1697,8 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
   };
 
   const renderMapControlsBar = () => (
-    <div className="absolute top-2.5 left-2 right-2 sm:left-auto sm:top-3 sm:right-3 z-[450] flex items-center justify-between sm:justify-end gap-1.5 shrink-0">
-      <div className="tms-map-glass-pill inline-flex items-center gap-0.5 p-[3px] rounded-full shrink-0">
+    <div className="absolute top-2.5 left-2 right-2 sm:left-auto sm:top-3 sm:right-3 z-[450] flex items-center justify-between sm:justify-end gap-1 min-[375px]:gap-1.5 shrink-0">
+      <div className="tms-map-glass-pill inline-flex items-center gap-0.5 p-[2px] min-[375px]:p-[3px] rounded-full shrink-0">
         <button
           type="button"
           onClick={handleToggleGlobeView}
@@ -1708,7 +1708,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
               ? 'Revino la coridorul din Europa'
               : 'Vezi unde este zi și noapte pe tot globul'
           }
-          className="tms-map-glass-btn h-7 px-2.5 sm:px-3 rounded-full text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+          className="tms-map-glass-btn h-6 min-[375px]:h-7 px-2 min-[375px]:px-2.5 sm:px-3 rounded-full text-[10.5px] min-[375px]:text-[11px] font-semibold inline-flex items-center justify-center gap-1 min-[375px]:gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
           title={
             isGlobeOverview
               ? 'Revino la vederea pe Coridorul European'
@@ -1724,7 +1724,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
           onClick={() => setShowDayNight((prev) => !prev)}
           aria-pressed={showDayNight}
           aria-label="Comută umbra Zi / Noapte pe glob"
-          className="tms-map-glass-btn h-7 px-2.5 sm:px-3 rounded-full text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+          className="tms-map-glass-btn h-6 min-[375px]:h-7 px-2 min-[375px]:px-2.5 sm:px-3 rounded-full text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
           title="Comută Umbra Zi / Noapte (Terminator Solar Live pe Glob)"
         >
           <SunMoon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -1736,7 +1736,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
           onClick={() => setShowWeatherRadar((prev) => !prev)}
           aria-pressed={showWeatherRadar}
           aria-label="Comută radar meteo pe hartă"
-          className="tms-map-glass-btn h-7 px-2.5 sm:px-3 rounded-full text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+          className="tms-map-glass-btn h-6 min-[375px]:h-7 px-2 min-[375px]:px-2.5 sm:px-3 rounded-full text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
           title="Comută Radar Vreme (Ploaie, Ninsoare & Vânt) pe Hartă"
         >
           <CloudSun className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -1747,13 +1747,13 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
       <div
         className={`tms-map-glass-pill ${
           cleanCompactHud && !isFullScreen ? 'hidden sm:inline-flex' : 'inline-flex'
-        } items-center gap-0.5 p-[3px] rounded-full shrink-0`}
+        } items-center gap-0.5 p-[2px] min-[375px]:p-[3px] rounded-full shrink-0`}
       >
         <button
           type="button"
           onClick={handleZoomIn}
           aria-label="Mărește harta"
-          className="tms-map-glass-btn w-7 h-7 rounded-full flex items-center justify-center cursor-pointer shrink-0"
+          className="tms-map-glass-btn w-6 h-6 min-[375px]:w-7 min-[375px]:h-7 rounded-full flex items-center justify-center cursor-pointer shrink-0"
         >
           <Plus className="w-3.5 h-3.5" aria-hidden="true" />
         </button>
@@ -1764,7 +1764,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
           type="button"
           onClick={handleZoomOut}
           aria-label="Micșorează harta"
-          className="tms-map-glass-btn w-7 h-7 rounded-full flex items-center justify-center cursor-pointer shrink-0"
+          className="tms-map-glass-btn w-6 h-6 min-[375px]:w-7 min-[375px]:h-7 rounded-full flex items-center justify-center cursor-pointer shrink-0"
         >
           <Minus className="w-3.5 h-3.5" aria-hidden="true" />
         </button>
@@ -1776,7 +1776,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
               type="button"
               onClick={handleToggleFullScreen}
               aria-label="Deschide harta pe tot ecranul"
-              className="tms-map-glass-btn h-7 px-2.5 rounded-full flex items-center justify-center gap-1.5 text-[11px] font-semibold cursor-pointer shrink-0 whitespace-nowrap"
+              className="tms-map-glass-btn h-6 min-[375px]:h-7 px-2 min-[375px]:px-2.5 rounded-full flex items-center justify-center gap-1.5 text-[11px] font-semibold cursor-pointer shrink-0 whitespace-nowrap"
             >
               <Maximize2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">Full Screen</span>
@@ -1795,13 +1795,13 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
   if (isFullScreen && typeof document !== 'undefined') {
     return (
       <>
-        <div className={`${heightClass} w-full rounded-[22px] bg-slate-900/40 border border-white/10`} />
+        <div className={`${heightClass} w-full rounded-[22px] bg-[#1C1C1E]/60 border border-white/10`} />
         {createPortal(
-          <div className="fixed inset-0 z-[99999] w-screen h-screen h-[100dvh] bg-[#070b14] flex flex-col overflow-hidden">
+          <div className="fixed inset-0 z-[99999] w-screen h-screen h-[100dvh] bg-[#0C0C0E] flex flex-col overflow-hidden">
             <div
               className="px-4 py-2.5 flex flex-nowrap items-center justify-between gap-3 shrink-0"
               style={{
-                backgroundColor: 'rgba(13, 19, 34, 0.90)',
+                backgroundColor: 'rgba(24, 24, 26, 0.94)',
                 backdropFilter: 'blur(24px) saturate(180%)',
                 WebkitBackdropFilter: 'blur(24px) saturate(180%)',
                 borderBottom: '1px solid rgba(255, 255, 255, 0.12)',
@@ -2023,7 +2023,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
               style={{
                 backgroundColor: isMapScrollZoomUnlocked
                   ? 'rgba(10, 132, 255, 0.90)'
-                  : 'rgba(15, 23, 42, 0.90)',
+                  : 'rgba(24, 24, 26, 0.92)',
                 borderColor: isMapScrollZoomUnlocked
                   ? 'rgba(125, 211, 252, 0.55)'
                   : 'rgba(255, 255, 255, 0.22)',

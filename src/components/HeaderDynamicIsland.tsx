@@ -4,6 +4,8 @@ import {
   BellRing,
   X,
 } from 'lucide-react';
+import { BnrCurrencyPanel } from './BnrCurrencyPanel';
+import { useBnrRates } from '../utils/ecbRates';
 import {
   BtsCommsIcon,
   BtsCorridorNavIcon,
@@ -45,6 +47,7 @@ export const HeaderDynamicIsland: React.FC<HeaderDynamicIslandProps> = ({
   const [liveAlertItem, setLiveAlertItem] =
     useState<HeaderNotificationItem | null>(null);
   const [autoExpanded, setAutoExpanded] = useState(false);
+  const bnr = useBnrRates();
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const knownUnreadIdsRef = useRef<Set<string> | null>(null);
@@ -242,11 +245,11 @@ export const HeaderDynamicIsland: React.FC<HeaderDynamicIslandProps> = ({
             ) : hovered ? (
               <span className="tps-di-ticker-slide flex items-center gap-1.5 min-w-0 text-[11.5px] font-bold tabular-nums whitespace-nowrap">
                 <BtsFrigoCargoIcon className="w-4 h-4 tps-di-emerald shrink-0" />
-                <span className="tps-di-text truncate max-w-[245px]">
+                <span className="tps-di-text truncate max-w-[260px]">
                   Azi: {summary.todayTripsCount}{' '}
                   {summary.todayTripsCount === 1 ? 'cursă' : 'curse'} ·{' '}
-                  {summary.todayLdmSum.toFixed(1)} LDM ·{' '}
-                  {summary.activeTrucksCount}/{summary.totalTrucksCount} active
+                  {summary.todayLdmSum.toFixed(1)} LDM · EUR{' '}
+                  {bnr.rates.EUR.rate.toFixed(4)}
                 </span>
               </span>
             ) : (
@@ -285,7 +288,7 @@ export const HeaderDynamicIsland: React.FC<HeaderDynamicIslandProps> = ({
             id="header-dynamic-island-panel"
             data-testid="header-dynamic-island-panel"
             onMouseEnter={cancelAutoTimer}
-            className="tps-dynamic-island-body px-3.5 pb-3.5 pt-1 space-y-2.5"
+            className="tps-dynamic-island-body px-3.5 pb-3.5 pt-1 space-y-2.5 max-h-[calc(100dvh-5.5rem)] overflow-y-auto no-scrollbar"
           >
             {featuredItem && (
               <div className="tps-di-highlight rounded-2xl p-2.5 flex items-center justify-between gap-2.5">
@@ -418,6 +421,8 @@ export const HeaderDynamicIsland: React.FC<HeaderDynamicIslandProps> = ({
                 </div>
               </div>
             </div>
+
+            <BnrCurrencyPanel />
 
             <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
               <button

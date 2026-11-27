@@ -17,7 +17,6 @@ import {
   Lock,
   Unlock,
   KeyRound,
-  Building2,
   ChevronDown,
 } from 'lucide-react';
 import {
@@ -61,7 +60,6 @@ import {
   type DriverPortalSecurityConfig,
   type TenantInfo,
 } from '../data/tmsSyncClient';
-import { TenantsManagementView } from './TenantsManagementView';
 
 interface UsersAdminViewProps {
   authToken: string;
@@ -69,11 +67,9 @@ interface UsersAdminViewProps {
   trailers: TrailerUnit[];
   tenantId?: string;
   tenants?: TenantInfo[];
-  initialSection?: 'STAFF' | 'TENANTS' | 'DRIVER_LINKS';
-  sectionNonce?: number;
+  isSuperAdmin?: boolean;
   driverPortalSecurity?: DriverPortalSecurityConfig;
   onDriverPortalSecurityChange?: (next: DriverPortalSecurityConfig) => void;
-  onSwitchTenant?: (tenantId: string) => void;
   onTenantsUpdated?: (tenants: TenantInfo[]) => void;
   onUsersChanged?: (pendingInvitesCount: number) => void;
 }
@@ -195,12 +191,9 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
   trailers,
   tenantId = 'blue-trans',
   tenants = [],
-  initialSection = 'STAFF',
-  sectionNonce = 0,
+  isSuperAdmin = false,
   driverPortalSecurity,
   onDriverPortalSecurityChange,
-  onSwitchTenant,
-  onTenantsUpdated,
   onUsersChanged,
 }) => {
   const [pinSaving, setPinSaving] = useState(false);
@@ -259,18 +252,26 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
       setPinSaving(false);
     }
   };
-  const [section, setSection] = useState<'STAFF' | 'TENANTS' | 'DRIVER_LINKS'>(initialSection);
+  const [section, setSection] = useState<'STAFF' | 'DRIVER_LINKS'>('STAFF');
   useEffect(() => {
-    if (sectionNonce > 0) {
-      setSection(initialSection);
+    if (isSuperAdmin && section !== 'STAFF') {
+      setSection('STAFF');
     }
-  }, [sectionNonce, initialSection]);
+  }, [isSuperAdmin, section]);
   const [users, setUsers] = useState<AuthUserRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [roleFilter, setRoleFilter] = useState<'ALL' | StaffRoleType | 'INVITED'>('ALL');
+  const [activeTenantFilter, setActiveTenantFilter] = useState<string>(
+    isSuperAdmin ? tenantId || 'all' : 'all'
+  );
+  useEffect(() => {
+    if (isSuperAdmin && tenantId) {
+      setActiveTenantFilter(tenantId);
+    }
+  }, [isSuperAdmin, tenantId]);
   const [usersViewMode, setUsersViewMode] = usePersistedViewMode(
     'bluetrans_users_view_v1',
     'list'
@@ -463,7 +464,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
         ? u.role
         : 'DISPECER'
     );
-    setEditTenantId(u.tenantId || (u.id === 'usr-admin-1' ? 'all' : 'blue-trans'));
+    setEditTenantId(u.tenantId || (u.id === 'usr-superadmin-1' ? 'all' : 'blue-trans'));
     setEditStatus(u.status);
     setEditNewPassword('');
     setEditShowPw(false);
@@ -525,6 +526,13 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
 
   const staffUsers = users.filter((u) => u.role !== 'SOFER');
   const filteredUsers = staffUsers.filter((u) => {
+    if (
+      isSuperAdmin &&
+      activeTenantFilter !== 'all' &&
+      (u.tenantId || 'blue-trans') !== activeTenantFilter
+    ) {
+      return false;
+    }
     if (roleFilter === 'INVITED' && u.status !== 'INVITED') return false;
     if (
       roleFilter !== 'ALL' &&
@@ -750,54 +758,69 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Top Bar: Tabs + Primary Invite Button */}
+      {/* Top Bar: Tabs (Tenant Mode) OR Super-Admin Filter Strip + Primary Invite Button */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          role="tablist"
-          aria-label="Administrare acces și companii"
-          className="w-full grid grid-cols-3 gap-1.5 sm:w-auto sm:flex sm:items-center sm:gap-2"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={section === 'STAFF'}
-            onClick={() => setSection('STAFF')}
-            className="min-w-0 w-full sm:w-auto min-h-[38px] sm:min-h-0 px-2.5 sm:px-4 py-2 rounded-full tahoe-btn-secondary text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 sm:gap-2 whitespace-nowrap cursor-pointer"
+        {isSuperAdmin ? (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {[
+              { id: 'all', label: `Toți (${staffUsers.length})` },
+              ...tenants.map((t) => ({
+                id: t.id,
+                label: t.name.split(' ')[0],
+              })),
+            ].map((chip) => {
+              const isSelected = activeTenantFilter === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setActiveTenantFilter(chip.id)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-bold border transition cursor-pointer ${
+                    isSelected
+                      ? 'tahoe-btn-primary text-white border-transparent'
+                      : 'tahoe-btn-secondary text-white/75 hover:text-white'
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div
+            role="tablist"
+            aria-label="Administrare acces companie"
+            className="w-full grid grid-cols-2 gap-1.5 sm:w-auto sm:flex sm:items-center sm:gap-2"
           >
-            <Users className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">Utilizatori ({staffUsers.length})</span>
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'STAFF'}
+              onClick={() => setSection('STAFF')}
+              className="min-w-0 w-full sm:w-auto min-h-[38px] sm:min-h-0 px-2.5 sm:px-4 py-2 rounded-full tahoe-btn-secondary text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 sm:gap-2 whitespace-nowrap cursor-pointer"
+            >
+              <Users className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Utilizatori ({staffUsers.length})</span>
+            </button>
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={section === 'TENANTS'}
-            data-testid="users-tab-tenants"
-            onClick={() => setSection('TENANTS')}
-            className="min-w-0 w-full sm:w-auto min-h-[38px] sm:min-h-0 px-2.5 sm:px-4 py-2 rounded-full tahoe-btn-secondary text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 sm:gap-2 whitespace-nowrap cursor-pointer"
-          >
-            <Building2 className="w-3.5 h-3.5 shrink-0" />
-            <span className="sm:hidden truncate">Companii ({tenants.length || 1})</span>
-            <span className="hidden sm:inline">Companii SaaS ({tenants.length || 1})</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={section === 'DRIVER_LINKS'}
-            onClick={() => setSection('DRIVER_LINKS')}
-            className="min-w-0 w-full sm:w-auto min-h-[38px] sm:min-h-0 px-2.5 sm:px-4 py-2 rounded-full tahoe-btn-secondary text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 sm:gap-2 whitespace-nowrap cursor-pointer"
-          >
-            <Truck className="w-3.5 h-3.5 shrink-0" />
-            <span className="sm:hidden truncate">Șoferi ({trailers.length})</span>
-            <span className="hidden sm:inline">Linkuri Portal Șoferi ({trailers.length})</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'DRIVER_LINKS'}
+              onClick={() => setSection('DRIVER_LINKS')}
+              className="min-w-0 w-full sm:w-auto min-h-[38px] sm:min-h-0 px-2.5 sm:px-4 py-2 rounded-full tahoe-btn-secondary text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 sm:gap-2 whitespace-nowrap cursor-pointer"
+            >
+              <Truck className="w-3.5 h-3.5 shrink-0" />
+              <span className="sm:hidden truncate">Șoferi ({trailers.length})</span>
+              <span className="hidden sm:inline">Linkuri Portal Șoferi ({trailers.length})</span>
+            </button>
+          </div>
+        )}
 
         {section === 'STAFF' && (
           <button
             type="button"
-            onClick={() => openInviteModal()}
+            onClick={() => openInviteModal(isSuperAdmin && activeTenantFilter !== 'all' ? activeTenantFilter : undefined)}
             className="hidden sm:flex px-4 py-2.5 rounded-full tahoe-btn-primary text-xs font-extrabold text-white items-center gap-2 cursor-pointer"
           >
             <UserPlus className="w-4 h-4" />
@@ -823,19 +846,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
         </div>
       )}
 
-      {section === 'TENANTS' ? (
-        <TenantsManagementView
-          authToken={authToken}
-          activeTenantId={tenantId}
-          tenants={tenants}
-          onSwitchTenant={(nextId) => onSwitchTenant?.(nextId)}
-          onTenantsUpdated={(nextList) => onTenantsUpdated?.(nextList)}
-          onOpenUsersForTenant={(targetTenantId) => {
-            setSection('STAFF');
-            openInviteModal(targetTenantId);
-          }}
-        />
-      ) : section === 'STAFF' ? (
+      {section === 'STAFF' ? (
         <div className="tahoe-glass rounded-[24px] p-3.5 sm:p-5 space-y-3 sm:space-y-4">
           {/* Search + Role Filter Pills (1 single row on mobile, unchanged on desktop) */}
           <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
@@ -1221,10 +1232,10 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
                                 >
                                   {roleMeta.label}
                                 </span>
-                                {u.tenantId && (
+                                {isSuperAdmin && u.tenantId && (
                                   <span className="px-2 py-0.5 rounded-full bg-white/10 text-white/75 text-[10px] font-semibold">
                                     {u.tenantId === 'all'
-                                      ? 'SaaS Global'
+                                      ? 'Super-Admin'
                                       : tenants.find((t) => t.id === u.tenantId)?.name?.split(' ')[0] || u.tenantId}
                                   </span>
                                 )}
@@ -1923,31 +1934,33 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
               </div>
             </fieldset>
 
-            <div>
-              <label htmlFor="inv-tenant" className="block text-xs font-bold text-white/80 mb-1.5">
-                Companie alocată (Izolare Multi-Tenant)
-              </label>
-              <div className="relative">
-                <select
-                  id="inv-tenant"
-                  value={invTenantId}
-                  onChange={(e) => setInvTenantId(e.target.value)}
-                  className="appearance-none w-full min-h-[44px] tahoe-card-inner rounded-full pl-4 pr-9 py-2 text-[16px] sm:text-xs font-semibold text-white border border-white/15 focus:outline-none"
-                >
-                  {invRole === 'ADMIN' && (
-                    <option value="all" className="bg-slate-900 text-white">
-                      Global SaaS (Toate companiile)
-                    </option>
-                  )}
-                  {(tenants.length > 0 ? tenants : [{ id: 'blue-trans', name: 'Blue Trans Spedition SRL' }]).map((t) => (
-                    <option key={t.id} value={t.id} className="bg-slate-900 text-white">
-                      {t.name}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="w-4 h-4 text-white/60 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            {isSuperAdmin && (
+              <div>
+                <label htmlFor="inv-tenant" className="block text-xs font-bold text-white/80 mb-1.5">
+                  Companie alocată (Izolare Multi-Tenant)
+                </label>
+                <div className="relative">
+                  <select
+                    id="inv-tenant"
+                    value={invTenantId}
+                    onChange={(e) => setInvTenantId(e.target.value)}
+                    className="appearance-none w-full min-h-[44px] tahoe-card-inner rounded-full pl-4 pr-9 py-2 text-[16px] sm:text-xs font-semibold text-white border border-white/15 focus:outline-none"
+                  >
+                    {invRole === 'ADMIN' && (
+                      <option value="all" className="bg-slate-900 text-white">
+                        Super-Admin (Toate companiile)
+                      </option>
+                    )}
+                    {(tenants.length > 0 ? tenants : [{ id: 'blue-trans', name: 'Blue Trans Spedition SRL' }]).map((t) => (
+                      <option key={t.id} value={t.id} className="bg-slate-900 text-white">
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-4 h-4 text-white/60 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                </div>
               </div>
-            </div>
+            )}
 
             <fieldset className="space-y-1.5">
               <legend className="text-xs font-bold text-white/80">Activare</legend>
@@ -2155,31 +2168,33 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
               </div>
             </fieldset>
 
-            <div>
-              <label htmlFor="edit-tenant" className="block text-xs font-bold text-white/80 mb-1.5">
-                Companie alocată
-              </label>
-              <div className="relative">
-                <select
-                  id="edit-tenant"
-                  value={editTenantId}
-                  onChange={(e) => setEditTenantId(e.target.value)}
-                  className="appearance-none w-full min-h-[44px] tahoe-card-inner rounded-full pl-4 pr-9 py-2 text-[16px] sm:text-xs font-semibold text-white border border-white/15 focus:outline-none"
-                >
-                  {editRole === 'ADMIN' && (
-                    <option value="all" className="bg-slate-900 text-white">
-                      Global SaaS (Toate companiile)
-                    </option>
-                  )}
-                  {(tenants.length > 0 ? tenants : [{ id: 'blue-trans', name: 'Blue Trans Spedition SRL' }]).map((t) => (
-                    <option key={t.id} value={t.id} className="bg-slate-900 text-white">
-                      {t.name}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="w-4 h-4 text-white/60 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            {isSuperAdmin && (
+              <div>
+                <label htmlFor="edit-tenant" className="block text-xs font-bold text-white/80 mb-1.5">
+                  Companie alocată
+                </label>
+                <div className="relative">
+                  <select
+                    id="edit-tenant"
+                    value={editTenantId}
+                    onChange={(e) => setEditTenantId(e.target.value)}
+                    className="appearance-none w-full min-h-[44px] tahoe-card-inner rounded-full pl-4 pr-9 py-2 text-[16px] sm:text-xs font-semibold text-white border border-white/15 focus:outline-none"
+                  >
+                    {editRole === 'ADMIN' && (
+                      <option value="all" className="bg-slate-900 text-white">
+                        Super-Admin (Toate companiile)
+                      </option>
+                    )}
+                    {(tenants.length > 0 ? tenants : [{ id: 'blue-trans', name: 'Blue Trans Spedition SRL' }]).map((t) => (
+                      <option key={t.id} value={t.id} className="bg-slate-900 text-white">
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-4 h-4 text-white/60 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                </div>
               </div>
-            </div>
+            )}
 
             <fieldset className="space-y-1.5">
               <legend className="text-xs font-bold text-white/80">Status cont</legend>

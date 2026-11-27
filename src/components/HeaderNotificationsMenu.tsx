@@ -194,11 +194,11 @@ export const HeaderNotificationsMenu: React.FC<HeaderNotificationsMenuProps> = (
           role="menu"
           aria-label="Centru notificări"
           data-testid="header-notifications-popover"
-          className="tps-notif-popover fixed inset-x-3 top-[78px] sm:absolute sm:inset-x-auto sm:right-0 sm:top-[calc(100%+10px)] sm:w-[390px] sm:max-w-[calc(100vw-24px)] rounded-2xl shadow-2xl border overflow-hidden z-[90]"
+          className="tps-notif-popover fixed inset-x-3 top-[calc(66px+env(safe-area-inset-top,0px))] sm:inset-x-auto sm:absolute sm:right-0 sm:top-[calc(100%+10px)] sm:w-[390px] sm:max-w-[calc(100vw-24px)] rounded-2xl shadow-2xl border overflow-hidden z-[90]"
         >
           <div className="tps-notif-header px-4 py-3 border-b flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <Bell className="w-4 h-4 text-[#0A84FF] shrink-0" />
+              <Bell className="w-4 h-4 text-[var(--tenant-accent-text)] shrink-0" />
               <span className="text-xs font-bold tracking-tight truncate">
                 Notificări recente
               </span>

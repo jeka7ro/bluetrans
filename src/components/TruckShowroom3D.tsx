@@ -3508,8 +3508,8 @@ export const TruckShowroom3D: React.FC<TruckShowroom3DProps> = (props) => {
 
       {/* Top-Left Subtle Showroom 360° Hint Pill */}
       <div
-        className="pointer-events-none absolute top-2 left-2.5 flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-sky-400/30 text-[10px] font-extrabold tracking-wide"
-        style={{ backgroundColor: 'rgba(9, 15, 29, 0.82)', color: '#7dd3fc' }}
+        className="pointer-events-none absolute top-2 left-2.5 flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-white/15 text-[10px] font-extrabold tracking-wide"
+        style={{ backgroundColor: 'rgba(24, 24, 26, 0.86)', color: '#e5e5ea' }}
       >
         <RotateCw className="w-3 h-3 animate-spin" style={{ animationDuration: '9s' }} />
         <span>SHOWROOM 3D · 360°</span>
@@ -3519,11 +3519,11 @@ export const TruckShowroom3D: React.FC<TruckShowroom3DProps> = (props) => {
       {props.hasPhotoOption && props.onSwitchToPhoto && (
         <div
           className="absolute top-2 right-2.5 flex items-center rounded-full p-0.5 border border-white/20 text-[10px] font-extrabold shadow-md"
-          style={{ backgroundColor: 'rgba(9, 15, 29, 0.88)' }}
+          style={{ backgroundColor: 'rgba(24, 24, 26, 0.88)' }}
         >
           <span
             className="px-2.5 py-0.5 rounded-full"
-            style={{ backgroundColor: '#0284c7', color: '#ffffff' }}
+            style={{ backgroundColor: 'var(--tenant-accent, #0A84FF)', color: 'var(--tenant-accent-fg, #ffffff)' }}
           >
             3D 360°
           </span>
@@ -3531,7 +3531,7 @@ export const TruckShowroom3D: React.FC<TruckShowroom3DProps> = (props) => {
             type="button"
             onClick={props.onSwitchToPhoto}
             className="px-2.5 py-0.5 rounded-full transition cursor-pointer hover:bg-white/10"
-            style={{ color: '#cbd5e1' }}
+            style={{ color: '#d4d4d8' }}
           >
             Poză
           </button>
@@ -3542,7 +3542,7 @@ export const TruckShowroom3D: React.FC<TruckShowroom3DProps> = (props) => {
       <div className="absolute bottom-2 inset-x-2.5 flex items-center justify-between gap-1.5 pointer-events-none">
         <div
           className="pointer-events-auto inline-flex items-center gap-0.5 rounded-full p-0.5 border border-white/15 text-[10px] font-bold"
-          style={{ backgroundColor: 'rgba(9, 15, 29, 0.84)' }}
+          style={{ backgroundColor: 'rgba(24, 24, 26, 0.86)' }}
         >
           {(
             [
@@ -3561,8 +3561,8 @@ export const TruckShowroom3D: React.FC<TruckShowroom3DProps> = (props) => {
               className="px-2.5 py-0.5 rounded-full transition cursor-pointer"
               style={
                 activePreset === presetKey
-                  ? { backgroundColor: 'rgba(56, 189, 248, 0.25)', color: '#7dd3fc' }
-                  : { color: '#cbd5e1' }
+                  ? { backgroundColor: 'rgba(255, 255, 255, 0.16)', color: '#ffffff' }
+                  : { color: '#d4d4d8' }
               }
             >
               {label}
@@ -3575,8 +3575,8 @@ export const TruckShowroom3D: React.FC<TruckShowroom3DProps> = (props) => {
           onClick={() => setAutoRotate((v) => !v)}
           className="pointer-events-auto inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border border-white/15 text-[10px] font-bold transition cursor-pointer hover:bg-white/10"
           style={{
-            backgroundColor: 'rgba(9, 15, 29, 0.84)',
-            color: autoRotate ? '#4ade80' : '#cbd5e1',
+            backgroundColor: 'rgba(24, 24, 26, 0.86)',
+            color: autoRotate ? '#4ade80' : '#d4d4d8',
           }}
           title="Pornește / oprește rotirea automată pe platou"
         >

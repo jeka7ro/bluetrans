@@ -16,6 +16,7 @@ export interface AuthUserRecord {
   username: string;
   role: AppUserRole;
   tenantId?: string;
+  isSuperAdmin?: boolean;
   driverTrailerId?: string;
   status: UserAccountStatus;
   createdAt?: string;

@@ -69,8 +69,8 @@ export function buildRoEFacturaUblXml(input: EFacturaInput): string {
   const bonusAmount = +Number(input.groupageBonusEur || 0).toFixed(2);
   const hasBonusLine = Number.isFinite(bonusAmount) && bonusAmount > 0;
   const subtotal = +(baseAmount + (hasBonusLine ? bonusAmount : 0)).toFixed(2);
-  const vatRate = isDomesticRo ? 19 : 0;
-  const vatAmount = isDomesticRo ? +(subtotal * 0.19).toFixed(2) : 0;
+  const vatRate = isDomesticRo ? 21 : 0;
+  const vatAmount = isDomesticRo ? +(subtotal * 0.21).toFixed(2) : 0;
   const taxInclusive = +(subtotal + vatAmount).toFixed(2);
 
   const taxCategoryId = isDomesticRo ? 'S' : 'AE';

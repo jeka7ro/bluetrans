@@ -2143,10 +2143,10 @@ export const VehicleStudioRender: React.FC<{
       <div className="relative z-10 flex flex-nowrap items-center justify-between gap-1.5 mb-1.5 min-w-0">
         <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
           <span
-            className="px-2.5 py-0.5 rounded-full border border-sky-400/35 text-[10px] font-black tracking-wide font-mono whitespace-nowrap"
+            className="px-2.5 py-0.5 rounded-full border border-white/15 text-[10px] font-black tracking-wide font-mono whitespace-nowrap"
             style={{
-              backgroundColor: 'rgba(15, 23, 42, 0.9)',
-              color: '#38bdf8',
+              backgroundColor: 'rgba(24, 24, 26, 0.90)',
+              color: '#e5e5ea',
             }}
           >
             VIN: {decoded.vin}
@@ -2165,7 +2165,7 @@ export const VehicleStudioRender: React.FC<{
         <div
           className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-white/25 text-[10px] font-bold shadow-sm min-w-0 whitespace-nowrap"
           style={{
-            backgroundColor: 'rgba(15, 23, 42, 0.92)',
+            backgroundColor: 'rgba(24, 24, 26, 0.92)',
             color: '#ffffff',
           }}
           title={oemColor.name}
@@ -2206,7 +2206,7 @@ export const VehicleStudioRender: React.FC<{
             {supports3D && canSwitchToPhoto && (
               <div
                 className="absolute top-2 right-2.5 z-20 flex items-center rounded-full p-0.5 border border-white/20 text-[10px] font-extrabold shadow-md"
-                style={{ backgroundColor: 'rgba(9, 15, 29, 0.88)' }}
+                style={{ backgroundColor: 'rgba(24, 24, 26, 0.90)' }}
               >
                 <button
                   type="button"
@@ -2688,7 +2688,7 @@ export const VehicleStudioRender: React.FC<{
             {/* Cab Side Accent Decal & Brand Name */}
             <path
               d="M 366 104 L 495 104 L 485 124 L 366 124 Z"
-              fill="rgba(15, 23, 42, 0.85)"
+              fill="rgba(24, 24, 26, 0.88)"
             />
             <text
               x="428"

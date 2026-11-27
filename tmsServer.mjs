@@ -31,6 +31,158 @@ let serverWeatherCache = null
 let serverWeatherBackoffUntilMs = 0
 let serverWeatherInFlight = null
 
+const SERVER_BNR_TTL_MS = 15 * 60 * 1000
+const SERVER_BNR_BACKOFF_MS = 5 * 60 * 1000
+const SERVER_BNR_REFRESH_COOLDOWN_MS = 60 * 1000
+const BNR_FEED_CURRENCIES = ['EUR', 'USD', 'GBP', 'CHF', 'MDL', 'PLN', 'HUF']
+const FALLBACK_BNR_SNAPSHOT = {
+  ok: true,
+  source: 'fallback',
+  date: '2026-11-27',
+  prevDate: '2026-11-26',
+  fetchedAt: '2026-11-27T13:00:00.000Z',
+  rates: {
+    EUR: { code: 'EUR', rate: 5.3434, prevRate: 5.3431, delta: 0.0003, multiplier: 1 },
+    USD: { code: 'USD', rate: 4.8743, prevRate: 4.8682, delta: 0.0061, multiplier: 1 },
+    GBP: { code: 'GBP', rate: 6.3985, prevRate: 6.3833, delta: 0.0152, multiplier: 1 },
+    CHF: { code: 'CHF', rate: 5.8334, prevRate: 5.8417, delta: -0.0083, multiplier: 1 },
+    MDL: { code: 'MDL', rate: 0.2654, prevRate: 0.2658, delta: -0.0004, multiplier: 1 },
+    PLN: { code: 'PLN', rate: 1.1967, prevRate: 1.1967, delta: 0, multiplier: 1 },
+    HUF: { code: 'HUF', rate: 0.014442, prevRate: 0.014442, delta: 0, multiplier: 100 },
+  },
+}
+let serverBnrCache = null
+let serverBnrBackoffUntilMs = 0
+let serverBnrLastUpstreamAtMs = 0
+let serverBnrInFlight = null
+
+function parseBnrRatesXml(xmlText) {
+  const cubes = []
+  const cubeRegex = /<Cube\s+date="(\d{4}-\d{2}-\d{2})"[^>]*>([\s\S]*?)<\/Cube>/gi
+  let cubeMatch = null
+  while ((cubeMatch = cubeRegex.exec(xmlText)) !== null) {
+    const date = cubeMatch[1]
+    const body = cubeMatch[2]
+    const entries = {}
+    const rateRegex = /<Rate\s+currency="([A-Z]{3})"(?:\s+multiplier="(\d+)")?[^>]*>([0-9.]+)<\/Rate>/gi
+    let rateMatch = null
+    while ((rateMatch = rateRegex.exec(body)) !== null) {
+      const code = rateMatch[1].toUpperCase()
+      if (!BNR_FEED_CURRENCIES.includes(code)) continue
+      const multiplier = Math.max(1, Number(rateMatch[2] || 1))
+      const rawValue = Number(rateMatch[3])
+      if (!Number.isFinite(rawValue) || rawValue <= 0) continue
+      const unitRate = multiplier === 1 ? rawValue : Number((rawValue / multiplier).toFixed(6))
+      entries[code] = { rate: unitRate, multiplier }
+    }
+    if (entries.EUR && entries.USD) {
+      cubes.push({ date, entries })
+    }
+  }
+  if (cubes.length === 0) return null
+  cubes.sort((a, b) => b.date.localeCompare(a.date))
+  const latest = cubes[0]
+  const previous = cubes[1] || latest
+  const rates = {}
+  for (const code of BNR_FEED_CURRENCIES) {
+    const cur = latest.entries[code] || FALLBACK_BNR_SNAPSHOT.rates[code]
+    const prev = previous.entries[code] || cur
+    const deltaDecimals = cur.multiplier > 1 ? 6 : 4
+    rates[code] = {
+      code,
+      rate: cur.rate,
+      prevRate: prev.rate,
+      delta: Number((cur.rate - prev.rate).toFixed(deltaDecimals)),
+      multiplier: cur.multiplier,
+    }
+  }
+  return {
+    ok: true,
+    source: 'bnr',
+    date: latest.date,
+    prevDate: previous.date,
+    fetchedAt: new Date().toISOString(),
+    rates,
+  }
+}
+
+async function fetchBnrRatesCached(dataDir, forceRefresh = false) {
+  const now = Date.now()
+  if (
+    !forceRefresh &&
+    serverBnrCache &&
+    now - serverBnrCache.cachedAtMs < SERVER_BNR_TTL_MS
+  ) {
+    return { ...serverBnrCache.payload, source: 'cache' }
+  }
+  if (
+    forceRefresh &&
+    serverBnrCache &&
+    now - serverBnrLastUpstreamAtMs < SERVER_BNR_REFRESH_COOLDOWN_MS
+  ) {
+    return { ...serverBnrCache.payload, source: 'cache' }
+  }
+
+  const diskCacheFile = path.join(dataDir, '_bnr_fx_cache.json')
+  if (!forceRefresh && now < serverBnrBackoffUntilMs) {
+    if (serverBnrCache) {
+      return { ...serverBnrCache.payload, source: 'cache' }
+    }
+    try {
+      const disk = JSON.parse(fs.readFileSync(diskCacheFile, 'utf8'))
+      if (disk?.rates?.EUR) return { ...disk, source: 'disk-cache' }
+    } catch {
+      // ignore missing/corrupt disk cache
+    }
+    return FALLBACK_BNR_SNAPSHOT
+  }
+
+  if (serverBnrInFlight) {
+    return serverBnrInFlight
+  }
+
+  serverBnrInFlight = (async () => {
+    serverBnrLastUpstreamAtMs = Date.now()
+    try {
+      const res = await fetch('https://curs.bnr.ro/nbrfxrates10days.xml', {
+        headers: {
+          Accept: 'application/xml, text/xml;q=0.9',
+          'User-Agent': 'SFERLE-TMS/1.0 (+https://bluetransspedition.ro)',
+        },
+        signal: AbortSignal.timeout(8000),
+      })
+      if (!res.ok) throw new Error(`BNR HTTP ${res.status}`)
+      const xml = await res.text()
+      const parsed = parseBnrRatesXml(xml)
+      if (!parsed) throw new Error('Invalid BNR XML payload')
+      serverBnrCache = { cachedAtMs: Date.now(), payload: parsed }
+      serverBnrBackoffUntilMs = 0
+      try {
+        writeJsonAtomic(diskCacheFile, parsed)
+      } catch {
+        // non-blocking cache persistence
+      }
+      return parsed
+    } catch {
+      serverBnrBackoffUntilMs = Date.now() + SERVER_BNR_BACKOFF_MS
+      if (serverBnrCache) {
+        return { ...serverBnrCache.payload, source: 'cache' }
+      }
+      try {
+        const disk = JSON.parse(fs.readFileSync(diskCacheFile, 'utf8'))
+        if (disk?.rates?.EUR) return { ...disk, source: 'disk-cache' }
+      } catch {
+        // ignore missing/corrupt disk cache
+      }
+      return FALLBACK_BNR_SNAPSHOT
+    } finally {
+      serverBnrInFlight = null
+    }
+  })()
+
+  return serverBnrInFlight
+}
+
 async function fetchEuropeWeatherCached(dataDir, lats, lngs) {
   const now = Date.now()
   if (serverWeatherCache && now - serverWeatherCache.fetchedAtMs < SERVER_WEATHER_TTL_MS) {
@@ -448,7 +600,7 @@ function normalizeTenantHex(rawHex) {
 function isGlobalTenantAdmin(session) {
   if (!session?.user || session.user.role !== 'ADMIN') return false
   const userTenant = String(session.user.tenantId || '').trim().toLowerCase()
-  return userTenant === 'all' || (!userTenant && session.user.id === 'usr-admin-1')
+  return userTenant === 'all'
 }
 
 function loadTenants(dataDir) {
@@ -479,6 +631,7 @@ function validateTenantAccess(dataDir, tenantId, session, res) {
       sendJson(res, 403, { ok: false, error: 'Acces restricționat la această organizație.' })
       return null
     }
+    return { tenant: found, tenants: [found] }
   }
   return { tenant: found, tenants }
 }
@@ -1220,13 +1373,22 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
   const isPublicOfferApi = reqPath.startsWith('/api/public/offer')
   const isPublicDriverApi = reqPath.startsWith('/api/public/driver-')
   const isPublicWeatherApi = reqPath === '/api/public/weather-europe'
+  const isPublicBnrApi = reqPath === '/api/public/bnr-rates'
   const isTmsApi = reqPath.startsWith('/api/tms/')
-  if (!isPublicOfferApi && !isPublicDriverApi && !isPublicWeatherApi && !isTmsApi) {
+  if (!isPublicOfferApi && !isPublicDriverApi && !isPublicWeatherApi && !isPublicBnrApi && !isTmsApi) {
     return false
   }
 
   const dataDir = resolveTmsDataDir(rootDir)
   const queryParams = new URLSearchParams(rawQuery)
+
+  if (req.method === 'GET' && isPublicBnrApi) {
+    const forceRefresh = queryParams.get('refresh') === '1'
+    void fetchBnrRatesCached(dataDir, forceRefresh).then((result) => {
+      sendJson(res, 200, result)
+    })
+    return true
+  }
 
   if (req.method === 'GET' && isPublicWeatherApi) {
     const lats = String(queryParams.get('latitude') || '').trim()
@@ -3203,7 +3365,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
               price: +amountEur.toFixed(2),
               isTaxIncluded: false,
               taxName: isDomesticRo ? 'Normala' : 'Neimpozabile',
-              taxPercentage: isDomesticRo ? 19 : 0,
+              taxPercentage: isDomesticRo ? 21 : 0,
               isService: true,
               saveToDb: false,
             },

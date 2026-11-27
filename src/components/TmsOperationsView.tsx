@@ -68,7 +68,6 @@ import {
   useEcbRates,
 } from '../utils/ecbRates';
 import {
-  apiCreateTenant,
   apiIssueSmartBillInvoice,
   apiResetWorkspaceToProduction,
   apiSaveIntegrationConfig,
@@ -508,16 +507,9 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     anafCompanyAddress: '',
     anafCompanyIban: '',
   });
-  const [newTenantForm, setNewTenantForm] = useState({
-    name: '',
-    vatCode: '',
-    city: 'Oradea',
-    plan: 'Enterprise SaaS',
-    maxTrucks: 25,
-  });
   const [isSavingCfg, setIsSavingCfg] = useState(false);
 
-  // La refresh pe Flotă păstrăm sub-secțiunea (Flotă / Integrări SaaS)
+  // La refresh pe Flotă păstrăm sub-secțiunea (Flotă / Integrări API)
   useEffect(() => {
     if (subTab !== 'fleet') return;
     try {
@@ -1590,7 +1582,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
 
   return (
     <div className="space-y-3 sm:space-y-6">
-      {/* Admin-only sub-toggle inside Flotă (Flotă | Integrări & SaaS); Clienți, Șoferi & Facturare sunt direct în Sidebar */}
+      {/* Admin-only sub-toggle inside Flotă (Flotă | Integrări API); Clienți, Șoferi & Facturare sunt direct în Sidebar */}
       {subTab === 'fleet' && userRole === 'ADMIN' && (
         <div
           role="tablist"
@@ -1613,7 +1605,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
           >
             {[
               { id: 'fleet' as const, label: 'Flotă', icon: Truck },
-              { id: 'integrations' as const, label: 'Integrări & SaaS', icon: PlugZap },
+              { id: 'integrations' as const, label: 'Integrări API', icon: PlugZap },
             ].map((tab) => {
               const Icon = tab.icon;
               const isSelected = section === tab.id;
@@ -3090,117 +3082,10 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
       )}
 
       {/* =====================================================================
-          SECTION 5 (ADMIN): MULTI-TENANT SaaS & REAL API INTEGRATIONS
+          SECTION 5 (ADMIN): REAL API INTEGRATIONS (PER TENANT)
       ====================================================================== */}
       {section === 'integrations' && userRole === 'ADMIN' && (
         <div className="space-y-5">
-          {/* Multi-Tenant SaaS Switcher & Onboarding */}
-          <div className="tahoe-glass rounded-[26px] p-4 sm:p-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
-              <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#64D2FF] flex items-center gap-1.5">
-                  <Globe2 className="w-3.5 h-3.5" />
-                  Arhitectură SaaS Multi-Companie (Spații Izolate pe Server)
-                </span>
-                <h2 className="text-base sm:text-lg font-bold text-white mt-0.5">
-                  Companii active ({tenants.length || 1}) · Companie curentă: {activeTenant?.name || 'Blue Trans Spedition'}
-                </h2>
-              </div>
-            </div>
-
-            {tenants.length > 0 && (
-              <div className="tps-uw-auto-cards-grid grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                {tenants.map((ten) => {
-                  const isCurrent = ten.id === (activeTenant?.id || 'blue-trans');
-                  return (
-                    <div
-                      key={ten.id}
-                      className={`tahoe-card-inner rounded-2xl p-4 border space-y-2 ${
-                        isCurrent ? 'border-[#0A84FF] ring-1 ring-[#0A84FF]/40' : 'border-white/10'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-extrabold text-white truncate">
-                          {ten.name}
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            isCurrent ? 'bg-[#30D158]/20 text-[#30D158]' : 'bg-white/10 text-white/70'
-                          }`}
-                        >
-                          {isCurrent ? 'ACTIV' : ten.plan}
-                        </span>
-                      </div>
-                      <div className="text-xs text-white/65">
-                        CUI: <strong className="text-white">{ten.vatCode}</strong> · {ten.city} · max {ten.maxTrucks} camioane
-                      </div>
-                      {!isCurrent && onSwitchTenant && (
-                        <button
-                          type="button"
-                          onClick={() => onSwitchTenant(ten.id)}
-                          className="w-full py-1.5 rounded-full tahoe-btn-secondary text-xs font-bold text-white/90 hover:text-white cursor-pointer"
-                        >
-                          Comută pe {ten.name} →
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!authToken || !newTenantForm.name.trim()) return;
-                const resp = await apiCreateTenant(authToken, {
-                  name: newTenantForm.name.trim(),
-                  vatCode: newTenantForm.vatCode.trim() || 'RO00000000',
-                  city: newTenantForm.city.trim() || 'Oradea',
-                  plan: newTenantForm.plan,
-                  maxTrucks: Number(newTenantForm.maxTrucks) || 25,
-                });
-                if (resp.ok && resp.tenants) {
-                  onTenantsUpdated?.(resp.tenants);
-                  setNewTenantForm({ name: '', vatCode: '', city: 'Oradea', plan: 'Enterprise SaaS', maxTrucks: 25 });
-                  setFeedback(`Compania SaaS "${resp.tenant?.name}" a fost creată cu spațiu izolat pe server!`);
-                } else {
-                  setFeedback(resp.error || 'Nu s-a putut crea compania.');
-                }
-              }}
-              className="grid grid-cols-1 sm:grid-cols-5 gap-2.5 pt-2 border-t border-white/10 text-xs"
-            >
-              <input
-                type="text"
-                required
-                placeholder="Nume companie nouă..."
-                value={newTenantForm.name}
-                onChange={(e) => setNewTenantForm((p) => ({ ...p, name: e.target.value }))}
-                className="sm:col-span-2 bg-black/40 border border-white/15 rounded-full px-3.5 py-2 text-white"
-              />
-              <input
-                type="text"
-                placeholder="CUI / VAT (ex: RO123456)"
-                value={newTenantForm.vatCode}
-                onChange={(e) => setNewTenantForm((p) => ({ ...p, vatCode: e.target.value }))}
-                className="bg-black/40 border border-white/15 rounded-full px-3.5 py-2 text-white"
-              />
-              <input
-                type="text"
-                placeholder="Oraș sediu"
-                value={newTenantForm.city}
-                onChange={(e) => setNewTenantForm((p) => ({ ...p, city: e.target.value }))}
-                className="bg-black/40 border border-white/15 rounded-full px-3.5 py-2 text-white"
-              />
-              <button
-                type="submit"
-                className="tahoe-btn-primary rounded-full px-4 py-2 font-bold cursor-pointer"
-              >
-                + Creează Tenant SaaS
-              </button>
-            </form>
-          </div>
-
           {/* API Connectors Configuration (Server-Side Masked Vault) */}
           <div className="tahoe-glass rounded-[26px] p-4 sm:p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">

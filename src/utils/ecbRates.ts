@@ -248,3 +248,181 @@ export function useEcbRates(): EcbRatesSnapshot {
 
   return snapshot;
 }
+
+export type BnrCurrencyCode = 'EUR' | 'USD' | 'GBP' | 'CHF' | 'MDL';
+
+export interface BnrRateItem {
+  code: BnrCurrencyCode;
+  rate: number;
+  prevRate: number;
+  delta: number;
+  multiplier: number;
+}
+
+export interface BnrRatesSnapshot {
+  date: string;
+  prevDate: string;
+  fetchedAt: string;
+  source: 'bnr' | 'cache' | 'disk-cache' | 'fallback';
+  isLoading: boolean;
+  rates: Record<BnrCurrencyCode, BnrRateItem>;
+}
+
+const BNR_CACHE_KEY = 'bluetrans:bnrRates:v1';
+const BNR_CACHE_TTL_MS = 30 * 60 * 1000;
+
+export const BNR_DISPLAY_CURRENCIES: BnrCurrencyCode[] = [
+  'EUR',
+  'USD',
+  'GBP',
+  'CHF',
+  'MDL',
+];
+
+const FALLBACK_BNR_RATES: Record<BnrCurrencyCode, BnrRateItem> = {
+  EUR: { code: 'EUR', rate: 5.3434, prevRate: 5.3431, delta: 0.0003, multiplier: 1 },
+  USD: { code: 'USD', rate: 4.8743, prevRate: 4.8682, delta: 0.0061, multiplier: 1 },
+  GBP: { code: 'GBP', rate: 6.3985, prevRate: 6.3833, delta: 0.0152, multiplier: 1 },
+  CHF: { code: 'CHF', rate: 5.8334, prevRate: 5.8417, delta: -0.0083, multiplier: 1 },
+  MDL: { code: 'MDL', rate: 0.2654, prevRate: 0.2658, delta: -0.0004, multiplier: 1 },
+};
+
+function readBnrCache(): { savedAt: number; snapshot: BnrRatesSnapshot } | null {
+  try {
+    const raw = window.localStorage.getItem(BNR_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.snapshot?.rates?.EUR?.rate) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeBnrCache(snap: BnrRatesSnapshot) {
+  try {
+    window.localStorage.setItem(
+      BNR_CACHE_KEY,
+      JSON.stringify({ savedAt: Date.now(), snapshot: snap })
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+let bnrMemorySnapshot: BnrRatesSnapshot | null = null;
+let bnrRefreshPromise: Promise<BnrRatesSnapshot> | null = null;
+const bnrListeners = new Set<(snap: BnrRatesSnapshot) => void>();
+
+function notifyBnrListeners(snap: BnrRatesSnapshot) {
+  bnrListeners.forEach((cb) => cb(snap));
+}
+
+export function getBnrRatesSnapshot(): BnrRatesSnapshot {
+  if (bnrMemorySnapshot) return bnrMemorySnapshot;
+  const cached = readBnrCache();
+  if (cached) {
+    bnrMemorySnapshot = { ...cached.snapshot, isLoading: false };
+    return bnrMemorySnapshot;
+  }
+  return {
+    date: '2026-11-27',
+    prevDate: '2026-11-26',
+    fetchedAt: '2026-11-27T13:00:00.000Z',
+    source: 'fallback',
+    isLoading: false,
+    rates: FALLBACK_BNR_RATES,
+  };
+}
+
+function normalizeBnrPayload(data: any): BnrRatesSnapshot | null {
+  if (!data?.rates?.EUR?.rate) return null;
+  const rates = { ...FALLBACK_BNR_RATES };
+  for (const code of BNR_DISPLAY_CURRENCIES) {
+    const item = data.rates[code];
+    if (item && Number.isFinite(Number(item.rate)) && Number(item.rate) > 0) {
+      rates[code] = {
+        code,
+        rate: Number(item.rate),
+        prevRate: Number(item.prevRate || item.rate),
+        delta: Number(item.delta || 0),
+        multiplier: Math.max(1, Number(item.multiplier || 1)),
+      };
+    }
+  }
+  return {
+    date: String(data.date || '2026-11-27'),
+    prevDate: String(data.prevDate || data.date || '2026-11-26'),
+    fetchedAt: String(data.fetchedAt || new Date().toISOString()),
+    source: (data.source as BnrRatesSnapshot['source']) || 'bnr',
+    isLoading: false,
+    rates,
+  };
+}
+
+export async function refreshBnrRates(force = false): Promise<BnrRatesSnapshot> {
+  const current = getBnrRatesSnapshot();
+  if (!force) {
+    const cached = readBnrCache();
+    if (cached && Date.now() - cached.savedAt < BNR_CACHE_TTL_MS) {
+      bnrMemorySnapshot = { ...cached.snapshot, isLoading: false };
+      return bnrMemorySnapshot;
+    }
+  }
+  if (bnrRefreshPromise && !force) return bnrRefreshPromise;
+
+  if (force) {
+    bnrMemorySnapshot = { ...current, isLoading: true };
+    notifyBnrListeners(bnrMemorySnapshot);
+  }
+
+  bnrRefreshPromise = (async () => {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 7000);
+      const url = force ? '/api/public/bnr-rates?refresh=1' : '/api/public/bnr-rates';
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      });
+      clearTimeout(timeout);
+      if (res.ok) {
+        const json = await res.json();
+        const normalized = normalizeBnrPayload(json);
+        if (normalized) {
+          bnrMemorySnapshot = normalized;
+          writeBnrCache(normalized);
+          notifyBnrListeners(normalized);
+          return normalized;
+        }
+      }
+    } catch {
+      // Fallback gracefully to cached or embedded BNR snapshot
+    }
+    const resolved: BnrRatesSnapshot = { ...current, isLoading: false };
+    bnrMemorySnapshot = resolved;
+    notifyBnrListeners(resolved);
+    return resolved;
+  })().finally(() => {
+    bnrRefreshPromise = null;
+  });
+
+  return bnrRefreshPromise;
+}
+
+export function useBnrRates(): BnrRatesSnapshot {
+  const [snapshot, setSnapshot] = useState<BnrRatesSnapshot>(() =>
+    getBnrRatesSnapshot()
+  );
+
+  useEffect(() => {
+    const onUpdate = (next: BnrRatesSnapshot) => setSnapshot(next);
+    bnrListeners.add(onUpdate);
+    void refreshBnrRates(false);
+    return () => {
+      bnrListeners.delete(onUpdate);
+    };
+  }, []);
+
+  return snapshot;
+}

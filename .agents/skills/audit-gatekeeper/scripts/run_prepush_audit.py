@@ -360,17 +360,25 @@ def vector_3_business_invariants() -> VectorResult:
     else:
         res.passed.append("Etalon Smart Groupage (8 criterii + Transfer Marfă Cross-Dock) activ.")
 
-    # 3.7 Profil legal CUI RO31894510, fiscalitate RO 19% / EU 0% AE, zero prețuri în TripPDF, zero Trans.eu
+    # 3.7 Profil legal CUI RO31894510, fiscalitate RO 21% / EU 0% AE, zero prețuri în TripPDF, zero Trans.eu
     efactura_file = SRC_DIR / "utils" / "eFacturaXml.ts"
     tms_srv = ROOT_DIR / "tmsServer.mjs"
     trip_pdf = SRC_DIR / "components" / "TripPdfModal.tsx"
     if efactura_file.exists() and tms_srv.exists():
         ef_txt = efactura_file.read_text(encoding="utf-8")
         ts_txt = tms_srv.read_text(encoding="utf-8")
-        if "RO31894510" in ef_txt and "RO31894510" in ts_txt and "BLUE TRANS SPEDITION SRL" in ef_txt and "BLUE TRANS SPEDITION SRL" in ts_txt and "TaxCurrencyCode" in ef_txt:
-            res.passed.append("Profil legal unitar `BLUE TRANS SPEDITION SRL` (`RO31894510`) și logică fiscală RO 19% / EU AE aliniate între `eFacturaXml.ts` și `tmsServer.mjs`.")
+        if (
+            "RO31894510" in ef_txt
+            and "RO31894510" in ts_txt
+            and "BLUE TRANS SPEDITION SRL" in ef_txt
+            and "BLUE TRANS SPEDITION SRL" in ts_txt
+            and "TaxCurrencyCode" in ef_txt
+            and "isDomesticRo ? 21 : 0" in ef_txt
+            and "taxPercentage: isDomesticRo ? 21 : 0" in ts_txt
+        ):
+            res.passed.append("Profil legal unitar `BLUE TRANS SPEDITION SRL` (`RO31894510`) și logică fiscală RO 21% / EU AE aliniate între `eFacturaXml.ts` și `tmsServer.mjs`.")
         else:
-            res.errors.append("Nepotrivire CUI `RO31894510` / `BLUE TRANS SPEDITION SRL` / `TaxCurrencyCode` între frontend și `tmsServer.mjs`.")
+            res.errors.append("Nepotrivire CUI `RO31894510` / `BLUE TRANS SPEDITION SRL` / `TaxCurrencyCode` / TVA `21%` între frontend și `tmsServer.mjs`.")
 
         if "transEu" in ts_txt or "Trans.eu" in ts_txt:
             res.errors.append("Referință reziduală `transEu`/`Trans.eu` găsită în `tmsServer.mjs`!")

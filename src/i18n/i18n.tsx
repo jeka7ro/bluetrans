@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Check, ChevronDown, Globe } from 'lucide-react';
+import { Check, ChevronDown } from 'lucide-react';
 
 export type AppLanguage = 'ro' | 'en' | 'fr' | 'de';
 
@@ -23,6 +23,47 @@ export const LANGUAGE_OPTIONS: LanguageOption[] = [
   { code: 'fr', flag: 'FR', label: 'FR', name: 'Français' },
   { code: 'de', flag: 'DE', label: 'DE', name: 'Deutsch' },
 ];
+
+const LanguageFlag: React.FC<{ code: AppLanguage }> = ({ code }) => {
+  const boxClass =
+    'w-[18px] h-[13px] rounded-[3px] shrink-0 shadow-[0_0_0_0.5px_rgba(128,128,128,0.45)] overflow-hidden block';
+  if (code === 'ro') {
+    return (
+      <svg viewBox="0 0 18 13" aria-hidden="true" className={boxClass}>
+        <rect x="0" y="0" width="6" height="13" fill="#002B7F" />
+        <rect x="6" y="0" width="6" height="13" fill="#FCD116" />
+        <rect x="12" y="0" width="6" height="13" fill="#CE1126" />
+      </svg>
+    );
+  }
+  if (code === 'en') {
+    return (
+      <svg viewBox="0 0 18 13" aria-hidden="true" className={boxClass}>
+        <rect width="18" height="13" fill="#012169" />
+        <path d="M0 0L18 13M18 0L0 13" stroke="#FFFFFF" strokeWidth="2.4" />
+        <path d="M0 0L18 13M18 0L0 13" stroke="#C8102E" strokeWidth="1.2" />
+        <path d="M9 0V13M0 6.5H18" stroke="#FFFFFF" strokeWidth="3.6" />
+        <path d="M9 0V13M0 6.5H18" stroke="#C8102E" strokeWidth="2" />
+      </svg>
+    );
+  }
+  if (code === 'fr') {
+    return (
+      <svg viewBox="0 0 18 13" aria-hidden="true" className={boxClass}>
+        <rect x="0" y="0" width="6" height="13" fill="#002395" />
+        <rect x="6" y="0" width="6" height="13" fill="#FFFFFF" />
+        <rect x="12" y="0" width="6" height="13" fill="#ED2939" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 18 13" aria-hidden="true" className={boxClass}>
+      <rect x="0" y="0" width="18" height="4.34" fill="#111111" />
+      <rect x="0" y="4.33" width="18" height="4.34" fill="#DD0000" />
+      <rect x="0" y="8.66" width="18" height="4.34" fill="#FFCE00" />
+    </svg>
+  );
+};
 
 type TranslationTuple = [ro: string, en: string, fr: string, de: string];
 
@@ -137,8 +178,8 @@ const RAW_DICTIONARY: TranslationTuple[] = [
   ['Încărcare Flotă (LDM Live)', 'Fleet Load Factor (Live LDM)', 'Remplissage Flotte (LDM Live)', 'Flottenauslastung (LDM Live)'],
   ['Performanță Financiară & Status Curse', 'Financial Performance & Trip Status', 'Performance Financière & Statut Trajets', 'Finanzleistung & Tourenstatus'],
   ['Rapoarte complete', 'Full Reports', 'Rapports complets', 'Vollständige Berichte'],
-  ['Integrări & SaaS', 'Integrations & SaaS', 'Intégrations & SaaS', 'Integrationen & SaaS'],
-  ['Conturi · Companii SaaS', 'Accounts · SaaS Companies', 'Comptes · Sociétés SaaS', 'Konten · SaaS-Firmen'],
+  ['Integrări API', 'API Integrations', 'Intégrations API', 'API-Integrationen'],
+  ['Conturi · Portal Șoferi', 'Accounts · Driver Portal', 'Comptes · Portail Chauffeur', 'Konten · Fahrerportal'],
   ['Companii SaaS', 'SaaS Companies', 'Sociétés SaaS', 'SaaS-Firmen'],
   ['Multi-Tenant SaaS · Spații & Date Izolate', 'Multi-Tenant SaaS · Isolated Workspaces', 'SaaS Multi-Tenant · Espaces Isolés', 'Multi-Tenant SaaS · Isolierte Mandanten'],
   ['Adaugă Companie de Transport & Brand White-Label', 'Add Transport Company & White-Label Brand', 'Ajouter Société de Transport & Marque Blanche', 'Transportunternehmen & White-Label-Marke hinzufügen'],
@@ -1374,11 +1415,8 @@ export const LanguageToggleBar: React.FC = () => {
           isOpen ? 'is-open' : ''
         }`}
       >
-        <Globe
-          aria-hidden="true"
-          className="tps-lang-label w-3.5 h-3.5 shrink-0 opacity-75"
-        />
-        <span className="tracking-wide">{activeOption.label}</span>
+        <LanguageFlag code={activeOption.code} />
+        <span className="tps-lang-code-trigger tracking-wide">{activeOption.label}</span>
         <ChevronDown
           aria-hidden="true"
           className={`tps-lang-chevron w-3.5 h-3.5 transition-transform duration-150 ${
@@ -1392,7 +1430,7 @@ export const LanguageToggleBar: React.FC = () => {
           id={panelId}
           role="group"
           aria-label="Selectează limba"
-          className="tps-lang-menu absolute right-0 top-[calc(100%+8px)] z-50 w-44 p-1.5 rounded-2xl flex flex-col gap-0.5"
+          className="tps-lang-menu absolute right-0 top-[calc(100%+8px)] z-50 w-44 max-w-[calc(100vw-16px)] p-1.5 rounded-2xl flex flex-col gap-0.5"
         >
           {LANGUAGE_OPTIONS.map((opt, idx) => {
             const isActive = lang === opt.code;
@@ -1415,13 +1453,8 @@ export const LanguageToggleBar: React.FC = () => {
                 }}
                 className="tps-lang-option w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-xs font-semibold transition cursor-pointer text-left"
               >
-                <span className="flex items-center gap-2 min-w-0">
-                  <span
-                    className="tps-lang-code inline-flex items-center justify-center px-1.5 py-0.5 rounded-md bg-white/10 border border-white/10 text-[10px] font-extrabold tracking-wider uppercase shrink-0"
-                    aria-hidden="true"
-                  >
-                    {opt.label}
-                  </span>
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <LanguageFlag code={opt.code} />
                   <span className="truncate">{opt.name}</span>
                 </span>
                 <Check

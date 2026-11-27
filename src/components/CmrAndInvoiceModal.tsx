@@ -28,7 +28,7 @@ export interface PrintableTripDocData {
   clientName: string;
   clientVat?: string;
   clientCountry?: string;
-  taxRegime?: 'RO_19' | 'EU_AE';
+  taxRegime?: 'RO_21' | 'RO_19' | 'EU_AE';
   clientRef?: string;
   fromCity: string;
   fromAddress?: string;
@@ -95,11 +95,11 @@ export const CmrAndInvoiceModal: React.FC<CmrAndInvoiceModalProps> = ({
   const vatCodeStr = docData.clientVat || 'Intracomunitar VIES';
   const rawVatUpper = (docData.clientVat || '').trim().toUpperCase();
   const rawCountryUpper = (docData.clientCountry || '').trim().toUpperCase();
-  const resolvedTaxRegime: 'RO_19' | 'EU_AE' =
+  const resolvedTaxRegime: 'RO_21' | 'RO_19' | 'EU_AE' =
     docData.taxRegime ||
-    (rawCountryUpper === 'RO' || rawVatUpper.startsWith('RO') ? 'RO_19' : 'EU_AE');
-  const isRo19 = resolvedTaxRegime === 'RO_19';
-  const vatAmountEur = isRo19 ? +(docData.revenueEur * 0.19).toFixed(2) : 0;
+    (rawCountryUpper === 'RO' || rawVatUpper.startsWith('RO') ? 'RO_21' : 'EU_AE');
+  const isRoStandardVat = resolvedTaxRegime === 'RO_21' || resolvedTaxRegime === 'RO_19';
+  const vatAmountEur = isRoStandardVat ? +(docData.revenueEur * 0.21).toFixed(2) : 0;
   const grossTotalEur = +(docData.revenueEur + vatAmountEur).toFixed(2);
 
   const supName = supplierProfile?.name?.trim() || 'SC BLUE TRANS SPEDITION SRL';
@@ -478,8 +478,8 @@ export const CmrAndInvoiceModal: React.FC<CmrAndInvoiceModalProps> = ({
                     <div className="text-[11px] text-emerald-800 font-bold mt-0.5">
                       Tarif agreat:{' '}
                       <strong>
-                        {isRo19
-                          ? `${docData.revenueEur.toFixed(2)} EUR + TVA 19%`
+                        {isRoStandardVat
+                          ? `${docData.revenueEur.toFixed(2)} EUR + TVA 21%`
                           : `${docData.revenueEur.toFixed(2)} EUR + TVA (0% / Taxare inversă)`}
                       </strong>
                     </div>
@@ -668,8 +668,8 @@ export const CmrAndInvoiceModal: React.FC<CmrAndInvoiceModalProps> = ({
                           {docData.revenueEur.toFixed(2)} €
                         </td>
                         <td className="py-3 px-3 text-[11px] text-slate-700">
-                          {isRo19
-                            ? '19% (TVA Standard România)'
+                          {isRoStandardVat
+                            ? '21% (TVA Standard România)'
                             : '0% (Taxare inversă intracomunitară)'}
                         </td>
                       </tr>
@@ -679,15 +679,15 @@ export const CmrAndInvoiceModal: React.FC<CmrAndInvoiceModalProps> = ({
 
                 <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t-2 border-slate-900">
                   <div className="text-[11px] text-slate-600">
-                    {isRo19
-                      ? 'Factură fiscală emisă cu TVA 19% conform Art. 291 alin. (1) Cod Fiscal (Legea 227/2015).'
+                    {isRoStandardVat
+                      ? 'Factură fiscală emisă cu TVA 21% conform Art. 291 alin. (1) Cod Fiscal (Legea 227/2015, actualizată prin Legea 141/2025).'
                       : 'Scutit cu drept de deducere / Taxare inversă conform Art. 278 alin. (2) Cod Fiscal (Dir. 2006/112/CE).'}
                   </div>
                   <div className="text-right tabular-nums">
-                    {isRo19 ? (
+                    {isRoStandardVat ? (
                       <div className="space-y-0.5">
                         <div className="text-[11px] text-slate-600">
-                          Total Net: <strong className="text-slate-900">{docData.revenueEur.toFixed(2)} EUR</strong> · TVA 19%: <strong className="text-slate-900">{vatAmountEur.toFixed(2)} EUR</strong>
+                          Total Net: <strong className="text-slate-900">{docData.revenueEur.toFixed(2)} EUR</strong> · TVA 21%: <strong className="text-slate-900">{vatAmountEur.toFixed(2)} EUR</strong>
                         </div>
                         <div className="text-xl font-black text-slate-900">
                           Total de Plată: {grossTotalEur.toFixed(2)} EUR

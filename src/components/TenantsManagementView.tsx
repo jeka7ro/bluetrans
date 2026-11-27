@@ -35,6 +35,7 @@ const BRAND_PRESETS: { label: string; hex: string }[] = [
 export interface TenantsManagementViewProps {
   authToken: string;
   activeTenantId: string;
+  alwaysAllowOpen?: boolean;
   tenants: TenantInfo[];
   onSwitchTenant: (tenantId: string) => void;
   onTenantsUpdated: (tenants: TenantInfo[]) => void;
@@ -44,6 +45,7 @@ export interface TenantsManagementViewProps {
 export const TenantsManagementView: React.FC<TenantsManagementViewProps> = ({
   authToken,
   activeTenantId,
+  alwaysAllowOpen = false,
   tenants,
   onSwitchTenant,
   onTenantsUpdated,
@@ -205,7 +207,7 @@ export const TenantsManagementView: React.FC<TenantsManagementViewProps> = ({
       if (resp.ok && resp.tenants) {
         onTenantsUpdated(resp.tenants);
         setConfirmDeleteId(null);
-        if (activeTenantId === tenantId) {
+        if (!alwaysAllowOpen && activeTenantId === tenantId) {
           onSwitchTenant('blue-trans');
         }
         setFeedback({ kind: 'ok', text: `Compania "${tenantId}" a fost eliminată.` });
@@ -321,7 +323,7 @@ export const TenantsManagementView: React.FC<TenantsManagementViewProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 pt-1">
-                  {!isActive ? (
+                  {alwaysAllowOpen || !isActive ? (
                     <button
                       type="button"
                       data-testid={`tenant-switch-${ten.id}`}

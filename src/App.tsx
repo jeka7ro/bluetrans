@@ -20,8 +20,6 @@ import {
   IdCard,
   Receipt,
   BarChart3,
-  Check,
-  ChevronDown,
   Lock,
   KeyRound,
 } from 'lucide-react';
@@ -136,6 +134,7 @@ import {
 import { DriverPortalView } from './components/DriverPortalView';
 import { LoginView } from './components/LoginView';
 import { UsersAdminView } from './components/UsersAdminView';
+import { SuperAdminConsoleView } from './components/SuperAdminConsoleView';
 import { AuditLogModal, type AuditEntry } from './components/AuditLogModal';
 import {
   HeaderNotificationsMenu,
@@ -145,6 +144,7 @@ import {
   HeaderDynamicIsland,
   type DynamicIslandSummary,
 } from './components/HeaderDynamicIsland';
+import { BnrCurrencyPanel } from './components/BnrCurrencyPanel';
 import {
   clearFleetDocsDriverToken,
   refreshFleetPdfCatalog,
@@ -157,6 +157,7 @@ import {
   apiVerifySession,
   clearStoredAuthSession,
   loadStoredAuthSession,
+  saveStoredAuthSession,
   resolveDriverPortalRouteFromLocation,
 } from './data/authClient';
 import {
@@ -346,9 +347,17 @@ function loadInitialSession(): InitialUiAuthState {
 
   if (storedAuth && storedAuth.token && storedAuth.user) {
     const role = (storedAuth.user.role || 'ADMIN') as UserRoleType;
+    const isSuper = Boolean(
+      storedAuth.user.isSuperAdmin === true ||
+      (storedAuth.user.id !== 'usr-admin-1' && storedAuth.user.tenantId === 'all') ||
+      storedAuth.user.id === 'usr-superadmin-1'
+    );
     const defaultUserTenant =
-      storedAuth.user.tenantId ||
-      (role === 'ADMIN' && storedAuth.user.id === 'usr-admin-1' ? 'all' : 'blue-trans');
+      role === 'ADMIN' && isSuper
+        ? 'all'
+        : storedAuth.user.tenantId && storedAuth.user.tenantId !== 'all'
+          ? storedAuth.user.tenantId
+          : 'blue-trans';
     return {
       isAuthenticated: true,
       authToken: storedAuth.token,
@@ -366,7 +375,7 @@ function loadInitialSession(): InitialUiAuthState {
     isAuthenticated: false,
     authToken: '',
     loggedUserId: '',
-    loggedUserTenantId: 'all',
+    loggedUserTenantId: 'blue-trans',
     activeTab: 'today',
     userRole: 'ADMIN',
     loggedUserName: '',
@@ -385,27 +394,9 @@ export function App() {
   const [loggedUserTenantId, setLoggedUserTenantId] = useState<string>(
     initialSession.loggedUserTenantId
   );
-  const [usersAdminSection, setUsersAdminSection] = useState<'STAFF' | 'TENANTS' | 'DRIVER_LINKS'>('STAFF');
-  const [usersAdminSectionNonce, setUsersAdminSectionNonce] = useState<number>(0);
-  const [tenantMenuOpen, setTenantMenuOpen] = useState<boolean>(false);
-  const tenantMenuRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (!tenantMenuOpen) return;
-    const onDocDown = (e: MouseEvent) => {
-      if (tenantMenuRef.current && !tenantMenuRef.current.contains(e.target as Node)) {
-        setTenantMenuOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setTenantMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onDocDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDocDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [tenantMenuOpen]);
+  const [superAdminMode, setSuperAdminMode] = useState<'CONSOLE' | 'TENANT'>(() =>
+    initialSession.loggedUserTenantId === 'all' ? 'CONSOLE' : 'TENANT'
+  );
   const [pendingInvitesCount, setPendingInvitesCount] = useState<number>(0);
   const [hasInviteQuery, setHasInviteQuery] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -529,12 +520,39 @@ export function App() {
         return;
       }
       const nextRole = (verifiedUser.role || 'ADMIN') as UserRoleType;
+      const isSuper = Boolean(
+        verifiedUser.isSuperAdmin ||
+        verifiedUser.tenantId === 'all' ||
+        verifiedUser.id === 'usr-superadmin-1'
+      );
+      const nextTenantScope =
+        nextRole === 'ADMIN' && isSuper
+          ? 'all'
+          : verifiedUser.tenantId && verifiedUser.tenantId !== 'all'
+            ? verifiedUser.tenantId
+            : 'blue-trans';
+      const existingStored = loadStoredAuthSession();
+      saveStoredAuthSession({
+        token: authToken,
+        remember: existingStored?.remember ?? true,
+        user: verifiedUser,
+      });
       setLoggedUserId(verifiedUser.id);
+      setLoggedUserTenantId(nextTenantScope);
       setUserRole(nextRole);
       setLoggedUserName(verifiedUser.name);
       setLoggedUserEmail(verifiedUser.email);
       if (verifiedUser.driverTrailerId) {
         setDriverTrailerId(verifiedUser.driverTrailerId);
+      }
+      if (nextTenantScope !== 'all') {
+        setSuperAdminMode('TENANT');
+        setActiveTenantId(nextTenantScope);
+        try {
+          localStorage.setItem('bluetrans_tenant_id_v1', nextTenantScope);
+        } catch {
+          // ignore
+        }
       }
       setActiveTab((prev) => normalizeTabForRole(prev, nextRole));
       if (nextRole === 'ADMIN') {
@@ -1173,20 +1191,24 @@ export function App() {
     applyWorkspacePayload,
   ]);
 
-  const handleSwitchTenant = (nextTenantId: string) => {
-    if (!nextTenantId || nextTenantId === activeTenantId) return;
-    if (loggedUserTenantId !== 'all' && loggedUserTenantId !== nextTenantId) {
-      return;
-    }
+  const handleInspectTenant = (nextTenantId: string) => {
+    if (!nextTenantId || loggedUserTenantId !== 'all') return;
     try {
       localStorage.setItem('bluetrans_tenant_id_v1', nextTenantId);
     } catch {
       // ignore
     }
-    setTenantMenuOpen(false);
     setActiveTenantId(nextTenantId);
+    setSuperAdminMode('TENANT');
+    setActiveTab((prev) => normalizeTabForRole(prev, userRole));
     const nextTen = tenants.find((t) => t.id === nextTenantId);
-    setServerConflictBanner(`Spațiul companiei a fost comutat la "${nextTen?.name || nextTenantId}".`);
+    setServerConflictBanner(`Mod suport Super-Admin · Spațiu activ: "${nextTen?.name || nextTenantId}".`);
+  };
+
+  const handleReturnToSuperAdmin = () => {
+    if (loggedUserTenantId !== 'all') return;
+    setServerConflictBanner(null);
+    setSuperAdminMode('CONSOLE');
   };
 
   const handleAuthenticated = (
@@ -1195,9 +1217,17 @@ export function App() {
     _remember: boolean
   ) => {
     const role = (user.role || 'ADMIN') as UserRoleType;
+    const isSuper = Boolean(
+      user.isSuperAdmin ||
+      user.tenantId === 'all' ||
+      user.id === 'usr-superadmin-1'
+    );
     const userTenant =
-      user.tenantId ||
-      (role === 'ADMIN' && user.id === 'usr-admin-1' ? 'all' : 'blue-trans');
+      role === 'ADMIN' && isSuper
+        ? 'all'
+        : user.tenantId && user.tenantId !== 'all'
+          ? user.tenantId
+          : 'blue-trans';
     setAuthToken(token);
     setLoggedUserId(user.id);
     setLoggedUserTenantId(userTenant);
@@ -1208,7 +1238,10 @@ export function App() {
     if (user.driverTrailerId) {
       setDriverTrailerId(user.driverTrailerId);
     }
-    if (userTenant !== 'all') {
+    if (userTenant === 'all') {
+      setSuperAdminMode('CONSOLE');
+    } else {
+      setSuperAdminMode('TENANT');
       try {
         localStorage.setItem('bluetrans_tenant_id_v1', userTenant);
       } catch {
@@ -1235,6 +1268,8 @@ export function App() {
     }
     setAuthToken('');
     setLoggedUserId('');
+    setLoggedUserTenantId('blue-trans');
+    setSuperAdminMode('TENANT');
     setPendingInvitesCount(false ? 1 : 0);
     setIsAuthenticated(false);
   };
@@ -2992,7 +3027,7 @@ export function App() {
         id: 'users',
         label: 'Utilizatori',
         shortLabel: 'Useri',
-        sub: 'Conturi · Companii SaaS',
+        sub: 'Conturi · Portal Șoferi',
         icon: Users,
         badge: pendingInvitesCount > 0 ? `${pendingInvitesCount}` : undefined,
         roles: ['ADMIN'] as UserRoleType[],
@@ -3731,6 +3766,28 @@ export function App() {
     );
   }
 
+  if (userRole === 'ADMIN' && loggedUserTenantId === 'all' && superAdminMode === 'CONSOLE') {
+    return (
+      <I18nProvider>
+        <SuperAdminConsoleView
+          authToken={authToken}
+          currentUserId={loggedUserId}
+          loggedUserName={loggedUserName}
+          loggedUserEmail={loggedUserEmail}
+          tenants={tenants}
+          activeTenantId={activeTenantId}
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          isFullscreen={isAppFullscreen}
+          onToggleFullscreen={handleToggleFullscreen}
+          onInspectTenant={handleInspectTenant}
+          onTenantsUpdated={setTenants}
+          onLogout={handleLogout}
+        />
+      </I18nProvider>
+    );
+  }
+
   return (
     <I18nProvider>
       <div
@@ -3889,79 +3946,18 @@ export function App() {
               />
             </div>
 
-            {/* Right Group: Multi-Tenant Quick Switcher (Global Admin) + Clock & Action Controls */}
+            {/* Right Group: Optional Super-Admin Return Pill + Clock & Action Controls */}
             <div className="tps-header-right-actions ms-auto flex items-center justify-end gap-1.5 sm:gap-3 shrink-0">
-              {userRole === 'ADMIN' && loggedUserTenantId === 'all' && tenants.length > 0 && (
-                <div ref={tenantMenuRef} className="relative hidden md:block">
-                  <button
-                    type="button"
-                    data-testid="header-tenant-switcher"
-                    aria-expanded={tenantMenuOpen}
-                    aria-haspopup="menu"
-                    aria-label="Comută compania SaaS"
-                    onClick={() => setTenantMenuOpen((o) => !o)}
-                    className="tahoe-btn-secondary px-2.5 py-1.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer max-w-[165px]"
-                  >
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: 'var(--tenant-accent, #0A84FF)' }}
-                    />
-                    <span className="truncate text-white">
-                      {activeTenant?.name?.split(' ')[0] || 'Companie'}
-                    </span>
-                    <ChevronDown className="w-3 h-3 text-white/60 shrink-0" />
-                  </button>
-
-                  {tenantMenuOpen && (
-                    <div
-                      role="menu"
-                      className="absolute right-0 mt-2 w-64 rounded-2xl tahoe-glass-elevated p-2 border border-white/15 shadow-2xl z-50 space-y-1"
-                    >
-                      <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white/50">
-                        Companii Multi-Tenant ({tenants.length})
-                      </div>
-                      {tenants.map((ten) => {
-                        const isCur = ten.id === activeTenantId;
-                        return (
-                          <button
-                            key={ten.id}
-                            type="button"
-                            role="menuitem"
-                            onClick={() => handleSwitchTenant(ten.id)}
-                            className={`w-full text-left px-2.5 py-2 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer transition ${isCur
-                              ? 'bg-white/10 text-white'
-                              : 'text-white/80 hover:bg-white/5 hover:text-white'
-                              }`}
-                          >
-                            <span className="flex items-center gap-2 min-w-0">
-                              <span
-                                className="w-2.5 h-2.5 rounded-full shrink-0"
-                                style={{ backgroundColor: ten.primaryColor || '#0A84FF' }}
-                              />
-                              <span className="truncate">{ten.name}</span>
-                            </span>
-                            {isCur && <Check className="w-3.5 h-3.5 text-[#30D158] shrink-0" />}
-                          </button>
-                        );
-                      })}
-                      <div className="border-t border-white/10 pt-1 mt-1">
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setTenantMenuOpen(false);
-                            setUsersAdminSection('TENANTS');
-                            setUsersAdminSectionNonce((n) => n + 1);
-                            handleNavigate('users');
-                          }}
-                          className="w-full text-left px-2.5 py-2 rounded-xl text-xs font-bold text-[var(--tenant-accent-text)] hover:bg-white/5 cursor-pointer"
-                        >
-                          + Gestionează Companii SaaS
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
+              {userRole === 'ADMIN' && loggedUserTenantId === 'all' && superAdminMode === 'TENANT' && (
+                <button
+                  type="button"
+                  data-testid="superadmin-return-btn"
+                  onClick={handleReturnToSuperAdmin}
+                  title="Înapoi la Panoul Super-Admin SaaS"
+                  className="tahoe-btn-secondary px-2.5 sm:px-3 py-1.5 rounded-full text-[11px] font-bold text-[#64D2FF] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <span className="whitespace-nowrap">← Super-Admin</span>
+                </button>
               )}
 
               <RomaniaLiveClock />
@@ -4215,8 +4211,6 @@ export function App() {
                   podFiles={podFiles}
                   driverExpenses={driverExpenses}
                   outbox={outbox}
-                  onSwitchTenant={handleSwitchTenant}
-                  onTenantsUpdated={setTenants}
                   onIntegrationUpdated={setIntegrationStatus}
                   onSyncCargoTrack={handleSyncCargoTrack}
                   onScanExchanges={handleScanExchanges}
@@ -4265,11 +4259,9 @@ export function App() {
                 trailers={trailers}
                 tenantId={activeTenantId}
                 tenants={tenants}
-                initialSection={usersAdminSection}
-                sectionNonce={usersAdminSectionNonce}
+                isSuperAdmin={false}
                 driverPortalSecurity={driverPortalSecurity}
                 onDriverPortalSecurityChange={setDriverPortalSecurity}
-                onSwitchTenant={handleSwitchTenant}
                 onTenantsUpdated={setTenants}
                 onUsersChanged={setPendingInvitesCount}
               />
@@ -4408,6 +4400,21 @@ export function App() {
                 </span>
               </div>
 
+              {userRole === 'ADMIN' && loggedUserTenantId === 'all' && superAdminMode === 'TENANT' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    handleReturnToSuperAdmin();
+                  }}
+                  className="w-full min-h-[42px] px-4 py-2 rounded-2xl border border-[var(--tenant-accent-border)] bg-[var(--tenant-accent-soft)] text-[var(--tenant-accent-text)] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <span>← Înapoi la Panoul Super-Admin</span>
+                </button>
+              )}
+
+              <BnrCurrencyPanel compact defaultCollapsed />
+
               {secondaryMobileTabs.map((item) => {
                 const Icon = item.icon;
                 const isActive = navGroupOf(activeTab) === item.id;
@@ -4427,8 +4434,7 @@ export function App() {
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <Icon
-                        className={`w-5 h-5 shrink-0 ${isActive ? 'text-[#007AFF]' : 'text-[#64D2FF]'
-                          }`}
+                        className="w-5 h-5 text-[var(--tenant-accent-text)] shrink-0"
                         aria-hidden="true"
                       />
                       <div className="min-w-0">
@@ -4459,7 +4465,7 @@ export function App() {
                 className="w-full px-4 py-3 rounded-2xl tahoe-card-inner text-white/90 hover:bg-white/10 flex items-center justify-between text-left transition cursor-pointer"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <History className="w-5 h-5 text-[#64D2FF] shrink-0" aria-hidden="true" />
+                  <History className="w-5 h-5 text-[var(--tenant-accent-text)] shrink-0" aria-hidden="true" />
                   <div className="min-w-0">
                     <div className="text-sm font-bold truncate">Jurnal Audit Operațional</div>
                     <div className="text-xs text-white/55 truncate">
@@ -4476,7 +4482,7 @@ export function App() {
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-[#30D158] shrink-0" />
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-[#64D2FF] truncate">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--tenant-accent-text)] truncate">
                       {roleMeta[userRole].title}
                     </span>
                   </div>

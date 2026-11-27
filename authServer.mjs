@@ -110,16 +110,28 @@ function normalizeUsername(raw, fallbackEmail = '') {
 
 function createDefaultUsers() {
   const now = new Date().toISOString()
+  const superAdminInitialPass =
+    process.env.SUPERADMIN_INITIAL_PASSWORD || 'SuperAdmin2026!'
   const adminInitialPass = process.env.ADMIN_INITIAL_PASSWORD || 'BlueTrans2026!'
   const staffOverridePass = process.env.DEMO_STAFF_INITIAL_PASSWORD || ''
   const seeds = [
+    {
+      id: 'usr-superadmin-1',
+      name: 'Super-Admin Platformă',
+      email: process.env.SUPERADMIN_EMAIL || 'superadmin@sferletms.ro',
+      username: 'superadmin',
+      role: 'ADMIN',
+      tenantId: 'all',
+      status: 'ACTIVE',
+      initialPass: superAdminInitialPass,
+    },
     {
       id: 'usr-admin-1',
       name: 'Alexandru Ionescu',
       email: 'admin@bluetrans.ro',
       username: 'admin',
       role: 'ADMIN',
-      tenantId: 'all',
+      tenantId: 'blue-trans',
       status: 'ACTIVE',
       initialPass: adminInitialPass,
     },
@@ -177,16 +189,60 @@ function createDefaultUsers() {
   })
 }
 
+function isSuperAdminUser(u) {
+  if (!u || u.role !== 'ADMIN') return false
+  const t = String(u.tenantId || '').trim().toLowerCase()
+  return t === 'all' || (!t && u.id === 'usr-superadmin-1')
+}
+
+function resolveUserTenantScope(u) {
+  if (isSuperAdminUser(u)) return 'all'
+  const t = String(u?.tenantId || '').trim().toLowerCase()
+  return t && t !== 'all' ? t : 'blue-trans'
+}
+
+function migrateLegacySuperAdminSplit(store, dbFilePath) {
+  if (!store || !Array.isArray(store.users)) return store
+  let changed = false
+  const hasDedicatedSuperAdmin = store.users.some(
+    (u) =>
+      u.id === 'usr-superadmin-1' ||
+      (u.role === 'ADMIN' &&
+        String(u.tenantId || '').trim().toLowerCase() === 'all' &&
+        u.id !== 'usr-admin-1')
+  )
+  if (!hasDedicatedSuperAdmin) {
+    const defaults = createDefaultUsers()
+    const seedSuperAdmin = defaults.find((u) => u.id === 'usr-superadmin-1')
+    if (seedSuperAdmin) {
+      store.users.unshift(seedSuperAdmin)
+      changed = true
+    }
+  }
+  const legacyAdmin = store.users.find((u) => u.id === 'usr-admin-1')
+  if (legacyAdmin && String(legacyAdmin.tenantId || '').trim().toLowerCase() === 'all') {
+    legacyAdmin.tenantId = 'blue-trans'
+    changed = true
+  }
+  if (changed && dbFilePath) {
+    saveAuthStore(dbFilePath, store)
+  }
+  return store
+}
+
 function loadAuthStore(dbFilePath) {
   try {
     if (fs.existsSync(dbFilePath)) {
       const parsed = JSON.parse(fs.readFileSync(dbFilePath, 'utf8'))
       if (parsed && Array.isArray(parsed.users) && parsed.users.length > 0) {
-        return {
-          users: parsed.users,
-          sessions:
-            parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {},
-        }
+        return migrateLegacySuperAdminSplit(
+          {
+            users: parsed.users,
+            sessions:
+              parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {},
+          },
+          dbFilePath
+        )
       }
     }
   } catch {
@@ -234,14 +290,15 @@ function normalizeTenantScope(rawTenant, role) {
 }
 
 function toPublicUser(u) {
-  const defaultTenant = u.id === 'usr-admin-1' ? 'all' : 'blue-trans'
+  const tenantId = resolveUserTenantScope(u)
   return {
     id: u.id,
     name: u.name,
     email: u.email,
     username: u.username,
     role: u.role,
-    tenantId: u.tenantId || defaultTenant,
+    tenantId,
+    isSuperAdmin: u.role === 'ADMIN' && tenantId === 'all',
     driverTrailerId: u.driverTrailerId || '',
     status: u.status,
     createdAt: u.createdAt || '',
@@ -363,10 +420,19 @@ function sendJson(res, statusCode, payload) {
   res.end(JSON.stringify(payload))
 }
 
-function countActiveAdmins(users, excludeId = '') {
+function countActiveAdmins(users, scope = '', excludeId = '') {
   return users.filter(
-    (u) => u.role === 'ADMIN' && u.status === 'ACTIVE' && u.id !== excludeId
+    (u) =>
+      u.role === 'ADMIN' &&
+      u.status === 'ACTIVE' &&
+      u.id !== excludeId &&
+      (!scope || resolveUserTenantScope(u) === scope)
   ).length
+}
+
+function filterUsersForScope(users, requesterScope) {
+  if (requesterScope === 'all') return users
+  return users.filter((u) => resolveUserTenantScope(u) === requesterScope)
 }
 
 export function resolveDefaultAuthDbPath(rootDir) {
@@ -736,9 +802,10 @@ export function handleAuthApiRequest(req, res, authDbPath) {
 
   // 6. GET /api/auth/users
   if (req.method === 'GET' && reqPath === '/api/auth/users') {
+    const requesterScope = resolveUserTenantScope(session.user)
     sendJson(res, 200, {
       ok: true,
-      users: store.users.map(toAdminUser),
+      users: filterUsersForScope(store.users, requesterScope).map(toAdminUser),
     })
     return true
   }
@@ -751,11 +818,22 @@ export function handleAuthApiRequest(req, res, authDbPath) {
         const name = String(body.name || '').trim().slice(0, 80)
         const email = String(body.email || '').trim().toLowerCase()
         const role = String(body.role || 'DISPECER').toUpperCase()
-        const requesterTenant = session.user.tenantId || (session.user.id === 'usr-admin-1' ? 'all' : 'blue-trans')
+        const requesterScope = resolveUserTenantScope(session.user)
+        if (
+          requesterScope !== 'all' &&
+          body.tenantId !== undefined &&
+          String(body.tenantId).trim().toLowerCase() !== requesterScope
+        ) {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'Nu poți crea utilizatori în altă organizație.',
+          })
+          return
+        }
         const requestedTenant =
-          requesterTenant === 'all'
+          requesterScope === 'all'
             ? normalizeTenantScope(body.tenantId || 'blue-trans', role)
-            : normalizeTenantScope(requesterTenant, role)
+            : normalizeTenantScope(requesterScope, role)
         const driverTrailerId =
           role === 'SOFER' ? String(body.driverTrailerId || 'BH 67 STS').trim() : ''
         const initialPassword = String(body.initialPassword || '')
@@ -841,7 +919,7 @@ export function handleAuthApiRequest(req, res, authDbPath) {
         sendJson(res, 200, {
           ok: true,
           user: toAdminUser(newUser),
-          users: freshStore.users.map(toAdminUser),
+          users: filterUsersForScope(freshStore.users, requesterScope).map(toAdminUser),
         })
       } catch (err) {
         const code =
@@ -884,14 +962,33 @@ export function handleAuthApiRequest(req, res, authDbPath) {
         }
 
         const prevRole = user.role
-        const prevTenant = user.tenantId || (user.id === 'usr-admin-1' ? 'all' : 'blue-trans')
+        const prevTenant = resolveUserTenantScope(user)
+        const requesterScope = resolveUserTenantScope(session.user)
+        if (requesterScope !== 'all' && prevTenant !== requesterScope) {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'Nu poți modifica utilizatori din altă organizație.',
+          })
+          return
+        }
+        if (
+          requesterScope !== 'all' &&
+          body.tenantId !== undefined &&
+          String(body.tenantId).trim().toLowerCase() !== requesterScope
+        ) {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'Nu poți muta utilizatori în altă organizație.',
+          })
+          return
+        }
+
         const nextRole =
           body.role !== undefined ? String(body.role).toUpperCase() : user.role
         const nextStatus =
           body.status !== undefined ? String(body.status).toUpperCase() : user.status
-        const requesterTenant = session.user.tenantId || (session.user.id === 'usr-admin-1' ? 'all' : 'blue-trans')
         const nextTenant =
-          body.tenantId !== undefined && requesterTenant === 'all'
+          body.tenantId !== undefined && requesterScope === 'all'
             ? normalizeTenantScope(body.tenantId, nextRole)
             : normalizeTenantScope(prevTenant, nextRole)
 
@@ -907,8 +1004,8 @@ export function handleAuthApiRequest(req, res, authDbPath) {
         if (
           user.role === 'ADMIN' &&
           user.status === 'ACTIVE' &&
-          (nextRole !== 'ADMIN' || nextStatus !== 'ACTIVE') &&
-          countActiveAdmins(freshStore.users, user.id) === 0
+          (nextRole !== 'ADMIN' || nextStatus !== 'ACTIVE' || nextTenant !== prevTenant) &&
+          countActiveAdmins(freshStore.users, prevTenant, user.id) === 0
         ) {
           sendJson(res, 400, {
             ok: false,
@@ -987,7 +1084,7 @@ export function handleAuthApiRequest(req, res, authDbPath) {
         sendJson(res, 200, {
           ok: true,
           user: toAdminUser(user),
-          users: freshStore.users.map(toAdminUser),
+          users: filterUsersForScope(freshStore.users, requesterScope).map(toAdminUser),
         })
       } catch (err) {
         const code =
@@ -1022,10 +1119,19 @@ export function handleAuthApiRequest(req, res, authDbPath) {
           sendJson(res, 404, { ok: false, error: 'Contul nu există.' })
           return
         }
+        const requesterScope = resolveUserTenantScope(session.user)
+        const targetScope = resolveUserTenantScope(target)
+        if (requesterScope !== 'all' && targetScope !== requesterScope) {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'Nu poți șterge utilizatori din altă organizație.',
+          })
+          return
+        }
         if (
           target.role === 'ADMIN' &&
           target.status === 'ACTIVE' &&
-          countActiveAdmins(freshStore.users, target.id) === 0
+          countActiveAdmins(freshStore.users, targetScope, target.id) === 0
         ) {
           sendJson(res, 400, {
             ok: false,
@@ -1044,7 +1150,7 @@ export function handleAuthApiRequest(req, res, authDbPath) {
 
         sendJson(res, 200, {
           ok: true,
-          users: freshStore.users.map(toAdminUser),
+          users: filterUsersForScope(freshStore.users, requesterScope).map(toAdminUser),
         })
       } catch (err) {
         const code =
