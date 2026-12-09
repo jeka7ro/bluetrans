@@ -941,6 +941,46 @@ export async function apiResetWorkspaceToProduction(
   return res.json();
 }
 
+export interface ServerHealthStatus {
+  ok: boolean;
+  service: string;
+  dbMode: 'postgresql' | 'json-file';
+  dbConnected: boolean;
+  dbConfigured: boolean;
+  dbLastSyncAt?: string | null;
+  dbLastError?: string | null;
+  persistentVolume?: boolean;
+  storageWritable?: boolean;
+}
+
+export async function apiCheckServerHealth(): Promise<ServerHealthStatus> {
+  const res = await fetch('/api/health', { cache: 'no-store' });
+  return res.json();
+}
+
+export async function apiRestoreWorkspaceBackup(
+  authToken: string,
+  tenantId: string,
+  snapshot: Record<string, unknown>
+): Promise<{
+  ok: boolean;
+  restored?: {
+    clientsCount: number;
+    fleetCount: number;
+    driversCount: number;
+    invoicesCount: number;
+  };
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/workspace/restore-backup', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, snapshot }),
+  });
+  return res.json();
+}
+
 export async function apiSendNotification(
   authToken: string,
   tenantId: string,

@@ -22,6 +22,8 @@ import {
   Send,
   X,
   Download,
+  Upload,
+  Database,
   PlugZap,
   Globe2,
   KeyRound,
@@ -78,8 +80,10 @@ import {
   useEcbRates,
 } from '../utils/ecbRates';
 import {
+  apiCheckServerHealth,
   apiIssueSmartBillInvoice,
   apiResetWorkspaceToProduction,
+  apiRestoreWorkspaceBackup,
   apiSaveIntegrationConfig,
   apiSyncOnrcOpenData,
   apiVerifyClient,
@@ -89,6 +93,7 @@ import {
   type IntegrationStatusPayload,
   type OutboxEntry,
   type PodFileRecord,
+  type ServerHealthStatus,
   type TenantInfo,
   type TmsWorkspacePayload,
 } from '../data/tmsSyncClient';
@@ -1374,6 +1379,22 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
   const [keepClientsOnReset, setKeepClientsOnReset] = useState(true);
   const [isResettingProduction, setIsResettingProduction] = useState(false);
   const [productionResetError, setProductionResetError] = useState<string | null>(null);
+  const [dbHealth, setDbHealth] = useState<ServerHealthStatus | null>(null);
+  const [isRestoringBackup, setIsRestoringBackup] = useState(false);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (section !== 'integrations' || userRole !== 'ADMIN') return;
+    let cancelled = false;
+    void apiCheckServerHealth()
+      .then((h) => {
+        if (!cancelled && h && typeof h === 'object') setDbHealth(h);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [section, userRole]);
 
   // Acțiuni în masă (Bulk Select + Bulk Edit + Bulk Delete) — Șoferi, Clienți, Facturare
   const [showBulkEditDrivers, setShowBulkEditDrivers] = useState(false);
@@ -1849,6 +1870,41 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     a.remove();
     URL.revokeObjectURL(url);
     setFeedback(`Backup workspace descărcat (.json) pentru ${activeTenant?.name || 'Blue Trans Spedition'}.`);
+  };
+
+  const handleRestoreBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!authToken) {
+      setFeedback('Autentificare necesară pentru restaurarea backup-ului.');
+      return;
+    }
+    setIsRestoringBackup(true);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const resp = await apiRestoreWorkspaceBackup(
+        authToken,
+        activeTenant?.id || 'blue-trans',
+        parsed
+      );
+      if (resp.ok && resp.workspace) {
+        onWorkspaceReplaced?.(resp.workspace);
+        const stats = resp.restored;
+        setFeedback(
+          stats
+            ? `Backup restaurat (${stats.clientsCount} clienți, ${stats.fleetCount} vehicule, ${stats.driversCount} șoferi, ${stats.invoicesCount} facturi).`
+            : 'Backup workspace restaurat cu succes.'
+        );
+      } else {
+        setFeedback(resp.error || 'Nu s-a putut restaura fișierul JSON.');
+      }
+    } catch {
+      setFeedback('Fișier JSON invalid sau eroare la restaurarea backup-ului.');
+    } finally {
+      setIsRestoringBackup(false);
+    }
   };
 
   const handleConfirmProductionReset = async () => {
@@ -4632,14 +4688,30 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                   Export Stare &amp; Inițializare Mod Producție Curat
                 </h2>
               </div>
-              <span
-                className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${productionMode
-                  ? 'bg-[#30D158]/15 text-[#30D158] border-[#30D158]/30'
-                  : 'bg-white/10 text-white/75 border-white/15'
-                  }`}
-              >
-                {productionMode ? 'Mod Producție Activ (Curat)' : 'Mod Demo / Evaluare'}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {dbHealth && (
+                  <span
+                    data-testid="db-storage-badge"
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold border inline-flex items-center gap-1.5 ${dbHealth.dbMode === 'postgresql'
+                      ? 'bg-[#30D158]/15 text-[#30D158] border-[#30D158]/30'
+                      : 'bg-[#0A84FF]/15 text-[#0A84FF] border-[#0A84FF]/30'
+                      }`}
+                  >
+                    <Database className="w-3 h-3" />
+                    {dbHealth.dbMode === 'postgresql'
+                      ? 'PostgreSQL Conectat'
+                      : 'JSON Local'}
+                  </span>
+                )}
+                <span
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${productionMode
+                    ? 'bg-[#30D158]/15 text-[#30D158] border-[#30D158]/30'
+                    : 'bg-white/10 text-white/75 border-white/15'
+                    }`}
+                >
+                  {productionMode ? 'Mod Producție Activ (Curat)' : 'Mod Demo / Evaluare'}
+                </span>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
@@ -4664,10 +4736,32 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
             </div>
 
             <p className="text-xs text-white/65 leading-relaxed">
-              Descarcă o copie JSON a stării curente (flotă, clienți, facturi și setări) înainte de curățare sau inițializează modul de producție curat păstrând flota CIV, conturile de utilizatori și cheile API.
+              Descarcă sau încarcă o copie JSON a stării curente (flotă, clienți, facturi și setări) ori inițializează modul de producție curat păstrând flota CIV, conturile și cheile API.
             </p>
 
             <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+              <input
+                ref={backupFileInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                data-testid="workspace-backup-restore-input"
+                onChange={(e) => void handleRestoreBackupFile(e)}
+              />
+              <button
+                type="button"
+                onClick={() => backupFileInputRef.current?.click()}
+                disabled={isRestoringBackup}
+                title="Import / Restore Backup Workspace (.json)"
+                aria-label="Import / Restore Backup Workspace (.json)"
+                className="w-9 h-9 rounded-full tahoe-btn-secondary text-white/90 hover:text-white inline-flex items-center justify-center cursor-pointer transition disabled:opacity-50"
+              >
+                {isRestoringBackup ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Upload className="w-4 h-4" />
+                )}
+              </button>
               <button
                 type="button"
                 onClick={handleDownloadWorkspaceBackup}

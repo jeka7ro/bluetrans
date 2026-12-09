@@ -26,6 +26,12 @@ import {
   runFullClientVerification,
   syncOnrcFromDataGovRo,
 } from './clientVerificationEngine.mjs'
+import {
+  deleteTenantInPg,
+  flushPostgresWrites,
+  syncTenantsToPg,
+  syncWorkspaceToPg,
+} from './dbPostgres.mjs'
 
 const ALLOWED_POD_EXTS = new Set(['.pdf', '.jpg', '.jpeg', '.png', '.webp'])
 const MAX_POD_BYTES = 12 * 1024 * 1024
@@ -654,6 +660,7 @@ function loadTenants(dataDir) {
 
 function saveTenants(dataDir, tenants) {
   writeJsonAtomic(path.join(dataDir, 'tenants.json'), tenants)
+  void syncTenantsToPg(tenants)
 }
 
 function validateTenantAccess(dataDir, tenantId, session, res) {
@@ -1377,6 +1384,7 @@ function toClientWorkspacePayload(ws, userRole = 'ADMIN', driverTrailerId = '') 
 function saveWorkspace(dataDir, ws) {
   ws.updatedAt = new Date().toISOString()
   writeJsonAtomic(workspacePath(dataDir, ws.tenantId), ws)
+  void syncWorkspaceToPg(ws)
 }
 
 function broadcastTenantUpdate(tenantId, eventPayload) {
@@ -2091,6 +2099,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
     } catch {
       // ignore cleanup error
     }
+    void deleteTenantInPg(targetSlug)
     sendJson(res, 200, { ok: true, deletedId: targetSlug, tenants: nextTenants })
     return true
   }
@@ -2208,6 +2217,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
         ws.rev = Number(ws.rev || 0) + 1
         ws.updatedBy = session.user.name
         saveWorkspace(dataDir, ws)
+        await flushPostgresWrites()
 
         broadcastTenantUpdate(tenantId, {
           type: 'state-sync',
@@ -2303,6 +2313,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           ...(ws.auditLog || []),
         ].slice(0, 200)
         saveWorkspace(dataDir, ws)
+        await flushPostgresWrites()
 
         broadcastTenantUpdate(tenantId, {
           type: 'production-reset',
@@ -2317,6 +2328,134 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
         sendJson(res, err?.statusCode || 500, {
           ok: false,
           error: err instanceof Error ? err.message : 'Eroare la resetarea workspace-ului.',
+        })
+      }
+    })()
+    return true
+  }
+
+  // 3C. Restore Workspace Backup from JSON Snapshot (ADMIN only)
+  if (req.method === 'POST' && reqPath === '/api/tms/workspace/restore-backup') {
+    if (session.user.role !== 'ADMIN') {
+      sendJson(res, 403, { ok: false, error: 'Doar administratorul poate restaura un backup de workspace.' })
+      return true
+    }
+    void (async () => {
+      try {
+        const body = await readJsonBody(req, 12 * 1024 * 1024)
+        const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
+
+        const raw =
+          body.snapshot && typeof body.snapshot === 'object' && !Array.isArray(body.snapshot)
+            ? body.snapshot
+            : body
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          sendJson(res, 400, { ok: false, error: 'Snapshot JSON invalid.' })
+          return
+        }
+
+        const hasValidArray =
+          Array.isArray(raw.clients) ||
+          Array.isArray(raw.clientsList) ||
+          Array.isArray(raw.fleetItems) ||
+          Array.isArray(raw.driversDocs) ||
+          Array.isArray(raw.driversList) ||
+          Array.isArray(raw.invoices) ||
+          Array.isArray(raw.trailers)
+        if (!hasValidArray) {
+          sendJson(res, 400, {
+            ok: false,
+            error: 'Fișierul JSON selectat nu conține date de workspace (clients / fleetItems / driversList / invoices).',
+          })
+          return
+        }
+
+        const ws = loadWorkspace(dataDir, tenantId)
+        if (Array.isArray(raw.clients)) {
+          ws.clients = raw.clients
+        } else if (Array.isArray(raw.clientsList)) {
+          ws.clients = raw.clientsList
+        }
+        if (Array.isArray(raw.driversDocs)) {
+          ws.driversDocs = raw.driversDocs
+        } else if (Array.isArray(raw.driversList)) {
+          ws.driversDocs = raw.driversList
+        }
+        const directArrays = [
+          'fleetItems',
+          'invoices',
+          'trailers',
+          'unassignedOrders',
+          'planningCards',
+          'activeLoads',
+          'proposals',
+          'swapScenarios',
+          'deletedFleetPlates',
+        ]
+        for (const key of directArrays) {
+          if (Array.isArray(raw[key])) {
+            ws[key] = raw[key]
+          }
+        }
+        const objectMaps = [
+          'fleetTechMap',
+          'fleetVinsMap',
+          'uitCodes',
+          'driverMessages',
+          'driverCheckins',
+        ]
+        for (const mapKey of objectMaps) {
+          if (raw[mapKey] && typeof raw[mapKey] === 'object' && !Array.isArray(raw[mapKey])) {
+            ws[mapKey] = raw[mapKey]
+          }
+        }
+        if (typeof raw.productionMode === 'boolean') {
+          ws.productionMode = raw.productionMode
+        }
+
+        ws.initialized = true
+        ws.rev = Number(ws.rev || 0) + 1
+        ws.updatedBy = session.user.name
+        const clientsCount = Array.isArray(ws.clients) ? ws.clients.length : 0
+        const fleetCount = Array.isArray(ws.fleetItems) ? ws.fleetItems.length : 0
+        const driversCount = Array.isArray(ws.driversDocs) ? ws.driversDocs.length : 0
+        const invoicesCount = Array.isArray(ws.invoices) ? ws.invoices.length : 0
+        ws.auditLog = [
+          {
+            id: `a-${Date.now()}`,
+            at: new Date().toISOString(),
+            who: session.user.name,
+            action: `Restore backup JSON (${clientsCount} clienți, ${fleetCount} vehicule, ${driversCount} șoferi, ${invoicesCount} facturi)`,
+          },
+          ...(ws.auditLog || []),
+        ].slice(0, 200)
+
+        saveWorkspace(dataDir, ws)
+        await flushPostgresWrites()
+
+        broadcastTenantUpdate(tenantId, {
+          type: 'state-sync',
+          rev: ws.rev,
+          updatedBy: ws.updatedBy,
+          reason: 'restore backup workspace',
+        })
+
+        sendJson(res, 200, {
+          ok: true,
+          restored: {
+            clientsCount,
+            fleetCount,
+            driversCount,
+            invoicesCount,
+          },
+          workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+        })
+      } catch (err) {
+        sendJson(res, err?.statusCode || 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare la restaurarea backup-ului.',
         })
       }
     })()
@@ -4003,6 +4142,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           latestWs.rev = Number(latestWs.rev || 0) + 1
           latestWs.updatedBy = session.user.name
           saveWorkspace(dataDir, latestWs)
+          await flushPostgresWrites()
           broadcastTenantUpdate(tenantId, {
             type: 'workspace-updated',
             rev: latestWs.rev,

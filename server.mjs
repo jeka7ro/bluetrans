@@ -12,7 +12,13 @@ import {
   closeAllTmsSseClients,
   handleTmsApiRequest,
   initTmsBackgroundServices,
+  resolveTmsDataDir,
 } from './tmsServer.mjs'
+import {
+  flushPostgresWrites,
+  getPostgresStatus,
+  initPostgresBridge,
+} from './dbPostgres.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
 const ROOT_DIR = path.dirname(__filename)
@@ -405,6 +411,7 @@ const server = http.createServer((req, res) => {
     const distReady = fs.existsSync(path.join(DIST_DIR, 'index.html'))
     const storageWritable =
       checkDirWritable(ACTE_FLOTA_DIR) || checkDirWritable(path.dirname(AUTH_DB_PATH))
+    const pgStatus = getPostgresStatus()
     const ok = storageWritable || distReady
     sendJson(res, ok ? 200 : 503, {
       ok,
@@ -415,6 +422,12 @@ const server = http.createServer((req, res) => {
       ),
       storageWritable,
       distReady,
+      dbMode: pgStatus.dbMode,
+      dbConnected: pgStatus.connected,
+      dbConfigured: pgStatus.configured,
+      dbLastSyncAt: pgStatus.lastSyncAt,
+      dbLastError: pgStatus.lastError,
+      dbPendingWrites: pgStatus.pendingWrites,
     })
     return
   }
@@ -788,20 +801,34 @@ const server = http.createServer((req, res) => {
 server.keepAliveTimeout = 65000
 server.headersTimeout = 66000
 
+const tmsDataDirForBoot = resolveTmsDataDir(ROOT_DIR)
+const pgBootResult = await initPostgresBridge({
+  rootDir: ROOT_DIR,
+  authDbPath: AUTH_DB_PATH,
+  tmsDataDir: tmsDataDirForBoot,
+})
+
 server.listen(PORT, HOST, () => {
+  const dbLabel = pgBootResult.enabled
+    ? `PostgreSQL Conectat (${pgBootResult.workspacesCount} workspace-uri, ${pgBootResult.usersCount} conturi)`
+    : `JSON Local (${tmsDataDirForBoot})`
   console.log(
-    `[Blue Trans Spedition] Server pornit pe http://${HOST}:${PORT} · acte-flota: ${ACTE_FLOTA_DIR} (${initialIndex.files.length} documente)`
+    `[Blue Trans Spedition] Server pornit pe http://${HOST}:${PORT} · DB: ${dbLabel} · acte-flota: ${ACTE_FLOTA_DIR} (${initialIndex.files.length} documente)`
   )
   initTmsBackgroundServices(ROOT_DIR)
 })
 
 let isShuttingDown = false
 
-function shutdown(signal) {
+async function shutdown(signal) {
   if (isShuttingDown) return
   isShuttingDown = true
   console.log(`[Blue Trans Spedition] Oprire controlată (${signal})...`)
   closeAllTmsSseClients()
+  await Promise.race([
+    flushPostgresWrites(),
+    new Promise((resolve) => setTimeout(resolve, 1200)),
+  ]).catch(() => {})
   server.close(() => {
     process.exit(0)
   })
@@ -814,5 +841,9 @@ function shutdown(signal) {
   setTimeout(() => process.exit(0), 1500).unref()
 }
 
-process.on('SIGTERM', () => shutdown('SIGTERM'))
-process.on('SIGINT', () => shutdown('SIGINT'))
+process.on('SIGTERM', () => {
+  void shutdown('SIGTERM')
+})
+process.on('SIGINT', () => {
+  void shutdown('SIGINT')
+})

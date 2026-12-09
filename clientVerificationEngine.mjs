@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { syncGooglePlacesToPg } from './dbPostgres.mjs';
 
 const EU_VIES_COUNTRIES = new Set([
   'AT', 'BE', 'BG', 'CY', 'CZ', 'DE', 'DK', 'EE', 'EL', 'ES', 'FI', 'FR',
@@ -3001,6 +3002,7 @@ function saveGooglePlacesStore(filePath, store) {
     const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(payload), 'utf8');
     fs.renameSync(tmp, filePath);
+    void syncGooglePlacesToPg(payload);
   } catch {
     // Non-fatal if cache write fails on read-only path
   }

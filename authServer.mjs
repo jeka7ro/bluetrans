@@ -2,6 +2,10 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import {
+  syncAuthStoreToPg,
+  syncHmacSecretToPg,
+} from './dbPostgres.mjs'
 
 const scryptAsync = promisify(crypto.scrypt)
 
@@ -271,6 +275,7 @@ function saveAuthStore(dbFilePath, store) {
       sessions: cleanSessions,
     }
     writeJsonAtomic(dbFilePath, payload)
+    void syncAuthStoreToPg(payload)
   } catch (err) {
     console.error('[auth] Eroare salvare auth-users.json:', err)
   }
@@ -1261,6 +1266,7 @@ function getOrCreateHmacSecret(authDbPath) {
         flag: 'wx',
         mode: 0o600,
       })
+      void syncHmacSecretToPg(generated)
       return generated
     } catch (err) {
       if (err && typeof err === 'object' && 'code' in err && err.code === 'EEXIST') {

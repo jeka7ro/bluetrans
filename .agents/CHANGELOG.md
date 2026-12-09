@@ -1,5 +1,12 @@
 # Jurnal de modificări (Antigravity ↔ Paperclip)
 
+### 2026-12-09 15:43 — Strat de persistență PostgreSQL pentru Railway (`dbPostgres.mjs`) + Restore Backup JSON 1-Click
+- **Autor:** Antigravity
+- **Ce s-a făcut:** Adăugat driverul oficial `pg` și modulul dedicat `dbPostgres.mjs` (activat automat când `DATABASE_URL` este prezent în Railway), cu migrare automată JSON → PostgreSQL la pornire, tabele normalizate (`app_tenants`, `app_workspaces`, `app_clients`, `app_users`, `app_kv_state`), sincronizare write-through serializată în `authServer.mjs`, `tmsServer.mjs`, `server.mjs` și `clientVerificationEngine.mjs`, plus fallback transparent `.data/` când `DATABASE_URL` lipsește sau în testele E2E (`pw_*` / `DISABLE_POSTGRES=1`). Adăugat endpoint-ul ADMIN `POST /api/tms/workspace/restore-backup` și indicatorul live `dbMode` în `/api/health` + panoul din `Flotă → Integrări API` (`PostgreSQL Conectat` / `JSON Local` + buton `Import / Restore Backup (.json)`).
+- **Fișiere:** `dbPostgres.mjs`, `package.json`, `package-lock.json`, `server.mjs`, `tmsServer.mjs`, `authServer.mjs`, `clientVerificationEngine.mjs`, `.env.example`, `src/data/tmsSyncClient.ts`, `src/components/TmsOperationsView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, necomis; bazat pe `c2ddfd6`)
+- **Build / Teste:** `node --check dbPostgres.mjs authServer.mjs server.mjs tmsServer.mjs clientVerificationEngine.mjs`, `npx tsc -b && npx vite build`, `verify_postgres_bridge_and_restore_e2e.mjs`, `verify_client_row_refresh_e2e.mjs`, `audit-gatekeeper`.
+
 ### 2026-12-09 15:12 — Coloană ultra-compactă „Risc” în tabelul Clienți (doar pilulă cu punct + calificativ `AAA`, `BBB`, `D`)
 - **Autor:** Antigravity
 - **Ce s-a făcut:** Compactat la maximum celula de risc din tabelul `Clienți` (coloana `Risc` afișează strict pilula scurtă `● AAA` / `● AA` / `● BBB` / `● CCC` / `● D`, fără texte lungi, sume sau număr brut de dosare), păstrând tooltip-ul complet la hover și panoul detaliat cu scor/credit/litigii în modalul `Detalii client`.
