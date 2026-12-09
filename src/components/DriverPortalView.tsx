@@ -621,6 +621,11 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
     return buildSingleCardMapTrip(card, trailers, getRomaniaZonedNow());
   }, [mapFocusCardId, assignedPlanningCards, trailers]);
 
+  const mapTrailers = React.useMemo(
+    () => [focusedMapTrip?.trailer || activeTrailer],
+    [focusedMapTrip, activeTrailer]
+  );
+
   React.useEffect(() => {
     setMapFocusCardId('CORRIDOR');
   }, [activeTrailer.id]);
@@ -1093,7 +1098,7 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
           </div>
 
           <EuropeLiveMap
-            trailers={[focusedMapTrip?.trailer || activeTrailer]}
+            trailers={mapTrailers}
             singleTripItem={focusedMapTrip}
             singleTripMode={Boolean(focusedMapTrip)}
             heightClass="h-[210px] sm:h-[260px]"
@@ -1379,8 +1384,8 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         <span>
                           {isDone
-                            ? 'Rampă & Descărcare Confirmată'
-                            : 'Confirmă Sosire & Operare Rampă'}
+                            ? 'Rampă confirmată'
+                            : 'Confirmă sosire'}
                         </span>
                       </button>
 
@@ -1407,8 +1412,8 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
                             <Upload className="w-3.5 h-3.5" />
                             <span>
                               {isCmrDone
-                                ? `CMR Încărcat (${segPods.length || 1}) · Adaugă`
-                                : 'Încarcă Foto / PDF CMR'}
+                                ? `CMR (${segPods.length || 1}) · Adaugă`
+                                : 'Încarcă CMR'}
                             </span>
                           </>
                         )}
@@ -1783,7 +1788,7 @@ export const DriverPortalView: React.FC<DriverPortalViewProps> = ({
                   className="px-4 py-2 rounded-full bg-[#FF9F0A] hover:bg-[#f59e0b] text-slate-950 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer"
                 >
                   <UserCheck className="w-4 h-4" />
-                  <span>Confirmă Acordul Șoferului pt. Schimb Remorcă</span>
+                  <span>Confirmă schimb</span>
                 </button>
               </div>
             </div>

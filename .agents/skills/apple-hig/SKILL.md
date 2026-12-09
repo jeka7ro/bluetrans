@@ -20,4 +20,7 @@ Compact, web-adapted counterpart to `dickwu/apple-design-skill`, aligned with th
    - Zero native `alert()`, `confirm()`, `prompt()`.
    - Replace raw emoji country flags or clunky ASCII/Unicode glyphs (`✓`, `✕`, `▲▼`, `⇄`) with clean ISO codes (`RO`, `DE`, `NL`) and `lucide-react` / `BlueTransIcons.tsx` vectors (`1.72px` stroke).
 4. **Driver Privacy (Zero Prices):**
-   - Never display commercial `€` / `EUR` client rates in `TripPdfModal` (`Export PDF Trip (Fără Preț)`) or Driver Portal cargo/order operational sections.
+   - Never display commercial `€` / `EUR` client rates in `TripPdfModal` (Foaie Trip fără prețuri) or Driver Portal cargo/order operational sections.
+5. **Action Buttons — Icon-Only vs. Domain Labels:**
+   - Basic self-explanatory actions (**Print**, **Export / Download**, **Edit**, **Delete**, **View**, **Copy**, **Close**) must be circular `rounded-full` **icon-only** buttons with accessible `title` + `aria-label` (no redundant text alongside `<Printer />`, `<Download />`, `<Edit3 />`, `<Pencil />`, `<Trash2 />`, `<Eye />`, `<Copy />`, `<X />`, and no `⋮` three-dot menus).
+   - Keep short explicit text strictly for domain/ambiguous actions where an icon alone would not identify the target (**`CMR`**, **`Factură`**, **`Aplică tarif`**, **`Salvează cursa`**, **`Verifică CUI`**, **`Mută`**).

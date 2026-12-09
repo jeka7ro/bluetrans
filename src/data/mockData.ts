@@ -62,6 +62,22 @@ export interface RouteSegment {
   softReservedLdm?: number; // Pentru regula obligatorie: ofertă în așteptare (ex. 3.0 LDM din 4.2) fără blocare definitivă
 }
 
+export interface OrderStopPoint {
+  id: string;
+  city: string;
+  countryCode?: string;
+  postalCode?: string;
+  address?: string;
+  company?: string;
+  date?: string;
+  timeFrom?: string;
+  timeTo?: string;
+}
+
+export type OrderDirectionKind = 'Import' | 'Export' | 'Intracomunitar' | 'Național';
+export type OrderLoadType = 'FTL' | 'LTL';
+export type OrderTariffMode = 'FIXED' | 'PER_KM';
+
 export interface CargoOrder {
   id: string;
   client: string;
@@ -75,7 +91,17 @@ export interface CargoOrder {
   tempReq: number; // °C
   tempZone: 'Zona 1 (Față)' | 'Zona 2 (Spate)' | 'Flexibil';
   revenueEur: number;
-  status: 'În tranzit' | 'Încărcat' | 'Planificat' | 'Nealocat' | 'Descărcat';
+  status:
+    | 'În tranzit'
+    | 'Încărcat'
+    | 'Planificat'
+    | 'Nealocat'
+    | 'Descărcat'
+    | 'În depozit';
+  warehouseLocation?: string;
+  warehouseTrailerId?: string;
+  warehouseNote?: string;
+  warehouseMovedAt?: string;
   loadingWindow: string;
   deliveryDeadline: string;
   stackable: boolean;
@@ -93,6 +119,21 @@ export interface CargoOrder {
   crossingInfo?: string;
   subcontractorInfo?: string;
   sealNumber?: string;
+  orderKind?: OrderDirectionKind;
+  loadType?: OrderLoadType;
+  tariffMode?: OrderTariffMode;
+  ratePerKm?: number;
+  routeKm?: number;
+  dislocationKm?: number;
+  currency?: 'EUR' | 'RON';
+  vatPct?: number;
+  paymentTermDays?: number;
+  dispatcherName?: string;
+  orderNotes?: string;
+  extraPickups?: OrderStopPoint[];
+  extraDeliveries?: OrderStopPoint[];
+  estimatedCostEur?: number;
+  deviationHours?: number;
 }
 
 export interface TrailerUnit {
@@ -421,13 +462,13 @@ export const INITIAL_TRAILERS: TrailerUnit[] = [
       },
     ],
     schedule7Days: [
-      { dayIndex: 0, dayLabel: 'Luni', activity: 'Oradea → Viena (Descarcă 4.2 LDM)', city: 'Viena (🇦🇹 AT)', type: 'unload', freeLdmOnDay: 5.4 },
-      { dayIndex: 1, dayLabel: 'Marți', activity: 'Viena → Köln → Rotterdam', city: 'Rotterdam (🇳🇱 NL)', type: 'unload', freeLdmOnDay: 5.4 },
-      { dayIndex: 2, dayLabel: 'Miercuri', activity: 'Liberă în Rotterdam (13.6 LDM)', city: 'Rotterdam (🇳🇱 NL)', type: 'free', freeLdmOnDay: 13.6 },
-      { dayIndex: 3, dayLabel: 'Joi', activity: 'Retur Venlo → Frankfurt (Grupaj)', city: 'Frankfurt (🇩🇪 DE)', type: 'load', freeLdmOnDay: 4.8 },
-      { dayIndex: 4, dayLabel: 'Vineri', activity: 'Tranzit DE → AT → HU', city: 'Linz (🇦🇹 AT)', type: 'drive', freeLdmOnDay: 4.8 },
-      { dayIndex: 5, dayLabel: 'Sâmbătă', activity: 'Descărcare Oradea & Bază', city: 'Oradea (🇷🇴 RO)', type: 'unload', freeLdmOnDay: 13.6 },
-      { dayIndex: 6, dayLabel: 'Duminică', activity: 'Repaus săptămânal bază', city: 'Oradea (🇷🇴 RO)', type: 'rest', freeLdmOnDay: 13.6 },
+      { dayIndex: 0, dayLabel: 'Luni', activity: 'Oradea → Viena (Descarcă 4.2 LDM)', city: 'Viena (AT)', type: 'unload', freeLdmOnDay: 5.4 },
+      { dayIndex: 1, dayLabel: 'Marți', activity: 'Viena → Köln → Rotterdam', city: 'Rotterdam (NL)', type: 'unload', freeLdmOnDay: 5.4 },
+      { dayIndex: 2, dayLabel: 'Miercuri', activity: 'Liberă în Rotterdam (13.6 LDM)', city: 'Rotterdam (NL)', type: 'free', freeLdmOnDay: 13.6 },
+      { dayIndex: 3, dayLabel: 'Joi', activity: 'Retur Venlo → Frankfurt (Grupaj)', city: 'Frankfurt (DE)', type: 'load', freeLdmOnDay: 4.8 },
+      { dayIndex: 4, dayLabel: 'Vineri', activity: 'Tranzit DE → AT → HU', city: 'Linz (AT)', type: 'drive', freeLdmOnDay: 4.8 },
+      { dayIndex: 5, dayLabel: 'Sâmbătă', activity: 'Descărcare Oradea & Bază', city: 'Oradea (RO)', type: 'unload', freeLdmOnDay: 13.6 },
+      { dayIndex: 6, dayLabel: 'Duminică', activity: 'Repaus săptămânal bază', city: 'Oradea (RO)', type: 'rest', freeLdmOnDay: 13.6 },
     ],
   },
   {
@@ -531,13 +572,13 @@ export const INITIAL_TRAILERS: TrailerUnit[] = [
       },
     ],
     schedule7Days: [
-      { dayIndex: 0, dayLabel: 'Luni', activity: 'Szolnok → München → Frankfurt', city: 'Frankfurt (🇩🇪 DE)', type: 'unload', freeLdmOnDay: 2.2 },
-      { dayIndex: 1, dayLabel: 'Marți', activity: 'Frankfurt → Almere (Descarcă tot)', city: 'Almere (🇳🇱 NL)', type: 'unload', freeLdmOnDay: 7.6 },
-      { dayIndex: 2, dayLabel: 'Miercuri', activity: 'Încărcare Amsterdam → Viena', city: 'Amsterdam (🇳🇱 NL)', type: 'load', freeLdmOnDay: 3.2 },
-      { dayIndex: 3, dayLabel: 'Joi', activity: 'Tranzit NL → DE → AT', city: 'Nürnberg (🇩🇪 DE)', type: 'drive', freeLdmOnDay: 3.2 },
-      { dayIndex: 4, dayLabel: 'Vineri', activity: 'Descărcare Viena & Budapesta', city: 'Viena (🇦🇹 AT)', type: 'unload', freeLdmOnDay: 13.6 },
-      { dayIndex: 5, dayLabel: 'Sâmbătă', activity: 'Sosire bază Oradea', city: 'Oradea (🇷🇴 RO)', type: 'drive', freeLdmOnDay: 13.6 },
-      { dayIndex: 6, dayLabel: 'Duminică', activity: 'Repaus bază Oradea', city: 'Oradea (🇷🇴 RO)', type: 'rest', freeLdmOnDay: 13.6 },
+      { dayIndex: 0, dayLabel: 'Luni', activity: 'Szolnok → München → Frankfurt', city: 'Frankfurt (DE)', type: 'unload', freeLdmOnDay: 2.2 },
+      { dayIndex: 1, dayLabel: 'Marți', activity: 'Frankfurt → Almere (Descarcă tot)', city: 'Almere (NL)', type: 'unload', freeLdmOnDay: 7.6 },
+      { dayIndex: 2, dayLabel: 'Miercuri', activity: 'Încărcare Amsterdam → Viena', city: 'Amsterdam (NL)', type: 'load', freeLdmOnDay: 3.2 },
+      { dayIndex: 3, dayLabel: 'Joi', activity: 'Tranzit NL → DE → AT', city: 'Nürnberg (DE)', type: 'drive', freeLdmOnDay: 3.2 },
+      { dayIndex: 4, dayLabel: 'Vineri', activity: 'Descărcare Viena & Budapesta', city: 'Viena (AT)', type: 'unload', freeLdmOnDay: 13.6 },
+      { dayIndex: 5, dayLabel: 'Sâmbătă', activity: 'Sosire bază Oradea', city: 'Oradea (RO)', type: 'drive', freeLdmOnDay: 13.6 },
+      { dayIndex: 6, dayLabel: 'Duminică', activity: 'Repaus bază Oradea', city: 'Oradea (RO)', type: 'rest', freeLdmOnDay: 13.6 },
     ],
   },
   {
@@ -641,13 +682,13 @@ export const INITIAL_TRAILERS: TrailerUnit[] = [
       },
     ],
     schedule7Days: [
-      { dayIndex: 0, dayLabel: 'Luni', activity: 'Rotterdam → Hamburg (6.8 LDM liberi)', city: 'Hamburg (🇩🇪 DE)', type: 'drive', freeLdmOnDay: 6.8 },
-      { dayIndex: 1, dayLabel: 'Marți', activity: 'Malmö → Stockholm (Descărcare)', city: 'Stockholm (🇸🇪 SE)', type: 'unload', freeLdmOnDay: 6.8 },
-      { dayIndex: 2, dayLabel: 'Miercuri', activity: 'Liberă în Stockholm (13.6 LDM)', city: 'Stockholm (🇸🇪 SE)', type: 'free', freeLdmOnDay: 13.6 },
-      { dayIndex: 3, dayLabel: 'Joi', activity: 'Retur Helsingborg → Hamburg', city: 'Hamburg (🇩🇪 DE)', type: 'load', freeLdmOnDay: 2.4 },
-      { dayIndex: 4, dayLabel: 'Vineri', activity: 'Descărcare Hamburg → Venlo', city: 'Venlo (🇳🇱 NL)', type: 'unload', freeLdmOnDay: 13.6 },
-      { dayIndex: 5, dayLabel: 'Sâmbătă', activity: 'Încărcare Venlo → RO', city: 'Venlo (🇳🇱 NL)', type: 'load', freeLdmOnDay: 1.6 },
-      { dayIndex: 6, dayLabel: 'Duminică', activity: 'Repaus Germania (A3)', city: 'Würzburg (🇩🇪 DE)', type: 'rest', freeLdmOnDay: 1.6 },
+      { dayIndex: 0, dayLabel: 'Luni', activity: 'Rotterdam → Hamburg (6.8 LDM liberi)', city: 'Hamburg (DE)', type: 'drive', freeLdmOnDay: 6.8 },
+      { dayIndex: 1, dayLabel: 'Marți', activity: 'Malmö → Stockholm (Descărcare)', city: 'Stockholm (SE)', type: 'unload', freeLdmOnDay: 6.8 },
+      { dayIndex: 2, dayLabel: 'Miercuri', activity: 'Liberă în Stockholm (13.6 LDM)', city: 'Stockholm (SE)', type: 'free', freeLdmOnDay: 13.6 },
+      { dayIndex: 3, dayLabel: 'Joi', activity: 'Retur Helsingborg → Hamburg', city: 'Hamburg (DE)', type: 'load', freeLdmOnDay: 2.4 },
+      { dayIndex: 4, dayLabel: 'Vineri', activity: 'Descărcare Hamburg → Venlo', city: 'Venlo (NL)', type: 'unload', freeLdmOnDay: 13.6 },
+      { dayIndex: 5, dayLabel: 'Sâmbătă', activity: 'Încărcare Venlo → RO', city: 'Venlo (NL)', type: 'load', freeLdmOnDay: 1.6 },
+      { dayIndex: 6, dayLabel: 'Duminică', activity: 'Repaus Germania (A3)', city: 'Würzburg (DE)', type: 'rest', freeLdmOnDay: 1.6 },
     ],
   },
   {
@@ -729,11 +770,11 @@ export const INITIAL_TRAILERS: TrailerUnit[] = [
       },
     ],
     schedule7Days: [
-      { dayIndex: 0, dayLabel: 'Luni', activity: 'Descarcă München → Stuttgart', city: 'Stuttgart (🇩🇪 DE)', type: 'unload', freeLdmOnDay: 4.0 },
-      { dayIndex: 1, dayLabel: 'Marți', activity: 'Liberă în Stuttgart (08:00, 13.6 LDM)', city: 'Stuttgart (🇩🇪 DE)', type: 'free', freeLdmOnDay: 13.6 },
-      { dayIndex: 2, dayLabel: 'Miercuri', activity: 'Swap propus în Suben / Retur RO', city: 'Suben (🇦🇹 AT)', type: 'swap', freeLdmOnDay: 3.2 },
-      { dayIndex: 3, dayLabel: 'Joi', activity: 'Descărcare Oradea', city: 'Oradea (🇷🇴 RO)', type: 'unload', freeLdmOnDay: 13.6 },
-      { dayIndex: 4, dayLabel: 'Vineri', activity: 'Încărcare Oradea → Milano', city: 'Oradea (🇷🇴 RO)', type: 'load', freeLdmOnDay: 2.0 },
+      { dayIndex: 0, dayLabel: 'Luni', activity: 'Descarcă München → Stuttgart', city: 'Stuttgart (DE)', type: 'unload', freeLdmOnDay: 4.0 },
+      { dayIndex: 1, dayLabel: 'Marți', activity: 'Liberă în Stuttgart (08:00, 13.6 LDM)', city: 'Stuttgart (DE)', type: 'free', freeLdmOnDay: 13.6 },
+      { dayIndex: 2, dayLabel: 'Miercuri', activity: 'Swap propus în Suben / Retur RO', city: 'Suben (AT)', type: 'swap', freeLdmOnDay: 3.2 },
+      { dayIndex: 3, dayLabel: 'Joi', activity: 'Descărcare Oradea', city: 'Oradea (RO)', type: 'unload', freeLdmOnDay: 13.6 },
+      { dayIndex: 4, dayLabel: 'Vineri', activity: 'Încărcare Oradea → Milano', city: 'Oradea (RO)', type: 'load', freeLdmOnDay: 2.0 },
       { dayIndex: 5, dayLabel: 'Sâmbătă', activity: 'Tranzit HU → SI → IT', city: 'Ljubljana (SI)', type: 'drive', freeLdmOnDay: 2.0 },
       { dayIndex: 6, dayLabel: 'Duminică', activity: 'Repaus Verona (IT)', city: 'Verona (IT)', type: 'rest', freeLdmOnDay: 2.0 },
     ],
@@ -823,13 +864,13 @@ export const INITIAL_TRAILERS: TrailerUnit[] = [
       },
     ],
     schedule7Days: [
-      { dayIndex: 0, dayLabel: 'Luni', activity: 'Plecare Rotterdam → Venlo (3.6 LDM liberi)', city: 'Venlo (🇳🇱 NL)', type: 'load', freeLdmOnDay: 3.6 },
-      { dayIndex: 1, dayLabel: 'Marți', activity: 'Echipaj 2x: Sosire Göteborg (Descarcă)', city: 'Göteborg (🇸🇪 SE)', type: 'unload', freeLdmOnDay: 13.6 },
-      { dayIndex: 2, dayLabel: 'Miercuri', activity: 'Încărcare Pharma SE → DE', city: 'Göteborg (🇸🇪 SE)', type: 'load', freeLdmOnDay: 0.0 },
-      { dayIndex: 3, dayLabel: 'Joi', activity: 'Descărcare Frankfurt', city: 'Frankfurt (🇩🇪 DE)', type: 'unload', freeLdmOnDay: 13.6 },
-      { dayIndex: 4, dayLabel: 'Vineri', activity: 'Swap Echipaj la Hegyeshalom → RO', city: 'Hegyeshalom (🇭🇺 HU)', type: 'swap', freeLdmOnDay: 0.0 },
-      { dayIndex: 5, dayLabel: 'Sâmbătă', activity: 'Bază Oradea', city: 'Oradea (🇷🇴 RO)', type: 'free', freeLdmOnDay: 13.6 },
-      { dayIndex: 6, dayLabel: 'Duminică', activity: 'Repaus bază', city: 'Oradea (🇷🇴 RO)', type: 'rest', freeLdmOnDay: 13.6 },
+      { dayIndex: 0, dayLabel: 'Luni', activity: 'Plecare Rotterdam → Venlo (3.6 LDM liberi)', city: 'Venlo (NL)', type: 'load', freeLdmOnDay: 3.6 },
+      { dayIndex: 1, dayLabel: 'Marți', activity: 'Echipaj 2x: Sosire Göteborg (Descarcă)', city: 'Göteborg (SE)', type: 'unload', freeLdmOnDay: 13.6 },
+      { dayIndex: 2, dayLabel: 'Miercuri', activity: 'Încărcare Pharma SE → DE', city: 'Göteborg (SE)', type: 'load', freeLdmOnDay: 0.0 },
+      { dayIndex: 3, dayLabel: 'Joi', activity: 'Descărcare Frankfurt', city: 'Frankfurt (DE)', type: 'unload', freeLdmOnDay: 13.6 },
+      { dayIndex: 4, dayLabel: 'Vineri', activity: 'Swap Echipaj la Hegyeshalom → RO', city: 'Hegyeshalom (HU)', type: 'swap', freeLdmOnDay: 0.0 },
+      { dayIndex: 5, dayLabel: 'Sâmbătă', activity: 'Bază Oradea', city: 'Oradea (RO)', type: 'free', freeLdmOnDay: 13.6 },
+      { dayIndex: 6, dayLabel: 'Duminică', activity: 'Repaus bază', city: 'Oradea (RO)', type: 'rest', freeLdmOnDay: 13.6 },
     ],
   },
   {
@@ -912,13 +953,13 @@ export const INITIAL_TRAILERS: TrailerUnit[] = [
       },
     ],
     schedule7Days: [
-      { dayIndex: 0, dayLabel: 'Luni', activity: 'Transport Frigo Oradea → Viena', city: 'Viena (🇦🇹 AT)', type: 'unload', freeLdmOnDay: 4.8 },
-      { dayIndex: 1, dayLabel: 'Marți', activity: 'Retur Viena → Budapesta → Oradea', city: 'Oradea (🇷🇴 RO)', type: 'load', freeLdmOnDay: 13.6 },
-      { dayIndex: 2, dayLabel: 'Miercuri', activity: 'Colectare Bihor & Arad → HU', city: 'Oradea (🇷🇴 RO)', type: 'load', freeLdmOnDay: 5.2 },
-      { dayIndex: 3, dayLabel: 'Joi', activity: 'Consolidare marfă cu BH 67 STS (M1)', city: 'Győr (🇭🇺 HU)', type: 'swap', freeLdmOnDay: 13.6 },
-      { dayIndex: 4, dayLabel: 'Vineri', activity: 'Timișoara → Budapesta → Viena', city: 'Budapesta (🇭🇺 HU)', type: 'drive', freeLdmOnDay: 4.2 },
-      { dayIndex: 5, dayLabel: 'Sâmbătă', activity: 'Bază Oradea mentenanță', city: 'Oradea (🇷🇴 RO)', type: 'free', freeLdmOnDay: 13.6 },
-      { dayIndex: 6, dayLabel: 'Duminică', activity: 'Repaus bază', city: 'Oradea (🇷🇴 RO)', type: 'rest', freeLdmOnDay: 13.6 },
+      { dayIndex: 0, dayLabel: 'Luni', activity: 'Transport Frigo Oradea → Viena', city: 'Viena (AT)', type: 'unload', freeLdmOnDay: 4.8 },
+      { dayIndex: 1, dayLabel: 'Marți', activity: 'Retur Viena → Budapesta → Oradea', city: 'Oradea (RO)', type: 'load', freeLdmOnDay: 13.6 },
+      { dayIndex: 2, dayLabel: 'Miercuri', activity: 'Colectare Bihor & Arad → HU', city: 'Oradea (RO)', type: 'load', freeLdmOnDay: 5.2 },
+      { dayIndex: 3, dayLabel: 'Joi', activity: 'Consolidare marfă cu BH 67 STS (M1)', city: 'Győr (HU)', type: 'swap', freeLdmOnDay: 13.6 },
+      { dayIndex: 4, dayLabel: 'Vineri', activity: 'Timișoara → Budapesta → Viena', city: 'Budapesta (HU)', type: 'drive', freeLdmOnDay: 4.2 },
+      { dayIndex: 5, dayLabel: 'Sâmbătă', activity: 'Bază Oradea mentenanță', city: 'Oradea (RO)', type: 'free', freeLdmOnDay: 13.6 },
+      { dayIndex: 6, dayLabel: 'Duminică', activity: 'Repaus bază', city: 'Oradea (RO)', type: 'rest', freeLdmOnDay: 13.6 },
     ],
   },
   {
@@ -1002,12 +1043,12 @@ export const INITIAL_TRAILERS: TrailerUnit[] = [
     ],
     schedule7Days: [
       { dayIndex: 0, dayLabel: 'Luni', activity: 'Bi-Temp Szeged → Bratislava → Brno', city: 'Brno (CZ)', type: 'unload', freeLdmOnDay: 4.4 },
-      { dayIndex: 1, dayLabel: 'Marți', activity: 'Colectare Brno → Viena Hub Transfer', city: 'Viena (🇦🇹 AT)', type: 'load', freeLdmOnDay: 6.4 },
-      { dayIndex: 2, dayLabel: 'Miercuri', activity: 'Consolidare cu remorca BH 74 STS în Suben', city: 'Suben (🇦🇹 AT)', type: 'swap', freeLdmOnDay: 13.6 },
-      { dayIndex: 3, dayLabel: 'Joi', activity: 'Distribuție Viena & Linz', city: 'Linz (🇦🇹 AT)', type: 'drive', freeLdmOnDay: 4.8 },
-      { dayIndex: 4, dayLabel: 'Vineri', activity: 'Retur Győr → Budapesta → Oradea', city: 'Oradea (🇷🇴 RO)', type: 'load', freeLdmOnDay: 13.6 },
-      { dayIndex: 5, dayLabel: 'Sâmbătă', activity: 'Bază Oradea', city: 'Oradea (🇷🇴 RO)', type: 'free', freeLdmOnDay: 13.6 },
-      { dayIndex: 6, dayLabel: 'Duminică', activity: 'Repaus săptămânal', city: 'Oradea (🇷🇴 RO)', type: 'rest', freeLdmOnDay: 13.6 },
+      { dayIndex: 1, dayLabel: 'Marți', activity: 'Colectare Brno → Viena Hub Transfer', city: 'Viena (AT)', type: 'load', freeLdmOnDay: 6.4 },
+      { dayIndex: 2, dayLabel: 'Miercuri', activity: 'Consolidare cu remorca BH 74 STS în Suben', city: 'Suben (AT)', type: 'swap', freeLdmOnDay: 13.6 },
+      { dayIndex: 3, dayLabel: 'Joi', activity: 'Distribuție Viena & Linz', city: 'Linz (AT)', type: 'drive', freeLdmOnDay: 4.8 },
+      { dayIndex: 4, dayLabel: 'Vineri', activity: 'Retur Győr → Budapesta → Oradea', city: 'Oradea (RO)', type: 'load', freeLdmOnDay: 13.6 },
+      { dayIndex: 5, dayLabel: 'Sâmbătă', activity: 'Bază Oradea', city: 'Oradea (RO)', type: 'free', freeLdmOnDay: 13.6 },
+      { dayIndex: 6, dayLabel: 'Duminică', activity: 'Repaus săptămânal', city: 'Oradea (RO)', type: 'rest', freeLdmOnDay: 13.6 },
     ],
   },
 ];
@@ -1114,7 +1155,7 @@ export const SMART_GROUPAGE_MATCHES: SmartGroupageMatch[] = [
   {
     id: 'match-1',
     targetTrailerId: 'BH 67 STS',
-    targetSegmentLabel: 'Viena (🇦🇹 AT) → Köln (🇩🇪 DE) → Rotterdam (🇳🇱 NL)',
+    targetSegmentLabel: 'Viena (AT) → Köln (DE) → Rotterdam (NL)',
     sourceType: 'Client Recurent',
     clientName: 'Agrana Fruit Austria GmbH',
     pickupCity: 'Viena (Inzersdorf)',
@@ -1136,7 +1177,7 @@ export const SMART_GROUPAGE_MATCHES: SmartGroupageMatch[] = [
   {
     id: 'match-2',
     targetTrailerId: 'BH 75 STS',
-    targetSegmentLabel: 'Hamburg (🇩🇪 DE) → Malmö (🇸🇪 SE) → Stockholm (🇸🇪 SE)',
+    targetSegmentLabel: 'Hamburg (DE) → Malmö (SE) → Stockholm (SE)',
     sourceType: 'Comandă Internă',
     clientName: 'Nordic Seafood Hamburg',
     pickupCity: 'Hamburg (Altona)',
@@ -1158,7 +1199,7 @@ export const SMART_GROUPAGE_MATCHES: SmartGroupageMatch[] = [
   {
     id: 'match-3',
     targetTrailerId: 'BH 69 STS',
-    targetSegmentLabel: 'München (🇩🇪 DE) → Frankfurt (🇩🇪 DE) → Almere (🇳🇱 NL)',
+    targetSegmentLabel: 'München (DE) → Frankfurt (DE) → Almere (NL)',
     sourceType: 'Bursă (TimoCom / 123Cargo)',
     clientName: 'Bayernland Dairy Logistics',
     pickupCity: 'München (Ost)',
@@ -1180,7 +1221,7 @@ export const SMART_GROUPAGE_MATCHES: SmartGroupageMatch[] = [
   {
     id: 'match-4',
     targetTrailerId: 'BH 91 STS',
-    targetSegmentLabel: 'Venlo (🇳🇱 NL) → Kolding (🇩🇰 DK) → Göteborg (🇸🇪 SE)',
+    targetSegmentLabel: 'Venlo (NL) → Kolding (DK) → Göteborg (SE)',
     sourceType: 'Client Recurent',
     clientName: 'Nature’s Pride Holland BV',
     pickupCity: 'Venlo (Fresh Park)',
@@ -1288,9 +1329,9 @@ export const TRAILER_SWAP_SCENARIOS: TrailerSwapScenario[] = [
       currentTrailerId: 'BH 67 STS (Export HU → AT → DE → NL)',
       driverNames: 'Popa Ioan (1 șofer)',
       isDoubleCrew: false,
-      currentPosition: 'Győr (🇭🇺 HU) — M1 km 119',
-      originDirection: 'Oradea (🇷🇴 RO) → Vest',
-      destinationBeforeSwap: 'Rotterdam (🇳🇱 NL)',
+      currentPosition: 'Győr (HU) — M1 km 119',
+      originDirection: 'Oradea (RO) → Vest',
+      destinationBeforeSwap: 'Rotterdam (NL)',
       etaAtMeetingPoint: '13:45 (peste 38 min)',
       distanceToMeetingKm: 48,
       remainingDriveHours: '4h 30m azi (necesită repaus 11h după Viena)',
@@ -1304,9 +1345,9 @@ export const TRAILER_SWAP_SCENARIOS: TrailerSwapScenario[] = [
       currentTrailerId: 'BH 45 STS (Retur DE → Oradea, 13.6 LDM)',
       driverNames: 'Bălan Cristian (1 șofer)',
       isDoubleCrew: false,
-      currentPosition: 'Parndorf (🇦🇹 AT) — A4 km 42',
+      currentPosition: 'Parndorf (AT) — A4 km 42',
       originDirection: 'Viena / München → Est',
-      destinationBeforeSwap: 'Oradea (🇷🇴 RO)',
+      destinationBeforeSwap: 'Oradea (RO)',
       etaAtMeetingPoint: '13:52 (peste 45 min)',
       distanceToMeetingKm: 29,
       remainingDriveHours: '8h 40m azi (tocmai a finalizat repausul de 11h în AT)',
@@ -1355,9 +1396,9 @@ export const TRAILER_SWAP_SCENARIOS: TrailerSwapScenario[] = [
       currentTrailerId: 'BH 74 STS (la descărcare în München/Stuttgart)',
       driverNames: 'Rus Vasile (1 șofer)',
       isDoubleCrew: false,
-      currentPosition: 'München Logistikpark (🇩🇪 DE)',
+      currentPosition: 'München Logistikpark (DE)',
       originDirection: 'Oradea → Germania Sud',
-      destinationBeforeSwap: 'Stuttgart (🇩🇪 DE)',
+      destinationBeforeSwap: 'Stuttgart (DE)',
       etaAtMeetingPoint: '13:30 (La locație)',
       distanceToMeetingKm: 0,
       remainingDriveHours: '1h 12m azi (necesită repaus zilnic)',
@@ -1371,7 +1412,7 @@ export const TRAILER_SWAP_SCENARIOS: TrailerSwapScenario[] = [
       currentTrailerId: 'Fără remorcă (Cap tractor disponibil în Ulm/Augsburg)',
       driverNames: 'Stan Gabriel (1 șofer — 9h 00m disponibile)',
       isDoubleCrew: false,
-      currentPosition: 'Augsburg (🇩🇪 DE) — A8',
+      currentPosition: 'Augsburg (DE) — A8',
       originDirection: 'Stuttgart → München',
       destinationBeforeSwap: 'Disponibil alocare',
       etaAtMeetingPoint: '14:05 (peste 35 min)',
@@ -1421,9 +1462,9 @@ export const TRAILER_SWAP_SCENARIOS: TrailerSwapScenario[] = [
       currentTrailerId: 'BH 69 STS (Szolnok → München → Frankfurt → Almere)',
       driverNames: 'Mureșan Dan (1 șofer — limită tahograf în 2h)',
       isDoubleCrew: false,
-      currentPosition: 'Regensburg (🇩🇪 DE) — A3',
+      currentPosition: 'Regensburg (DE) — A3',
       originDirection: 'Passau / Suben → Nord-Vest',
-      destinationBeforeSwap: 'Almere (🇳🇱 NL)',
+      destinationBeforeSwap: 'Almere (NL)',
       etaAtMeetingPoint: '14:10 (în parcare)',
       distanceToMeetingKm: 12,
       remainingDriveHours: '2h 05m (intră obligatoriu în repaus 9h/11h)',
@@ -1437,7 +1478,7 @@ export const TRAILER_SWAP_SCENARIOS: TrailerSwapScenario[] = [
       currentTrailerId: 'BH 91 STS (sau disponibil pentru releu)',
       driverNames: 'Nemeș Florin + Crișan Mihai (Echipaj 2 șoferi)',
       isDoubleCrew: true,
-      currentPosition: 'Nürnberg Sud (🇩🇪 DE) — A3',
+      currentPosition: 'Nürnberg Sud (DE) — A3',
       originDirection: 'Germania Centrală',
       destinationBeforeSwap: 'Frankfurt / Benelux',
       etaAtMeetingPoint: '14:25 (peste 15 min)',
@@ -1477,7 +1518,7 @@ export const TRAILER_SWAP_SCENARIOS: TrailerSwapScenario[] = [
   {
     id: 'swap-4',
     code: 'SWAP-DROP-04',
-    title: 'Eliberare Anticipată Remorcă în Venlo (🇳🇱 NL) pentru Încărcare Urgentă Client Unilever',
+    title: 'Eliberare Anticipată Remorcă în Venlo (NL) pentru Încărcare Urgentă Client Unilever',
     scenarioType: 'EARLY_TRAILER_RELEASE',
     scenarioBadge: 'Scenariul 4 · Eliberare Anticipată Remorcă (Drop & Hook)',
     description:
@@ -1487,9 +1528,9 @@ export const TRAILER_SWAP_SCENARIOS: TrailerSwapScenario[] = [
       currentTrailerId: 'BH 91 STS (la descărcare în Venlo)',
       driverNames: 'Dobre Mihai (1 șofer)',
       isDoubleCrew: false,
-      currentPosition: 'Venlo Trade Port (🇳🇱 NL) — A67',
+      currentPosition: 'Venlo Trade Port (NL) — A67',
       originDirection: 'Rotterdam → Venlo',
-      destinationBeforeSwap: 'Venlo (🇳🇱 NL)',
+      destinationBeforeSwap: 'Venlo (NL)',
       etaAtMeetingPoint: '14:30 (La locație)',
       distanceToMeetingKm: 0,
       remainingDriveHours: '5h 30m azi',
@@ -1503,7 +1544,7 @@ export const TRAILER_SWAP_SCENARIOS: TrailerSwapScenario[] = [
       currentTrailerId: 'Fără remorcă (Disponibil terminal)',
       driverNames: 'Kramer Jan (1 șofer)',
       isDoubleCrew: false,
-      currentPosition: 'Greenport Venlo (🇳🇱 NL)',
+      currentPosition: 'Greenport Venlo (NL)',
       originDirection: 'Venlo Local',
       destinationBeforeSwap: 'Terminal Unilever',
       etaAtMeetingPoint: '14:40 (peste 10 min)',
@@ -1556,7 +1597,7 @@ export const FUTURE_AVAILABILITY_SLOTS: FutureAvailabilitySlot[] = [
     freeLdm: 13.6,
     totalLdm: 13.6,
     tempCapabilities: 'Bi-Temp (-25°C la +25°C) · Perete despărțitor',
-    preferredReturnCorridor: 'Stuttgart / München → Viena → Oradea (🇷🇴 RO)',
+    preferredReturnCorridor: 'Stuttgart / München → Viena → Oradea (RO)',
     suggestedClientsCount: 6,
     status: 'Eliberată anticipat (Swap)',
   },
@@ -1573,7 +1614,7 @@ export const FUTURE_AVAILABILITY_SLOTS: FutureAvailabilitySlot[] = [
     freeLdm: 13.6,
     totalLdm: 13.6,
     tempCapabilities: 'Bi-Temp (-25°C la +25°C) · 33 EWP',
-    preferredReturnCorridor: 'Benelux → Ruhr (🇩🇪 DE) → HU → Oradea (🇷🇴 RO)',
+    preferredReturnCorridor: 'Benelux → Ruhr (DE) → HU → Oradea (RO)',
     suggestedClientsCount: 9,
     status: '100% Liberă (După descărcare)',
   },
@@ -1791,7 +1832,7 @@ export const CARGO_TRANSFER_OPPORTUNITIES: CargoTransferOpportunity[] = [
     weightTons: 3.2,
     tempReq: 4,
     transferHubName: 'Nagel-Group Cross-Dock Frigo Terminal Frankfurt-Süd',
-    transferHubCity: 'Frankfurt (🇩🇪 DE)',
+    transferHubCity: 'Frankfurt (DE)',
     transferWindow: 'Luni 21:30 – 22:00 (25 min manipulare)',
     permittedChecks: {
       noCustomsOrClientSealLock: true,
@@ -1819,7 +1860,7 @@ export const CARGO_TRANSFER_OPPORTUNITIES: CargoTransferOpportunity[] = [
     weightTons: 4.4,
     tempReq: 4,
     transferHubName: 'Baza Logistică Frigo Blue Trans Spedition Oradea (Rampa 1–2)',
-    transferHubCity: 'Oradea (🇷🇴 RO)',
+    transferHubCity: 'Oradea (RO)',
     transferWindow: 'La plecarea din bază (Cross-dock intern 15 min)',
     permittedChecks: {
       noCustomsOrClientSealLock: true,

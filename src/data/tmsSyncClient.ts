@@ -168,6 +168,365 @@ export interface IntegrationStatusPayload {
     ibanEur: string;
     swift: string;
   };
+  clientIntel?: {
+    justRoEnabled: boolean;
+    anafPublicEnabled: boolean;
+    viesEnabled: boolean;
+    gleifEnabled: boolean;
+    firmeApiConfigured: boolean;
+    maskedFirmeApi: string;
+    openApiRoConfigured: boolean;
+    maskedOpenApiRo: string;
+    googleMapsConfigured?: boolean;
+    maskedGoogleMaps?: string;
+    googleMapsDailyUsed?: number;
+    googleMapsDailyLimit?: number;
+    googleMapsCacheEntries?: number;
+    termeneConfigured: boolean;
+    maskedTermeneUser: string;
+    infoCuiConfigured: boolean;
+    maskedInfoCui: string;
+    onrcSync?: {
+      ready: boolean;
+      syncing: boolean;
+      firmsCount: number;
+      repsCount?: number;
+      firmsWithAdminCount: number;
+      updatedAt: string;
+      sourceModified: string;
+      progress?: {
+        phase: string;
+        file?: string;
+        repsCount?: number;
+        firmsCount?: number;
+        bucket?: number;
+      } | null;
+    };
+  };
+}
+
+export type ClientRiskLevel = 'SCĂZUT' | 'MODERAT' | 'RIDICAT' | 'CRITIC' | 'NECUNOSCUT';
+export type ClientCreditGrade = 'AAA' | 'AA' | 'A' | 'BBB' | 'BB' | 'B' | 'CCC' | 'D';
+
+export interface ClientVerificationSummary {
+  verifiedAt: string;
+  ratingGrade: ClientCreditGrade;
+  riskScore: number;
+  riskLevel: ClientRiskLevel;
+  recommendedLimitEur: number;
+  recommendedPaymentDays: number;
+  statusLabel: string;
+  officialName?: string;
+  regCom?: string;
+  caenCode?: string;
+  caenDesc?: string;
+  foundedDate?: string;
+  vatActive?: boolean | null;
+  eFactura?: boolean | null;
+  inactiveFiscal?: boolean | null;
+  viesValid?: boolean | null;
+  justCasesTotal: number;
+  justDebitorOrParatCount: number;
+  justInsolvencyCount: number;
+  lastTurnoverRon?: number | null;
+  lastNetProfitRon?: number | null;
+  lastDebtsRon?: number | null;
+  lastEmployees?: number | null;
+  lastBilantYear?: number | null;
+  administratorsCount: number;
+  administratorNames: string[];
+}
+
+export interface ClientPersonRole {
+  name: string;
+  role: string;
+  ownershipPct?: number | null;
+  since?: string;
+  status?: string;
+  source: string;
+  otherCompaniesCount?: number | null;
+}
+
+export interface JustRoSedinta {
+  complet: string;
+  data: string;
+  ora: string;
+  solutie: string;
+  solutieSumar: string;
+  dataPronuntare: string;
+  documentSedinta: string;
+  numarDocument: string;
+}
+
+export interface JustRoCaleAtac {
+  dataDeclarare: string;
+  parteDeclaratoare: string;
+  tipCaleAtac: string;
+}
+
+export interface JustRoDosar {
+  numar: string;
+  numarVechi?: string;
+  data: string;
+  dataModificare: string;
+  institutie: string;
+  departament: string;
+  categorieCaz: string;
+  categorieCazNume: string;
+  stadiuProcesualNume: string;
+  obiect: string;
+  clientRole: string;
+  severity: 'CRITIC' | 'RIDICAT' | 'MEDIU' | 'SCĂZUT';
+  parti: Array<{ nume: string; calitateParte: string }>;
+  sedinte: JustRoSedinta[];
+  caiAtac: JustRoCaleAtac[];
+}
+
+export interface AnafBilantYear {
+  year: number;
+  caenCode: string;
+  caenDesc: string;
+  turnoverRon: number | null;
+  totalRevenueRon: number | null;
+  totalExpensesRon: number | null;
+  grossProfitRon: number | null;
+  grossLossRon?: number | null;
+  netProfitRon: number | null;
+  netLossRon: number | null;
+  debtsRon: number | null;
+  totalAssetsRon?: number | null;
+  fixedAssetsRon: number | null;
+  currentAssetsRon: number | null;
+  inventoryRon: number | null;
+  receivablesRon: number | null;
+  cashAndBanksRon: number | null;
+  prepaidExpensesRon?: number | null;
+  deferredIncomeRon?: number | null;
+  provisionsRon?: number | null;
+  equityRon: number | null;
+  paidCapitalRon: number | null;
+  employeesAvg: number | null;
+  debtRatioPct: number | null;
+  currentLiquidity?: number | null;
+  netMarginPct: number | null;
+  altmanZ?: {
+    score: number;
+    level: 'RIDICAT' | 'MODERAT' | 'SCĂZUT';
+    x1: number;
+    x2: number;
+    x3: number;
+    x4: number;
+    x5: number;
+  } | null;
+}
+
+export interface ClientRiskFactor {
+  id: string;
+  category: 'JUST.RO' | 'ANAF' | 'FINANCIAR' | 'VIES / UE' | 'ADMINISTRARE' | 'ISTORIC INTERN';
+  impact: 'POZITIV' | 'NEUTRU' | 'ATENȚIE' | 'CRITIC';
+  pointsDelta: number;
+  title: string;
+  detail: string;
+}
+
+export interface ClientSourceStatus {
+  source: string;
+  status: 'OK' | 'EMPTY' | 'NECONFIGURAT' | 'EROARE' | 'OMIS';
+  latencyMs: number;
+  detail: string;
+}
+
+export interface ClientVerificationReport {
+  cacheKey: string;
+  clientId?: string;
+  countryCode: string;
+  vatCode: string;
+  numericCui: string;
+  inputName: string;
+  justSearchName: string;
+  verifiedAt: string;
+  cached?: boolean;
+  officialLinks: {
+    portalJustUrl: string;
+    anafUrl: string;
+    viesUrl: string;
+    onrcUrl: string;
+    mfinanteUrl: string;
+    bpiUrl?: string;
+    rnpmUrl?: string;
+    seapUrl?: string;
+    brisUrl?: string;
+    gleifUrl?: string;
+    googleSearchUrl?: string;
+    linkedInSearchUrl?: string;
+    cuiscanUrl?: string;
+    euLinks?: Array<{ label: string; url: string }>;
+  };
+  hqGeo?: {
+    lat: number;
+    lng: number;
+    displayName: string;
+    queryUsed: string;
+    osmEmbedUrl: string;
+    osmUrl: string;
+    googleMapsUrl: string;
+    streetViewUrl: string;
+  } | null;
+  cuiscan?: {
+    found?: boolean;
+    euid?: string;
+    inInsolventa?: boolean;
+    inFaliment?: boolean;
+    dosarInsolventaNumar?: string;
+    dosarInsolventaObiect?: string;
+    scorRisc?: number | null;
+    riscNivel?: string;
+    riscFactori?: string[];
+  } | null;
+  anafGeneral: {
+    found: boolean;
+    denumire: string;
+    cui: string;
+    nrRegCom: string;
+    codCaen: string;
+    stareInregistrare: string;
+    dataInregistrare: string;
+    organFiscal: string;
+    formaJuridica: string;
+    formaProprietate: string;
+    formaOrganizare: string;
+    adresaCompleta: string;
+    sediuSocialAdresa: string;
+    judet: string;
+    localitate: string;
+    codPostal: string;
+    telefon: string;
+    fax: string;
+    iban: string;
+    platitorTva: boolean | null;
+    perioadeTva: Array<{ start: string; end: string; annulment?: string; message?: string }>;
+    tvaLaIncasare: boolean | null;
+    splitTva: boolean | null;
+    inactivFiscal: boolean | null;
+    dataInactivare: string;
+    dataReactivare: string;
+    dataRadiere: string;
+    roEFactura: boolean | null;
+    dataRoEFactura: string;
+  } | null;
+  anafBilantYears: AnafBilantYear[];
+  justRo: {
+    queried: boolean;
+    ok: boolean;
+    skippedForeign?: boolean;
+    searchedName: string;
+    courtFilter: string;
+    latencyMs: number;
+    totalCases: number;
+    asDebitorOrParat: number;
+    asCreditorOrReclamant: number;
+    insolvencyCases: number;
+    cases: JustRoDosar[];
+    error?: string;
+  };
+  vies: {
+    checked: boolean;
+    valid: boolean | null;
+    countryCode: string;
+    vatNumber: string;
+    name: string;
+    address: string;
+    addressRaw?: string;
+    traderCompanyType?: string;
+    requestIdentifier: string;
+    requestDate: string;
+    error?: string;
+  } | null;
+  euRegistry?: {
+    countryCode: string;
+    sourceLabel: string;
+    regNumber: string;
+    legalName: string;
+    address: string;
+    city?: string;
+    postalCode?: string;
+    status: string;
+    legalSituation?: string;
+    legalForm?: string;
+    foundedDate?: string;
+    caenCode?: string;
+    caenDesc?: string;
+    naceActivities?: Array<{ code: string; desc: string }>;
+    phone?: string;
+    email?: string;
+    website?: string;
+    vatActive?: boolean | null;
+    bankAccounts?: string[];
+    establishmentUnits?: string;
+    nssoEmployer?: string;
+    annualAssembly?: string;
+    financialYearEnd?: string;
+    isInactive?: boolean;
+    officialUrl?: string;
+  } | null;
+  gleif: {
+    found: boolean;
+    leiCode: string;
+    legalName: string;
+    status: string;
+    jurisdiction: string;
+    category: string;
+    city: string;
+    country: string;
+    fullAddress?: string;
+    registeredAs: string;
+    registrationAuthority?: string;
+    creationDate?: string;
+    gleifUrl?: string;
+  } | null;
+  administrators: ClientPersonRole[];
+  shareholders: ClientPersonRole[];
+  bpiEvents: Array<{
+    numarBpi: string;
+    dataPublicare: string;
+    titlu: string;
+    stadiuProcedura: string;
+    practician: string;
+    termenUrmator: string;
+    extras: string;
+  }>;
+  fiscalDebts: {
+    checked: boolean;
+    hasDebts: boolean | null;
+    summary: string;
+    source: string;
+  } | null;
+  externalRisk: {
+    provider: string;
+    riskLevel: string;
+    riskScore: number | null;
+  } | null;
+  contactInfo?: {
+    phone?: string;
+    email?: string;
+    website?: string;
+    googleMapsUrl?: string;
+    googlePlacesNeedsKey?: boolean;
+    source?: string;
+  } | null;
+  riskAnalysis: {
+    score: number;
+    grade: ClientCreditGrade;
+    level: ClientRiskLevel;
+    summaryText: string;
+    recommendedLimitEur: number;
+    recommendedPaymentDays: number;
+    internalInvoicesCount: number;
+    internalRevenueEur: number;
+    factors: ClientRiskFactor[];
+  };
+  sources: ClientSourceStatus[];
+  summary: ClientVerificationSummary;
 }
 
 export interface TmsWorkspacePayload {
@@ -763,4 +1122,81 @@ export function subscribeTmsEvents(
     es.removeEventListener('tms-update', handleUpdate);
     es.close();
   };
+}
+
+export async function apiVerifyClient(
+  authToken: string,
+  tenantId: string,
+  payload: {
+    clientId?: string;
+    name: string;
+    vatCode: string;
+    countryCode?: string;
+    justSearchName?: string;
+    courtFilter?: string;
+    forceRefresh?: boolean;
+    skipJustRo?: boolean;
+    anafOnly?: boolean;
+  }
+): Promise<{
+  ok: boolean;
+  report?: ClientVerificationReport;
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/clients/verify', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiGetCachedClientVerification(
+  authToken: string,
+  tenantId: string,
+  key: string
+): Promise<{ ok: boolean; report?: ClientVerificationReport | null; error?: string }> {
+  const res = await fetch(
+    `/api/tms/clients/verify?tenantId=${encodeURIComponent(tenantId)}&key=${encodeURIComponent(key)}`,
+    { headers: { Authorization: `Bearer ${authToken}` } }
+  );
+  return res.json();
+}
+
+export async function apiImportOnrcCsv(
+  authToken: string,
+  tenantId: string,
+  csvText: string
+): Promise<{
+  ok: boolean;
+  importedCuis?: number;
+  totalCachedCuis?: number;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/clients/import-onrc-csv', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, csvText }),
+  });
+  return res.json();
+}
+
+export async function apiSyncOnrcOpenData(
+  authToken: string,
+  tenantId: string,
+  force = false
+): Promise<{
+  ok: boolean;
+  started?: boolean;
+  skipped?: boolean;
+  onrcSync?: NonNullable<IntegrationStatusPayload['clientIntel']>['onrcSync'];
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/clients/sync-onrc', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, force }),
+  });
+  return res.json();
 }

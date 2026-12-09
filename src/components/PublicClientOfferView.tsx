@@ -248,7 +248,7 @@ export const PublicClientOfferView: React.FC<PublicClientOfferViewProps> = ({
                       required
                       value={clientName}
                       onChange={(e) => setClientName(e.target.value)}
-                      placeholder="Ex: Agrana Fresh Europe GmbH"
+                      placeholder=""
                       className="w-full bg-black/40 border border-white/15 rounded-xl px-3.5 py-2.5 text-white"
                     />
                   </div>
@@ -261,7 +261,7 @@ export const PublicClientOfferView: React.FC<PublicClientOfferViewProps> = ({
                       required
                       value={clientContact}
                       onChange={(e) => setClientContact(e.target.value)}
-                      placeholder="logistics@companie.eu / +43..."
+                      placeholder=""
                       className="w-full bg-black/40 border border-white/15 rounded-xl px-3.5 py-2.5 text-white"
                     />
                   </div>
@@ -273,14 +273,14 @@ export const PublicClientOfferView: React.FC<PublicClientOfferViewProps> = ({
                     required
                     value={routeFrom}
                     onChange={setRouteFrom}
-                    placeholder="Oraș sau adresă încărcare..."
+                    placeholder=""
                   />
                   <GoogleMapsAddressInput
                     label="Loc Descărcare"
                     required
                     value={routeTo}
                     onChange={setRouteTo}
-                    placeholder="Oraș sau adresă descărcare..."
+                    placeholder=""
                   />
                 </div>
 
@@ -375,7 +375,7 @@ export const PublicClientOfferView: React.FC<PublicClientOfferViewProps> = ({
                     className="tahoe-btn-primary px-6 py-3 rounded-full text-xs font-extrabold flex items-center gap-2 cursor-pointer disabled:opacity-50"
                   >
                     <Send className="w-4 h-4" />
-                    <span>{submitting ? 'Se transmite...' : 'Trimite Propunerea către Dispecerat'}</span>
+                    <span>{submitting ? 'Se transmite...' : 'Trimite propunerea'}</span>
                   </button>
                 </div>
               </form>

@@ -14,6 +14,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { BtsLdmRulerIcon } from './BlueTransIcons';
+import { FloatingToast } from './FloatingToast';
 import {
   CargoOrder,
   SmartGroupageMatch,
@@ -434,17 +435,7 @@ export const SmartGroupageView: React.FC<SmartGroupageViewProps> = ({
         </button>
       </div>
 
-      {toast && (
-        <div className="tahoe-glass-elevated border-[#30D158]/40 text-white px-4 py-3 rounded-full text-xs sm:text-sm flex items-center justify-between gap-3">
-          <span>{toast}</span>
-          <button
-            onClick={() => setToast(null)}
-            className="px-3 py-1 rounded-full bg-white/10 text-xs text-[#64D2FF] font-semibold shrink-0 cursor-pointer"
-          >
-            OK
-          </button>
-        </div>
-      )}
+      <FloatingToast message={toast} onClose={() => setToast(null)} />
 
       {/* SECTION 1: 8-CRITERIA MULTI-VARIANT COMPARATOR */}
       <div className="tahoe-glass rounded-[24px] sm:rounded-[28px] p-3.5 sm:p-6 space-y-3 sm:space-y-4">

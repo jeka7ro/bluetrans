@@ -5,7 +5,7 @@ import {
   X,
 } from 'lucide-react';
 import { BnrCurrencyPanel } from './BnrCurrencyPanel';
-import { useBnrRates } from '../utils/ecbRates';
+import { useBnrRates, useUserBnrCurrencies } from '../utils/ecbRates';
 import {
   BtsCommsIcon,
   BtsCorridorNavIcon,
@@ -48,6 +48,9 @@ export const HeaderDynamicIsland: React.FC<HeaderDynamicIslandProps> = ({
     useState<HeaderNotificationItem | null>(null);
   const [autoExpanded, setAutoExpanded] = useState(false);
   const bnr = useBnrRates();
+  const { currencies: userBnrCurrencies } = useUserBnrCurrencies();
+  const peekCode = userBnrCurrencies.includes('EUR') ? 'EUR' : userBnrCurrencies[0] || 'EUR';
+  const peekRateItem = bnr.rates[peekCode] || bnr.rates.EUR;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const knownUnreadIdsRef = useRef<Set<string> | null>(null);
@@ -248,8 +251,8 @@ export const HeaderDynamicIsland: React.FC<HeaderDynamicIslandProps> = ({
                 <span className="tps-di-text truncate max-w-[260px]">
                   Azi: {summary.todayTripsCount}{' '}
                   {summary.todayTripsCount === 1 ? 'cursă' : 'curse'} ·{' '}
-                  {summary.todayLdmSum.toFixed(1)} LDM · EUR{' '}
-                  {bnr.rates.EUR.rate.toFixed(4)}
+                  {summary.todayLdmSum.toFixed(1)} LDM · {peekCode}{' '}
+                  {(peekRateItem?.rate ?? 0).toFixed(4)}
                 </span>
               </span>
             ) : (

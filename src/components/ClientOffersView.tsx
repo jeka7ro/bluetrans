@@ -387,8 +387,8 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
           className="tahoe-btn-primary px-3 sm:px-4 py-2 sm:py-2.5 rounded-full text-[11px] sm:text-xs flex items-center justify-center gap-1.5 sm:gap-2 shrink-0 cursor-pointer"
         >
           <BtsPriorityTargetIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-          <span className="sm:hidden">+ Ofertă client</span>
-          <span className="hidden sm:inline">Simulează Ofertă Nouă de la Client</span>
+          <span className="sm:hidden">+ Ofertă</span>
+          <span className="hidden sm:inline">+ Ofertă client</span>
         </button>
       </div>
 
@@ -747,7 +747,7 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
                   className="flex-1 py-2.5 px-3.5 rounded-full bg-[#0A84FF]/20 hover:bg-[#0A84FF]/30 border border-[#0A84FF]/45 text-[#64D2FF] font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
                 >
                   <Link2 className="w-4 h-4 shrink-0" />
-                  <span>{isCreatingLink ? 'Se generează link...' : 'Generează Link Public (/ofertare)'}</span>
+                  <span>{isCreatingLink ? 'Se generează...' : 'Generează link'}</span>
                 </button>
                 {effectivePublicUrl && (
                   <a
@@ -774,7 +774,7 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
                 className="w-full py-2.5 px-4 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-white/90 font-semibold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
               >
                 <BtsPriorityTargetIcon className="w-3.5 h-3.5 text-[#FF9F0A]" />
-                <span>Simulează Formular Client Intern</span>
+                <span>Simulează formular</span>
               </button>
 
               <p className="text-[#64D2FF]/90 text-xs">
@@ -904,14 +904,14 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
                   required
                   value={routeFrom}
                   onChange={setRouteFrom}
-                  placeholder="Ex: Viena, IZ NÖ-Süd..."
+                  placeholder=""
                 />
                 <GoogleMapsAddressInput
                   label="Descărcare"
                   required
                   value={routeTo}
                   onChange={setRouteTo}
-                  placeholder="Ex: Köln, Am Eifeltor 5..."
+                  placeholder=""
                 />
               </div>
 

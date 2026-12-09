@@ -175,7 +175,7 @@ export function SpreadsheetImportModal<T extends Record<string, any>>({
                 ) : (
                   <Upload className="w-3.5 h-3.5" />
                 )}
-                <span>{spreadsheet ? 'Încarcă alt fișier (.xlsx / .csv)' : 'Alege fișier .xlsx / .csv'}</span>
+                <span>{spreadsheet ? 'Alt fișier' : 'Alege fișier'}</span>
               </button>
 
               <button

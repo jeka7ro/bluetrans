@@ -813,23 +813,14 @@ export function getPlanningCardLifecycle(
   const weekMeta = getPlanningWeekMeta(weekOffset, zdtNow);
   const dayMeta =
     weekMeta.days[Math.min(6, Math.max(0, card.dayIndex))] || weekMeta.days[0];
-  const isoDate = card.isoDate || dayMeta.isoDate;
+  const isoDate: string =
+    dayMeta.isoDate || card.isoDate || zdtNow.toPlainDate().toString();
   const orderNum = getPlanningOrderNumber(card.hourSlot);
   const shortTimeBadge = `${dayMeta.short} · #${orderNum}`;
   const scheduleFullLabel = `${dayMeta.label} (${dayMeta.date}) · Ordinea #${orderNum}`;
 
-  if (card.completed) {
-    return {
-      lifecycle: 'past',
-      badgeLabel: 'Trecută',
-      shortTimeBadge,
-      scheduleFullLabel,
-      isoDate,
-      isAbsorbedInLiveCorridor: false,
-      progressRatio: 1,
-    };
-  }
-
+  // Dates strictly in the future (`isoDate > RO today`) MUST NEVER appear as `Trecută` / past,
+  // even if a demo seed or shifted week carried an old `completed: true` flag.
   const todayIso = zdtNow.toPlainDate().toString();
   const dateCmp = Temporal.PlainDate.compare(
     Temporal.PlainDate.from(isoDate),
@@ -844,6 +835,18 @@ export function getPlanningCardLifecycle(
       isoDate,
       isAbsorbedInLiveCorridor: false,
       progressRatio: 0,
+    };
+  }
+
+  if (card.completed) {
+    return {
+      lifecycle: 'past',
+      badgeLabel: 'Trecută',
+      shortTimeBadge,
+      scheduleFullLabel,
+      isoDate,
+      isAbsorbedInLiveCorridor: false,
+      progressRatio: 1,
     };
   }
 

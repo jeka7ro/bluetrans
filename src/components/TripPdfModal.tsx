@@ -154,10 +154,11 @@ export const TripPdfModal: React.FC<TripPdfModalProps> = ({
               type="button"
               data-testid="trip-pdf-print-btn"
               onClick={() => window.print()}
-              className="tahoe-btn-primary px-4 py-2 rounded-full text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+              title="Printează / Export PDF"
+              aria-label="Printează / Export PDF"
+              className="tahoe-btn-primary w-9 h-9 rounded-full text-white flex items-center justify-center cursor-pointer transition"
             >
-              <Printer className="w-3.5 h-3.5 shrink-0" />
-              <span>Printează / Export PDF</span>
+              <Printer className="w-4 h-4 shrink-0" />
             </button>
             <button
               type="button"

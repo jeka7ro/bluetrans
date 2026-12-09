@@ -483,7 +483,7 @@ export const DriverAssignedTripModal: React.FC<DriverAssignedTripModalProps> = (
             className="px-4 py-2 rounded-full bg-[#0A84FF]/15 hover:bg-[#0A84FF]/25 border border-[#0A84FF]/40 text-[#64D2FF] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>Vezi / Printează CMR</span>
+            <span>Deschide CMR</span>
           </button>
 
           {onQuickAddExpenseForTrip && (
@@ -496,7 +496,7 @@ export const DriverAssignedTripModal: React.FC<DriverAssignedTripModalProps> = (
               className="px-4 py-2 rounded-full bg-[#FF9F0A]/15 hover:bg-[#FF9F0A]/25 border border-[#FF9F0A]/40 text-[#FF9F0A] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
               <Receipt className="w-3.5 h-3.5" />
-              <span>Atașează Bon / Cheltuială Cursă</span>
+              <span>Atașează bon</span>
             </button>
           )}
         </div>

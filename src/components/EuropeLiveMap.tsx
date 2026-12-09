@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { EuroRoPlate } from './EuroRoPlate';
 import L from 'leaflet';
@@ -47,6 +47,19 @@ import {
   resolveHgvVehicleProfile,
 } from '../utils/googleMapsLinks';
 
+const EUROPE_MAX_BOUNDS: L.LatLngBoundsExpression = [
+  [31.0, -14.5],
+  [71.5, 40.5],
+];
+const EUROPE_FALLBACK_BOUNDS: L.LatLngBoundsExpression = [
+  [41.5, 2.0],
+  [58.5, 28.0],
+];
+const GLOBE_MAX_BOUNDS: L.LatLngBoundsExpression = [
+  [-85, -360],
+  [85, 360],
+];
+
 export { CORRIDOR_ROUTES };
 export type { RouteDefinition };
 
@@ -71,6 +84,7 @@ interface EuropeLiveMapProps {
   hideRouteDetailsBelow?: boolean;
   embeddedInCard?: boolean;
   cleanCompactHud?: boolean;
+  circuitOnly?: boolean;
   tempSensorTrailerPlate?: string;
 }
 
@@ -157,6 +171,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
   hideRouteDetailsBelow = false,
   embeddedInCard = false,
   cleanCompactHud = false,
+  circuitOnly = false,
   tempSensorTrailerPlate = 'BH 67 STS',
 }) => {
   const mapHostWrapperRef = useRef<HTMLDivElement | null>(null);
@@ -165,6 +180,11 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
   const weatherLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const weatherCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const userInteractedRef = useRef<boolean>(false);
+  const programmaticFitRef = useRef<boolean>(false);
+  const programmaticTimerRef = useRef<number | null>(null);
+  const lastFittedSignatureRef = useRef<string>('');
+  const lastOsrmFittedSignatureRef = useRef<string>('');
 
   const [internalScope, setInternalScope] = useState<'active' | 'past'>('active');
   const effectiveScope = tripScopeFilter ?? internalScope;
@@ -209,6 +229,45 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
   );
   const [selectedTrackerId, setSelectedTrackerId] = useState<string>(firstItemId);
   const [isFullScreen, setIsFullScreen] = useState<boolean>(false);
+
+  const scopeKeySignature = useMemo(
+    () =>
+      `${isFullScreen ? 'FS' : 'IN'}|${isSingle ? '1' : 'M'}|${effectiveScope}|${
+        singleTripItem?.mapId || ''
+      }|${singleTripItem?.routeSummaryText || ''}|${currentScopeItems
+        .map((it) => {
+          const pts = it.routeDef.coordinates;
+          const p0 = pts[0] ? `${pts[0][0].toFixed(2)},${pts[0][1].toFixed(2)}` : '';
+          const pN = pts[pts.length - 1]
+            ? `${pts[pts.length - 1][0].toFixed(2)},${pts[pts.length - 1][1].toFixed(2)}`
+            : '';
+          return `${it.mapId}:${it.routeSummaryText}:${p0}->${pN}`;
+        })
+        .join(',')}`,
+    [
+      isFullScreen,
+      isSingle,
+      effectiveScope,
+      singleTripItem?.mapId,
+      singleTripItem?.routeSummaryText,
+      currentScopeItems,
+    ]
+  );
+
+  const runProgrammaticFit = useCallback((fitFn: () => void) => {
+    programmaticFitRef.current = true;
+    if (programmaticTimerRef.current !== null) {
+      window.clearTimeout(programmaticTimerRef.current);
+    }
+    try {
+      fitFn();
+    } finally {
+      programmaticTimerRef.current = window.setTimeout(() => {
+        programmaticFitRef.current = false;
+        programmaticTimerRef.current = null;
+      }, 150);
+    }
+  }, []);
   const [showWeatherRadar, setShowWeatherRadar] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('bluetrans_map_weather_on_v1');
@@ -226,6 +285,8 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
     }
   });
   const [solarTick, setSolarTick] = useState<number>(0);
+  const effectiveWeatherOn = showWeatherRadar && (!circuitOnly || isFullScreen);
+  const effectiveDayNightOn = showDayNight && (!circuitOnly || isFullScreen);
 
   useEffect(() => {
     try {
@@ -337,18 +398,83 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
     Record<string, [number, number][]>
   >(osrmRoadGeometryCache);
 
-  // Sync selection & map bounds when scope ('active' <-> 'past') or singleTripItem changes
+  const getEuropeFitOptions = useCallback(
+    (animate = false): L.FitBoundsOptions => {
+      const containerW = mapContainerRef.current?.clientWidth || 960;
+      const compactMobile = containerW < 640;
+      const hasLeftWeatherHud =
+        !isFullScreen &&
+        !cleanCompactHud &&
+        effectiveWeatherOn &&
+        !weatherHudCollapsed &&
+        containerW >= 780;
+      const padTL: [number, number] = isFullScreen
+        ? compactMobile
+          ? [22, 62]
+          : [hasLeftWeatherHud ? 210 : 72, 74]
+        : [hasLeftWeatherHud ? 196 : 28, 46];
+      const padBR: [number, number] = isFullScreen
+        ? compactMobile
+          ? [22, 36]
+          : [72, 54]
+        : [28, 36];
+      return {
+        paddingTopLeft: padTL,
+        paddingBottomRight: padBR,
+        maxZoom: isSingle ? 9 : 6.75,
+        animate,
+      };
+    },
+    [isFullScreen, cleanCompactHud, effectiveWeatherOn, weatherHudCollapsed, isSingle]
+  );
+
+  const lockMapToEuropeViewport = useCallback((map: L.Map) => {
+    const compact = (mapContainerRef.current?.clientWidth || 960) < 640;
+    map.setMinZoom(compact ? 3.5 : 3.75);
+    map.setMaxBounds(EUROPE_MAX_BOUNDS);
+  }, []);
+
+  const collectRouteBoundsPoints = useCallback(
+    (items: MapTripItem[]): [number, number][] =>
+      items.flatMap((it) => {
+        const road = roadGeometries[it.mapId] || it.routeDef.coordinates || [];
+        const loc = it.trailer?.currentLocation;
+        if (
+          loc &&
+          Number.isFinite(loc.lat) &&
+          Number.isFinite(loc.lng) &&
+          Math.abs(loc.lat) <= 90 &&
+          Math.abs(loc.lng) <= 180
+        ) {
+          return [...road, [loc.lat, loc.lng] as [number, number]];
+        }
+        return road;
+      }),
+    [roadGeometries]
+  );
+
+  // Sync selection & map bounds when scope ('active' <-> 'past') or route target genuinely changes
   useEffect(() => {
+    const scopeChanged = lastFittedSignatureRef.current !== scopeKeySignature;
+    if (scopeChanged) {
+      userInteractedRef.current = false;
+      lastFittedSignatureRef.current = scopeKeySignature;
+      lastOsrmFittedSignatureRef.current = '';
+    }
+
     if (isSingle) {
       const target = currentScopeItems[0];
       if (!target) return;
       setFocusedMapId(target.mapId);
       setSelectedTrackerId(target.mapId);
       const map = mapInstanceRef.current;
-      if (map) {
-        const roadPath = roadGeometries[target.mapId] || target.routeDef.coordinates;
-        if (roadPath.length >= 2) {
-          map.fitBounds(L.latLngBounds(roadPath), { padding: [28, 28], animate: false });
+      if (map && scopeChanged && !userInteractedRef.current) {
+        const pts = collectRouteBoundsPoints([target]);
+        if (pts.length >= 2) {
+          lockMapToEuropeViewport(map);
+          runProgrammaticFit(() => {
+            map.fitBounds(L.latLngBounds(pts), getEuropeFitOptions(false));
+          });
         }
         const t = setTimeout(() => {
           if (mapInstanceRef.current === map && mapContainerRef.current?.isConnected) {
@@ -369,30 +495,61 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
       );
     }
     const map = mapInstanceRef.current;
-    if (map && currentScopeItems.length > 0) {
-      const allPoints = currentScopeItems.flatMap(
-        (it) => roadGeometries[it.mapId] || it.routeDef.coordinates
-      );
-      if (allPoints.length >= 2) {
-        map.fitBounds(L.latLngBounds(allPoints), {
-          padding: [28, 28],
-          animate: false,
-        });
-      }
+    if (map && scopeChanged && !userInteractedRef.current) {
+      const allPoints = collectRouteBoundsPoints(currentScopeItems);
+      lockMapToEuropeViewport(map);
+      runProgrammaticFit(() => {
+        map.fitBounds(
+          allPoints.length >= 2 ? L.latLngBounds(allPoints) : L.latLngBounds(EUROPE_FALLBACK_BOUNDS),
+          getEuropeFitOptions(false)
+        );
+      });
     }
-  }, [isSingle, effectiveScope, singleTripItem?.mapId, singleTripItem?.routeSummaryText]);
+  }, [
+    scopeKeySignature,
+    isSingle,
+    currentScopeItems,
+    runProgrammaticFit,
+    collectRouteBoundsPoints,
+    getEuropeFitOptions,
+    lockMapToEuropeViewport,
+  ]);
 
-  // Re-fit single-trip bounds once OSRM geometry arrives
+  // Re-fit bounds once when OSRM road geometry arrives for active route(s), unless user already zoomed/panned
   useEffect(() => {
-    if (!isSingle) return;
-    const target = currentScopeItems[0];
+    if (userInteractedRef.current) return;
     const map = mapInstanceRef.current;
-    if (!map || !target) return;
-    const roadPath = roadGeometries[target.mapId] || target.routeDef.coordinates;
-    if (roadPath.length >= 2) {
-      map.fitBounds(L.latLngBounds(roadPath), { padding: [28, 28] });
+    if (!map) return;
+    const itemsToFit = isSingle
+      ? currentScopeItems.slice(0, 1)
+      : focusedMapId === 'ALL'
+        ? currentScopeItems
+        : currentScopeItems.filter((it) => it.mapId === focusedMapId);
+    const hasLoadedRoad = itemsToFit.some((it) => {
+      const road = roadGeometries[it.mapId];
+      return Array.isArray(road) && road.length >= 2;
+    });
+    if (!hasLoadedRoad) return;
+    if (lastOsrmFittedSignatureRef.current === scopeKeySignature) return;
+    lastOsrmFittedSignatureRef.current = scopeKeySignature;
+    const pts = collectRouteBoundsPoints(itemsToFit);
+    if (pts.length >= 2) {
+      lockMapToEuropeViewport(map);
+      runProgrammaticFit(() => {
+        map.fitBounds(L.latLngBounds(pts), getEuropeFitOptions(false));
+      });
     }
-  }, [isSingle, roadGeometries, currentScopeItems]);
+  }, [
+    isSingle,
+    focusedMapId,
+    roadGeometries,
+    currentScopeItems,
+    scopeKeySignature,
+    runProgrammaticFit,
+    collectRouteBoundsPoints,
+    getEuropeFitOptions,
+    lockMapToEuropeViewport,
+  ]);
 
   useEffect(() => {
     if (isFullScreen) {
@@ -425,10 +582,12 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
   }, [isFullScreen]);
 
   const handleZoomIn = () => {
+    userInteractedRef.current = true;
     mapInstanceRef.current?.zoomIn(1);
   };
 
   const handleZoomOut = () => {
+    userInteractedRef.current = true;
     mapInstanceRef.current?.zoomOut(1);
   };
 
@@ -503,17 +662,17 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
       mapInstanceRef.current = null;
     }
 
+    const compactInitial = (mapContainerRef.current?.clientWidth || 960) < 640;
     const map = L.map(mapContainerRef.current, {
-      center: [50.2, 12.8],
+      center: [49.8, 13.8],
       zoom: 5,
-      minZoom: 2,
+      zoomSnap: 0.25,
+      zoomDelta: 0.5,
+      minZoom: compactInitial ? 3.5 : 3.75,
       maxZoom: 15,
-      worldCopyJump: true,
-      maxBounds: [
-        [-85, -360],
-        [85, 360],
-      ],
-      maxBoundsViscosity: 0.85,
+      worldCopyJump: false,
+      maxBounds: EUROPE_MAX_BOUNDS,
+      maxBoundsViscosity: 0.9,
       zoomControl: false,
       scrollWheelZoom: isFullScreen,
       doubleClickZoom: isFullScreen,
@@ -553,6 +712,12 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
       });
     };
     map.on('zoomend moveend', syncViewportZoom);
+    const markUserMapInteraction = () => {
+      if (!programmaticFitRef.current) {
+        userInteractedRef.current = true;
+      }
+    };
+    map.on('zoomstart dragstart', markUserMapInteraction);
 
     const targetItem = isSingle
       ? currentScopeItems[0]
@@ -561,59 +726,28 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
         : undefined;
 
     const fitCurrentScopeBounds = () => {
-      const containerW = mapContainerRef.current?.clientWidth || 960;
-      const compactMobile = containerW < 640;
-      const padTL: [number, number] = isFullScreen
-        ? compactMobile
-          ? [22, 62]
-          : [72, 74]
-        : [24, 34];
-      const padBR: [number, number] = isFullScreen
-        ? compactMobile
-          ? [22, 36]
-          : [72, 54]
-        : [24, 24];
-
-      if (targetItem) {
-        const roadPath =
-          roadGeometries[targetItem.mapId] || targetItem.routeDef.coordinates;
-        if (roadPath.length >= 2) {
-          map.fitBounds(L.latLngBounds(roadPath), {
-            paddingTopLeft: padTL,
-            paddingBottomRight: padBR,
-            animate: false,
-          });
-        }
-      } else if (currentScopeItems.length > 0) {
-        const allPts = currentScopeItems.flatMap(
-          (it) => roadGeometries[it.mapId] || it.routeDef.coordinates
+      lockMapToEuropeViewport(map);
+      const pts = targetItem
+        ? collectRouteBoundsPoints([targetItem])
+        : collectRouteBoundsPoints(currentScopeItems);
+      runProgrammaticFit(() => {
+        map.fitBounds(
+          pts.length >= 2 ? L.latLngBounds(pts) : L.latLngBounds(EUROPE_FALLBACK_BOUNDS),
+          getEuropeFitOptions(false)
         );
-        if (allPts.length >= 2) {
-          map.fitBounds(L.latLngBounds(allPts), {
-            paddingTopLeft: padTL,
-            paddingBottomRight: padBR,
-            animate: false,
-          });
-        }
-      } else {
-        const mainBounds = L.latLngBounds([
-          [44.4, 4.2],
-          [59.5, 26.2],
-        ]);
-        map.fitBounds(mainBounds, {
-          paddingTopLeft: padTL,
-          paddingBottomRight: padBR,
-          animate: false,
-        });
-      }
+      });
     };
 
+    userInteractedRef.current = false;
+    lastFittedSignatureRef.current = scopeKeySignature;
     fitCurrentScopeBounds();
 
     const initTimer = setTimeout(() => {
       if (!mapInstanceRef.current || !mapContainerRef.current?.isConnected) return;
       map.invalidateSize({ animate: false });
-      fitCurrentScopeBounds();
+      if (!userInteractedRef.current) {
+        fitCurrentScopeBounds();
+      }
     }, 120);
 
     let lastBoxW = mapContainerRef.current?.clientWidth || 0;
@@ -625,7 +759,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
       if (rect && (Math.abs(rect.width - lastBoxW) > 180 || Math.abs(rect.height - lastBoxH) > 100)) {
         lastBoxW = rect.width;
         lastBoxH = rect.height;
-        if (map.getZoom() > 3) {
+        if (!userInteractedRef.current && map.getZoom() > 3) {
           fitCurrentScopeBounds();
         }
       }
@@ -653,18 +787,18 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
   // Real-time Astronomical Day / Night Solar Terminator Overlay across the Globe
   useEffect(() => {
     const map = mapInstanceRef.current;
-    if (!map || !showDayNight) return;
+    if (!map || !effectiveDayNightOn) return;
 
     const detachTerminator = attachSolarTerminatorOverlay(map);
     return () => {
       detachTerminator();
     };
-  }, [showDayNight, isFullScreen]);
+  }, [effectiveDayNightOn, isFullScreen]);
 
   // Real Live RainViewer Doppler Radar (10 min cache, 1 layer, ZERO request loop) + Zero-Cost Open-Meteo Canvas Wind/Precip Animation
   useEffect(() => {
     const map = mapInstanceRef.current;
-    if (!map || !showWeatherRadar) return;
+    if (!map || !effectiveWeatherOn) return;
 
     const detachRadarTiles = attachLiveRainViewerRadar(map);
     const detachWeatherCanvas =
@@ -681,7 +815,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
       detachRadarTiles();
       detachWeatherCanvas();
     };
-  }, [showWeatherRadar, isFullScreen]);
+  }, [effectiveWeatherOn, isFullScreen]);
 
   // 100% Real Live Open-Meteo Corridor Weather Pills anchored at EXACT real [lat, lng] city coordinates
   useEffect(() => {
@@ -689,7 +823,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
     const weatherGroup = weatherLayerGroupRef.current;
     if (!map || !weatherGroup) return;
 
-    if (!showWeatherRadar || !liveWeatherSnap) {
+    if (!effectiveWeatherOn || !liveWeatherSnap) {
       weatherGroup.clearLayers();
       return;
     }
@@ -1204,8 +1338,8 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
       });
     });
 
-    // 5. Smart Trailer Swap Hubs & Idle Fleet Pins ONLY in Active European overview (never in Trecute or Globe overview)
-    if (effectiveScope === 'active' && !isSingle && !isGlobeOverview) {
+    // 5. Smart Trailer Swap Hubs & Idle Fleet Pins ONLY in Active European overview (never in Trecute, Circuit-only, or Globe overview)
+    if (effectiveScope === 'active' && !isSingle && !isGlobeOverview && !circuitOnly) {
       SWAP_HUBS.forEach((hub) => {
         const swapIcon = L.divIcon({
           className: 'custom-swap-marker',
@@ -1284,6 +1418,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
     onNavigateSwap,
     isFullScreen,
     isGlobeOverview,
+    circuitOnly,
     liveFleetPositions,
   ]);
 
@@ -1292,23 +1427,25 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
     if (!map) return;
 
     if (map.getZoom() <= 3) {
-      const allPts = currentScopeItems.flatMap(
-        (it) => roadGeometries[it.mapId] || it.routeDef.coordinates
-      );
-      if (allPts.length >= 2) {
-        map.flyToBounds(L.latLngBounds(allPts), {
-          padding: [28, 28],
-          duration: 0.75,
-        });
-      } else {
-        map.flyTo([50.2, 12.8], 5, { duration: 0.75 });
-      }
+      lockMapToEuropeViewport(map);
+      const allPts = collectRouteBoundsPoints(currentScopeItems);
+      runProgrammaticFit(() => {
+        map.flyToBounds(
+          allPts.length >= 2 ? L.latLngBounds(allPts) : L.latLngBounds(EUROPE_FALLBACK_BOUNDS),
+          {
+            ...getEuropeFitOptions(true),
+            duration: 0.75,
+          } as L.FitBoundsOptions
+        );
+      });
       return;
     }
 
     if (!showDayNight) {
       setShowDayNight(true);
     }
+    map.setMinZoom(2);
+    map.setMaxBounds(GLOBE_MAX_BOUNDS);
     const isNarrowMobile = (mapContainerRef.current?.clientWidth || 960) < 640;
     map.flyTo(isNarrowMobile ? [26, -18] : [24, 5], 2, { duration: 0.75 });
   };
@@ -1317,27 +1454,30 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
     setFocusedMapId(mapId);
     const map = mapInstanceRef.current;
     if (!map) return;
+    lockMapToEuropeViewport(map);
 
     if (mapId === 'ALL') {
-      const allPts = currentScopeItems.flatMap(
-        (it) => roadGeometries[it.mapId] || it.routeDef.coordinates
-      );
-      if (allPts.length >= 2) {
-        map.flyToBounds(L.latLngBounds(allPts), {
-          padding: [24, 24],
-          duration: 0.7,
-        });
-      }
+      const allPts = collectRouteBoundsPoints(currentScopeItems);
+      runProgrammaticFit(() => {
+        map.flyToBounds(
+          allPts.length >= 2 ? L.latLngBounds(allPts) : L.latLngBounds(EUROPE_FALLBACK_BOUNDS),
+          {
+            ...getEuropeFitOptions(true),
+            duration: 0.7,
+          } as L.FitBoundsOptions
+        );
+      });
     } else {
       setSelectedTrackerId(mapId);
       const found = currentScopeItems.find((it) => it.mapId === mapId);
       if (found) {
-        const roadPath =
-          roadGeometries[found.mapId] || found.routeDef.coordinates;
+        const roadPath = collectRouteBoundsPoints([found]);
         if (roadPath.length >= 2) {
-          map.flyToBounds(L.latLngBounds(roadPath), {
-            padding: [36, 36],
-            duration: 0.75,
+          runProgrammaticFit(() => {
+            map.flyToBounds(L.latLngBounds(roadPath), {
+              ...getEuropeFitOptions(true),
+              duration: 0.75,
+            } as L.FitBoundsOptions);
           });
         }
       }
@@ -1475,7 +1615,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
   const renderEuroRoPlate = (plate: string) => <EuroRoPlate plate={plate} size="micro" />;
 
   const hudWeatherStations = useMemo(() => {
-    if (!showWeatherRadar || !liveWeatherSnap || liveWeatherSnap.stations.length === 0) {
+    if (!effectiveWeatherOn || !liveWeatherSnap || liveWeatherSnap.stations.length === 0) {
       return [];
     }
     const primaryHubOrder = [
@@ -1698,6 +1838,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
 
   const renderMapControlsBar = () => (
     <div className="absolute top-2.5 left-2 right-2 sm:left-auto sm:top-3 sm:right-3 z-[450] flex items-center justify-between sm:justify-end gap-1 min-[375px]:gap-1.5 shrink-0">
+      {(!circuitOnly || isFullScreen) && (
       <div className="tms-map-glass-pill inline-flex items-center gap-0.5 p-[2px] min-[375px]:p-[3px] rounded-full shrink-0">
         <button
           type="button"
@@ -1743,6 +1884,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
           <span className="hidden sm:inline">Vreme</span>
         </button>
       </div>
+      )}
 
       <div
         className={`tms-map-glass-pill ${
@@ -1919,7 +2061,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
                 aria-hidden="true"
                 data-testid="weather-animation-canvas"
                 className={`absolute inset-0 w-full h-full pointer-events-none z-[350] transition-opacity duration-300 ${
-                  showWeatherRadar ? 'opacity-100' : 'opacity-0'
+                  effectiveWeatherOn ? 'opacity-100' : 'opacity-0'
                 }`}
               />
               {renderMapControlsBar()}
@@ -2012,7 +2154,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
             aria-hidden="true"
             data-testid="weather-animation-canvas"
             className={`absolute inset-0 w-full h-full pointer-events-none z-[350] transition-opacity duration-300 ${
-              showWeatherRadar ? 'opacity-100' : 'opacity-0'
+              effectiveWeatherOn ? 'opacity-100' : 'opacity-0'
             }`}
           />
 

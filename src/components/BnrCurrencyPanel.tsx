@@ -1,11 +1,27 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowLeftRight, Check, ChevronDown, Copy, ExternalLink, RefreshCw } from 'lucide-react';
+import { ArrowLeftRight, Check, ChevronDown, Copy, ExternalLink, RefreshCw, RotateCcw, X } from 'lucide-react';
+import { CountrySvgFlag } from './CountryFlagBadge';
 import {
-  BNR_DISPLAY_CURRENCIES,
+  BNR_CURRENCY_NAMES,
+  BNR_PRIORITY_CURRENCIES,
   BnrCurrencyCode,
   refreshBnrRates,
   useBnrRates,
+  useUserBnrCurrencies,
 } from '../utils/ecbRates';
+
+const CURRENCY_TO_COUNTRY_SVG: Record<string, string> = {
+  PLN: 'PL',
+  HUF: 'HU',
+  CZK: 'CZ',
+  SEK: 'SE',
+  DKK: 'DK',
+  NOK: 'NO',
+  RSD: 'RS',
+  UAH: 'UA',
+  ISK: 'IS',
+  BGN: 'BG',
+};
 
 interface BnrCurrencyPanelProps {
   compact?: boolean;
@@ -29,11 +45,17 @@ function formatDelta(delta: number): string {
   return `${sign}${delta.toFixed(4)}`;
 }
 
+function formatRateDisplay(rate: number, multiplier = 1): string {
+  if (!Number.isFinite(rate)) return '0.0000';
+  return multiplier > 1 || rate < 0.05 ? rate.toFixed(6) : rate.toFixed(4);
+}
+
 export const BnrCurrencyFlag: React.FC<{
   code: BnrCurrencyCode;
   className?: string;
 }> = ({ code, className = 'w-5 h-3.5' }) => {
-  switch (code) {
+  const upper = String(code || '').trim().toUpperCase();
+  switch (upper) {
     case 'EUR':
       return (
         <svg viewBox="0 0 24 16" className={`${className} rounded-[3px] shrink-0 ring-1 ring-[var(--ui-separator-strong)]`} aria-hidden="true">
@@ -100,6 +122,25 @@ export const BnrCurrencyFlag: React.FC<{
           <circle cx="12" cy="8" r="1.8" fill="#8B5A2B" />
         </svg>
       );
+    default: {
+      const iso = CURRENCY_TO_COUNTRY_SVG[upper];
+      if (iso) {
+        return (
+          <CountrySvgFlag
+            code={iso}
+            className={`${className} rounded-[3px] shrink-0 ring-1 ring-[var(--ui-separator-strong)]`}
+          />
+        );
+      }
+      return (
+        <span
+          aria-hidden="true"
+          className={`${className} rounded-[3px] shrink-0 ring-1 ring-[var(--ui-separator-strong)] bg-[var(--ui-surface)] text-[7.5px] font-black tracking-tight flex items-center justify-center tps-di-muted`}
+        >
+          {upper.slice(0, 3)}
+        </span>
+      );
+    }
   }
 };
 
@@ -108,12 +149,41 @@ export const BnrCurrencyPanel: React.FC<BnrCurrencyPanelProps> = ({
   defaultCollapsed = false,
 }) => {
   const bnr = useBnrRates();
+  const {
+    currencies: userCurrencies,
+    saveCurrencies,
+    resetCurrencies,
+    isDefault,
+  } = useUserBnrCurrencies();
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [calcOpen, setCalcOpen] = useState(false);
   const [amountInput, setAmountInput] = useState('100');
   const [selectedCurrency, setSelectedCurrency] = useState<BnrCurrencyCode>('EUR');
   const [foreignToRon, setForeignToRon] = useState(true);
+
+  const visibleCurrencies = useMemo(() => {
+    const valid = userCurrencies.filter((c) => Boolean(bnr.rates[c]));
+    return valid.length > 0 ? valid : ['EUR'];
+  }, [userCurrencies, bnr.rates]);
+
+  const availableCurrenciesToAdd = useMemo(() => {
+    const visibleSet = new Set(visibleCurrencies);
+    return Object.keys(bnr.rates)
+      .filter((c) => !visibleSet.has(c))
+      .sort((a, b) => {
+        const ia = BNR_PRIORITY_CURRENCIES.indexOf(a);
+        const ib = BNR_PRIORITY_CURRENCIES.indexOf(b);
+        if (ia !== -1 && ib !== -1) return ia - ib;
+        if (ia !== -1) return -1;
+        if (ib !== -1) return 1;
+        return a.localeCompare(b);
+      });
+  }, [bnr.rates, visibleCurrencies]);
+
+  const effectiveCalcCurrency = visibleCurrencies.includes(selectedCurrency)
+    ? selectedCurrency
+    : visibleCurrencies[0] || 'EUR';
 
   const handleCopy = (value: string, key: string) => {
     try {
@@ -127,14 +197,31 @@ export const BnrCurrencyPanel: React.FC<BnrCurrencyPanelProps> = ({
     }, 1500);
   };
 
+  const handleAddCurrency = (code: string) => {
+    const clean = String(code || '').trim().toUpperCase();
+    if (!clean || visibleCurrencies.includes(clean)) return;
+    saveCurrencies([...visibleCurrencies, clean]);
+  };
+
+  const handleRemoveCurrency = (code: string) => {
+    if (visibleCurrencies.length <= 1) return;
+    const next = visibleCurrencies.filter((c) => c !== code);
+    if (next.length > 0) {
+      saveCurrencies(next);
+    }
+  };
+
   const convertedValue = useMemo(() => {
     const parsed = Number(amountInput.replace(',', '.'));
     const numeric = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-    const rate = bnr.rates[selectedCurrency]?.rate || 1;
+    const rate = bnr.rates[effectiveCalcCurrency]?.rate || 1;
     return foreignToRon ? numeric * rate : numeric / rate;
-  }, [amountInput, bnr.rates, foreignToRon, selectedCurrency]);
+  }, [amountInput, bnr.rates, effectiveCalcCurrency, foreignToRon]);
 
-  const eurRate = bnr.rates.EUR;
+  const primaryCode = visibleCurrencies.includes('EUR')
+    ? 'EUR'
+    : visibleCurrencies[0] || 'EUR';
+  const primaryRate = bnr.rates[primaryCode] || bnr.rates.EUR;
 
   return (
     <div
@@ -149,12 +236,12 @@ export const BnrCurrencyPanel: React.FC<BnrCurrencyPanelProps> = ({
             onClick={() => setCollapsed((v) => !v)}
             className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
           >
-            <BnrCurrencyFlag code="EUR" className="w-5 h-3.5" />
+            <BnrCurrencyFlag code={primaryCode} className="w-5 h-3.5" />
             <span className="text-[12px] font-bold tps-di-text truncate">
               Curs BNR · {formatBnrDate(bnr.date, true)}
             </span>
             <span className="text-[11px] font-extrabold tabular-nums tps-di-accent shrink-0">
-              {eurRate.rate.toFixed(4)}
+              {primaryCode} {formatRateDisplay(primaryRate.rate, primaryRate.multiplier)}
             </span>
             <ChevronDown
               className={`w-3.5 h-3.5 tps-di-muted shrink-0 transition-transform duration-200 ${collapsed ? '' : 'rotate-180'}`}
@@ -168,22 +255,37 @@ export const BnrCurrencyPanel: React.FC<BnrCurrencyPanelProps> = ({
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={() => void refreshBnrRates(true)}
-          title="Actualizează cursul BNR"
-          className="w-7 h-7 rounded-full tps-di-quick tps-di-icon-btn flex items-center justify-center cursor-pointer shrink-0 transition-colors"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${bnr.isLoading ? 'animate-spin tps-di-accent' : ''}`} />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {!collapsed && !isDefault && (
+            <button
+              type="button"
+              data-testid="bnr-reset-currencies-btn"
+              onClick={resetCurrencies}
+              title="Resetează la valutele standard (EUR, USD, GBP, CHF, MDL)"
+              aria-label="Resetează valutele standard"
+              className="w-7 h-7 rounded-full tps-di-quick tps-di-icon-btn flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void refreshBnrRates(true)}
+            title="Actualizează cursul BNR"
+            className="w-7 h-7 rounded-full tps-di-quick tps-di-icon-btn flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${bnr.isLoading ? 'animate-spin tps-di-accent' : ''}`} />
+          </button>
+        </div>
       </div>
 
       {!collapsed && (
         <>
-          {/* 5 Currencies Table */}
-          <div className="divide-y divide-[var(--ui-separator)]">
-            {BNR_DISPLAY_CURRENCIES.map((code) => {
+          {/* Dynamic Per-User Currencies List */}
+          <div className="divide-y divide-[var(--ui-separator)] max-h-[240px] overflow-y-auto overscroll-contain pr-0.5">
+            {visibleCurrencies.map((code) => {
               const item = bnr.rates[code];
+              if (!item) return null;
               const isUp = item.delta > 0;
               const isDown = item.delta < 0;
               const deltaColorClass = isUp
@@ -191,30 +293,35 @@ export const BnrCurrencyPanel: React.FC<BnrCurrencyPanelProps> = ({
                 : isDown
                   ? 'tps-di-emerald'
                   : 'tps-di-muted';
-              const copyValue = item.rate.toFixed(4);
+              const copyValue = formatRateDisplay(item.rate, item.multiplier);
               const isCopied = copiedKey === code;
+              const canRemove = visibleCurrencies.length > 1;
 
               return (
                 <div
                   key={code}
+                  data-testid={`bnr-row-${code}`}
                   className="flex items-center justify-between gap-2 py-1.5 first:pt-0.5 last:pb-0.5"
                 >
-                  <div className="flex items-center gap-2 min-w-0">
+                  <div
+                    className="flex items-center gap-2 min-w-0"
+                    title={BNR_CURRENCY_NAMES[code] || code}
+                  >
                     <BnrCurrencyFlag code={code} className="w-[22px] h-[15px]" />
                     <span className="text-[12.5px] font-bold tps-di-text tracking-tight">
                       {code}
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2.5 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0">
                     <span className="text-[13px] font-extrabold tabular-nums tps-di-text">
                       {copyValue}
                     </span>
                     <span
                       className={`w-[66px] text-right text-[11px] font-bold tabular-nums ${deltaColorClass}`}
                     >
-                      {isUp ? '▲ ' : isDown ? '▼ ' : '• '}
-                      {formatDelta(item.delta)}
+                      {isUp ? '+' : isDown ? '' : ''}
+                      {formatDelta(item.delta).replace(/^\+/, '')}
                     </span>
                     <button
                       type="button"
@@ -228,11 +335,57 @@ export const BnrCurrencyPanel: React.FC<BnrCurrencyPanelProps> = ({
                         <Copy className="w-3.5 h-3.5" />
                       )}
                     </button>
+                    <button
+                      type="button"
+                      data-testid={`bnr-remove-${code}`}
+                      disabled={!canRemove}
+                      onClick={() => handleRemoveCurrency(code)}
+                      title={
+                        canRemove
+                          ? `Șterge ${code} din listă`
+                          : 'Păstrează cel puțin o valută'
+                      }
+                      aria-label={`Șterge valuta ${code}`}
+                      className={`w-6 h-6 rounded-md flex items-center justify-center transition-colors ${
+                        canRemove
+                          ? 'tps-di-icon-btn hover:text-rose-400 cursor-pointer'
+                          : 'opacity-25 cursor-not-allowed tps-di-muted'
+                      }`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
               );
             })}
           </div>
+
+          {/* Add Currency Selector (Persisted Per User) */}
+          {availableCurrenciesToAdd.length > 0 && (
+            <div className="pt-0.5">
+              <select
+                data-testid="bnr-add-currency-select"
+                aria-label="Adaugă valută BNR"
+                value=""
+                onChange={(e) => {
+                  const chosen = e.target.value;
+                  if (chosen) handleAddCurrency(chosen);
+                }}
+                className="w-full px-2.5 py-1.5 rounded-xl border border-[var(--ui-separator)] bg-[var(--ui-surface)] text-[11.5px] font-bold tps-di-text outline-none cursor-pointer"
+              >
+                <option value="">+ Adaugă valută BNR (PLN, HUF, CZK, SEK...)</option>
+                {availableCurrenciesToAdd.map((code) => {
+                  const r = bnr.rates[code];
+                  const label = BNR_CURRENCY_NAMES[code] || code;
+                  return (
+                    <option key={code} value={code}>
+                      {code} — {label} ({formatRateDisplay(r.rate, r.multiplier)} RON)
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          )}
 
           {/* Toggle Quick Converter */}
           <button
@@ -242,7 +395,7 @@ export const BnrCurrencyPanel: React.FC<BnrCurrencyPanelProps> = ({
           >
             <span className="text-[11.5px] font-bold tps-di-accent flex items-center gap-1.5">
               <ArrowLeftRight className="w-3.5 h-3.5" />
-              Calculator Rapid RON ⇄ Valută
+              Calculator Rapid RON / Valută
             </span>
             <ChevronDown
               className={`w-3.5 h-3.5 tps-di-accent transition-transform duration-200 ${calcOpen ? 'rotate-180' : ''}`}
@@ -261,12 +414,12 @@ export const BnrCurrencyPanel: React.FC<BnrCurrencyPanelProps> = ({
                   aria-label="Sumă conversie BNR"
                 />
                 <select
-                  value={selectedCurrency}
+                  value={effectiveCalcCurrency}
                   onChange={(e) => setSelectedCurrency(e.target.value as BnrCurrencyCode)}
                   className="px-2 py-1.5 rounded-lg border border-[var(--ui-separator)] bg-[var(--ui-surface)] text-[12px] font-bold tps-di-text outline-none cursor-pointer"
                   aria-label="Monedă conversie BNR"
                 >
-                  {BNR_DISPLAY_CURRENCIES.map((c) => (
+                  {visibleCurrencies.map((c) => (
                     <option key={c} value={c}>
                       {c}
                     </option>
@@ -278,7 +431,7 @@ export const BnrCurrencyPanel: React.FC<BnrCurrencyPanelProps> = ({
                   className="px-2 py-1.5 rounded-lg tps-di-quick text-[11px] font-bold hover:opacity-85 cursor-pointer shrink-0"
                   title="Inversează sensul conversiei"
                 >
-                  {foreignToRon ? `${selectedCurrency}→RON` : `RON→${selectedCurrency}`}
+                  {foreignToRon ? `${effectiveCalcCurrency}→RON` : `RON→${effectiveCalcCurrency}`}
                 </button>
               </div>
               <div className="flex items-center justify-between gap-2 px-0.5">
@@ -291,7 +444,7 @@ export const BnrCurrencyPanel: React.FC<BnrCurrencyPanelProps> = ({
                       minimumFractionDigits: 2,
                       maximumFractionDigits: 2,
                     })}{' '}
-                    {foreignToRon ? 'RON' : selectedCurrency}
+                    {foreignToRon ? 'RON' : effectiveCalcCurrency}
                   </span>
                   <button
                     type="button"

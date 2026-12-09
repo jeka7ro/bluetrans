@@ -465,8 +465,8 @@ export function buildPlanningTripGroups(
     const weekOffset = primaryCard.weekOffset ?? 0;
     const dayIndex = primaryCard.dayIndex;
     const isoDate =
-      primaryCard.isoDate ||
       getPlanningWeekMeta(weekOffset, zdtNow).days[dayIndex]?.isoDate ||
+      primaryCard.isoDate ||
       '';
 
     const clientNames: string[] = [];

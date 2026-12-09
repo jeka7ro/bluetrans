@@ -440,7 +440,7 @@ export const TenantsManagementView: React.FC<TenantsManagementViewProps> = ({
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="ex: Carpathian Frigo Logistic SRL"
+              placeholder=""
               className="w-full min-h-[44px] sm:min-h-[38px] rounded-xl bg-white/5 border border-white/15 px-3.5 py-2 text-[16px] sm:text-xs text-white focus:outline-none"
             />
           </div>
@@ -455,7 +455,7 @@ export const TenantsManagementView: React.FC<TenantsManagementViewProps> = ({
               required
               value={vatCode}
               onChange={(e) => setVatCode(e.target.value)}
-              placeholder="ex: RO44891230"
+              placeholder=""
               className="w-full min-h-[44px] sm:min-h-[38px] rounded-xl bg-white/5 border border-white/15 px-3.5 py-2 text-[16px] sm:text-xs text-white focus:outline-none"
             />
           </div>
@@ -469,7 +469,7 @@ export const TenantsManagementView: React.FC<TenantsManagementViewProps> = ({
               type="text"
               value={city}
               onChange={(e) => setCity(e.target.value)}
-              placeholder="ex: Cluj-Napoca, RO"
+              placeholder=""
               className="w-full min-h-[44px] sm:min-h-[38px] rounded-xl bg-white/5 border border-white/15 px-3.5 py-2 text-[16px] sm:text-xs text-white focus:outline-none"
             />
           </div>
@@ -483,7 +483,7 @@ export const TenantsManagementView: React.FC<TenantsManagementViewProps> = ({
               type="text"
               value={slogan}
               onChange={(e) => setSlogan(e.target.value)}
-              placeholder="ex: European Reefer Express"
+              placeholder=""
               className="w-full min-h-[44px] sm:min-h-[38px] rounded-xl bg-white/5 border border-white/15 px-3.5 py-2 text-[16px] sm:text-xs text-white focus:outline-none"
             />
           </div>

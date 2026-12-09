@@ -1,13 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { EuroRoPlate } from './EuroRoPlate';
+import { FloatingToast } from './FloatingToast';
 import {
   Truck,
   Users,
   BarChart3,
+  ChartNoAxesCombined,
   Radio,
   ShieldCheck,
   Receipt,
-  ThermometerSnowflake,
   Plus,
   Edit3,
   Trash2,
@@ -29,10 +30,14 @@ import {
   Mail,
   Phone,
   User,
-  ArrowRight,
   Eye,
   Check,
   CheckCircle2,
+  AlertTriangle,
+  Loader2,
+  MapPin,
+  ExternalLink,
+  ChevronDown,
 } from 'lucide-react';
 import { Temporal } from 'temporal-polyfill';
 import { getRomaniaZonedNow } from '../utils/romaniaTime';
@@ -58,10 +63,15 @@ import {
   useTableSelection,
   type SortState,
 } from './ListViewControls';
-import { TrailerUnit, formatCountryBadge } from '../data/mockData';
+import { TrailerUnit } from '../data/mockData';
+import {
+  CountryFlagBadge,
+  CountrySvgFlag,
+  COUNTRY_FLAG_OPTIONS,
+  getCountryDisplayName,
+} from './CountryFlagBadge';
 import { downloadRoEFacturaXml } from '../utils/eFacturaXml';
 import { exportRowsToExcel } from '../utils/exportExcel';
-import { estimateHgvRoadKm } from '../utils/smartLogisticsEngine';
 import {
   convertEurToCurrency,
   formatCurrencyValue,
@@ -71,7 +81,10 @@ import {
   apiIssueSmartBillInvoice,
   apiResetWorkspaceToProduction,
   apiSaveIntegrationConfig,
+  apiSyncOnrcOpenData,
+  apiVerifyClient,
   buildDriverExpenseFileUrl,
+  type ClientVerificationReport,
   type DriverExpenseRecord,
   type IntegrationStatusPayload,
   type OutboxEntry,
@@ -79,17 +92,19 @@ import {
   type TenantInfo,
   type TmsWorkspacePayload,
 } from '../data/tmsSyncClient';
+import { ClientVerificationModal } from './ClientVerificationModal';
 import { DriverExpensesPanel, EXPENSE_CATEGORY_META } from './DriverExpensesPanel';
 import {
   SavedClientRecord,
+  type ClientWorkLocation,
   loadSavedClients,
   saveAllClientsToDb,
 } from './ClientDropdownSelect';
+import { GoogleMapsAddressInput } from './GoogleMapsAddressInput';
 import {
   CmrAndInvoiceModal,
   PrintableTripDocData,
 } from './CmrAndInvoiceModal';
-import { GoogleMapsAddressInput } from './GoogleMapsAddressInput';
 import {
   FLEET_VIN_DATABASE,
   FleetBoardExternalFilter,
@@ -430,6 +445,244 @@ export const INITIAL_UIT_CODES: Record<string, string> = {
   'BTS-2026-4420': 'UIT-261110-4818B',
 };
 
+function formatClientWebsiteLink(raw?: string): { href: string; label: string } | null {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+  if (/^(?:javascript|data|vbscript):/i.test(trimmed)) return null;
+  const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const u = new URL(withProto);
+    if (!['http:', 'https:'].includes(u.protocol) || !u.hostname.includes('.')) return null;
+    const cleanPath = u.pathname === '/' ? '' : u.pathname.replace(/\/$/, '');
+    return {
+      href: u.href,
+      label: `${u.hostname}${cleanPath}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function resolveClientVatStatus(cli: SavedClientRecord): {
+  status: 'da' | 'nu' | 'unknown';
+  label: string;
+  title: string;
+} {
+  const v = cli.verificationSummary;
+  if (v) {
+    if (v.vatActive === true || v.viesValid === true) {
+      return {
+        status: 'da',
+        label: 'TVA: Da',
+        title: 'Plătitor de TVA confirmat oficial (ANAF / EU VIES)',
+      };
+    }
+    if (
+      v.vatActive === false ||
+      ((cli.countryCode || 'RO').toUpperCase() !== 'RO' && v.viesValid === false)
+    ) {
+      return {
+        status: 'nu',
+        label: 'TVA: Nu',
+        title: 'Neplătitor de TVA / cod VIES nevalidat',
+      };
+    }
+    if (v.statusLabel) {
+      if (/Nepl[aă]titor TVA|VIES INVALID/i.test(v.statusLabel)) {
+        return {
+          status: 'nu',
+          label: 'TVA: Nu',
+          title: v.statusLabel,
+        };
+      }
+      if (/Pl[aă]titor TVA|VIES.*Valid/i.test(v.statusLabel)) {
+        return {
+          status: 'da',
+          label: 'TVA: Da',
+          title: v.statusLabel,
+        };
+      }
+    }
+  }
+  return {
+    status: 'unknown',
+    label: 'TVA: Neverif.',
+    title: 'Neverificat TVA încă — apasă Reactualizează pe rând pentru confirmare ANAF / VIES',
+  };
+}
+
+function resolveClientRiskPresentation(cli: SavedClientRecord): {
+  grade: string;
+  score: number;
+  riskText: string;
+  compactLimitText: string;
+  limitText: string;
+  signalText: string;
+  tone: 'emerald' | 'amber' | 'rose';
+  tooltip: string;
+} | null {
+  const s = cli.verificationSummary;
+  if (!s) return null;
+
+  const isRo = (cli.countryCode || 'RO').toUpperCase() === 'RO';
+  const tone: 'emerald' | 'amber' | 'rose' =
+    s.riskLevel === 'CRITIC' || s.riskLevel === 'RIDICAT'
+      ? 'rose'
+      : s.riskLevel === 'MODERAT'
+        ? 'amber'
+        : 'emerald';
+
+  const riskText =
+    s.riskLevel === 'CRITIC'
+      ? 'Critic'
+      : s.riskLevel === 'RIDICAT'
+        ? 'Ridicat'
+        : s.riskLevel === 'MODERAT'
+          ? 'Moderat'
+          : 'Scăzut';
+
+  const limitNum = Number(s.recommendedLimitEur ?? 0);
+  const isBlocked = Boolean(s.inactiveFiscal || s.justInsolvencyCount > 0 || s.riskLevel === 'CRITIC' || limitNum <= 0);
+  const compactLimitText = isBlocked
+    ? 'Blocaj'
+    : s.riskLevel === 'RIDICAT'
+      ? 'Avans'
+      : `${limitNum.toLocaleString('ro-RO')} €`;
+  const limitText = isBlocked
+    ? 'Fără plafon (Blocaj)'
+    : s.riskLevel === 'RIDICAT'
+      ? `Plată în avans (${limitNum.toLocaleString('ro-RO')} €)`
+      : `Plafon ${limitNum.toLocaleString('ro-RO')} €`;
+
+  let signalText = '';
+  if (s.inactiveFiscal) {
+    signalText = 'Inactiv fiscal ANAF';
+  } else if (s.justInsolvencyCount > 0) {
+    signalText = `${s.justInsolvencyCount} dosar(e) insolvență`;
+  } else if (s.justDebitorOrParatCount > 0) {
+    signalText = `${s.justDebitorOrParatCount} litigii debitor (${s.justCasesTotal} total)`;
+  } else if (isRo) {
+    signalText =
+      s.justCasesTotal > 0 ? `${s.justCasesTotal} dosare (doar creditor)` : 'Fără litigii just.ro';
+  } else if (s.viesValid === true) {
+    signalText = 'EU VIES activ';
+  } else if (s.viesValid === false) {
+    signalText = 'EU VIES inactiv';
+  } else {
+    signalText = `Registru oficial ${cli.countryCode || 'UE'}`;
+  }
+
+  return {
+    grade: s.ratingGrade,
+    score: s.riskScore,
+    riskText,
+    compactLimitText,
+    limitText,
+    signalText,
+    tone,
+    tooltip: `${s.ratingGrade} (${s.riskScore}/100) · Risc ${riskText.toLowerCase()} · ${limitText} · ${signalText} — Click pentru analiză`,
+  };
+}
+
+function extractClientEnrichmentFromReport(rep: ClientVerificationReport) {
+  const resolvedName =
+    rep.anafGeneral?.denumire ||
+    rep.vies?.name ||
+    rep.euRegistry?.legalName ||
+    rep.gleif?.legalName ||
+    '';
+  const rawResolvedAddress =
+    rep.anafGeneral?.adresaCompleta ||
+    rep.anafGeneral?.sediuSocialAdresa ||
+    rep.euRegistry?.address ||
+    rep.vies?.address ||
+    rep.gleif?.fullAddress ||
+    '';
+  const resolvedAddress = rawResolvedAddress
+    .replace(/\s*\n+\s*/g, ', ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const resolvedReg =
+    rep.anafGeneral?.nrRegCom ||
+    rep.euRegistry?.regNumber ||
+    rep.summary?.regCom ||
+    rep.gleif?.registeredAs ||
+    '';
+  const resolvedCaen =
+    rep.anafGeneral?.codCaen ||
+    rep.euRegistry?.caenCode ||
+    rep.summary?.caenCode ||
+    '';
+  const resolvedCaenDesc = rep.euRegistry?.caenDesc || rep.summary?.caenDesc || '';
+  const resolvedAdminsArr = (rep.administrators || [])
+    .map((a) => a.name)
+    .filter(Boolean);
+  const resolvedAdminsStr = resolvedAdminsArr.join(', ');
+  const resolvedPhone = String(
+    rep.contactInfo?.phone || rep.anafGeneral?.telefon || rep.euRegistry?.phone || ''
+  ).trim();
+  const resolvedEmail = String(
+    rep.contactInfo?.email || rep.euRegistry?.email || ''
+  ).trim();
+  const resolvedWebsite = String(
+    rep.contactInfo?.website || rep.euRegistry?.website || ''
+  ).trim();
+  return {
+    resolvedName,
+    resolvedAddress,
+    resolvedReg,
+    resolvedCaen,
+    resolvedCaenDesc,
+    resolvedAdminsArr,
+    resolvedAdminsStr,
+    resolvedPhone,
+    resolvedEmail,
+    resolvedWebsite,
+  };
+}
+
+function mergeVerificationReportIntoClient(
+  client: SavedClientRecord,
+  rep: ClientVerificationReport
+): SavedClientRecord {
+  const {
+    resolvedName,
+    resolvedAddress,
+    resolvedReg,
+    resolvedCaen,
+    resolvedCaenDesc,
+    resolvedAdminsArr,
+    resolvedAdminsStr,
+    resolvedPhone,
+    resolvedEmail,
+    resolvedWebsite,
+  } = extractClientEnrichmentFromReport(rep);
+  const nextAdmins =
+    resolvedAdminsArr.length > 0 ? resolvedAdminsArr : client.administrators;
+  const existingContact = (client.contactPerson || client.administrator || '').trim();
+  const unifiedContact = existingContact || resolvedAdminsStr;
+  return {
+    ...client,
+    name: client.name?.trim() ? client.name : resolvedName || client.name,
+    regCom: resolvedReg || client.regCom || '',
+    caenCode: resolvedCaen || client.caenCode || '',
+    cargoCategory:
+      (!client.cargoCategory?.trim() || client.cargoCategory.startsWith('CAEN ')) &&
+      resolvedCaen
+        ? `CAEN ${resolvedCaen}${resolvedCaenDesc ? ` · ${resolvedCaenDesc}` : ''}`
+        : client.cargoCategory,
+    address: resolvedAddress || client.address || '',
+    phone: client.phone?.trim() ? client.phone : resolvedPhone,
+    email: client.email?.trim() ? client.email : resolvedEmail,
+    website: client.website?.trim() ? client.website : resolvedWebsite,
+    administrators: nextAdmins,
+    contactPerson: unifiedContact,
+    administrator: unifiedContact,
+    paymentTermDays: client.paymentTermDays ?? rep.summary?.recommendedPaymentDays,
+    verificationSummary: rep.summary || client.verificationSummary,
+  };
+}
+
 export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
   trailers,
   subTab,
@@ -506,8 +759,16 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     anafRegCom: '',
     anafCompanyAddress: '',
     anafCompanyIban: '',
+    firmeApiKey: '',
+    openApiRoKey: '',
+    googleMapsApiKey: '',
+    termeneUser: '',
+    termenePass: '',
+    termeneSchemaKey: '',
+    infoCuiKey: '',
   });
   const [isSavingCfg, setIsSavingCfg] = useState(false);
+  const [apiCfgBanner, setApiCfgBanner] = useState<{ ok: boolean; text: string } | null>(null);
 
   // La refresh pe Flotă păstrăm sub-secțiunea (Flotă / Integrări API)
   useEffect(() => {
@@ -646,13 +907,19 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     loadSavedClients()
   );
   const clientsList = controlledClientsList ?? localClientsList;
+  const clientsListRef = useRef<SavedClientRecord[]>(clientsList);
+  clientsListRef.current = clientsList;
   const commitClients = (next: SavedClientRecord[], auditReason?: string) => {
     if (!controlledClientsList) setLocalClientsList(next);
     saveAllClientsToDb(next, { silent: Boolean(onClientsListChange) });
     onClientsListChange?.(next, auditReason);
   };
+  const [refreshingClientIds, setRefreshingClientIds] = useState<Record<string, boolean>>({});
+  const [refreshingClientLabel, setRefreshingClientLabel] = useState<string | null>(null);
   const [clientSearch, setClientSearch] = useState('');
   const [clientsCountryFilter, setClientsCountryFilter] = useState<string>('ALL');
+  const [countryFilterOpen, setCountryFilterOpen] = useState(false);
+  const countryFilterRef = useRef<HTMLDivElement | null>(null);
   const [clientsViewMode, setClientsViewMode] = usePersistedViewMode(
     'bluetrans_clients_view_v1',
     'list'
@@ -663,16 +930,401 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
   );
   const [clientsPage, setClientsPage] = useState(1);
   const [clientSort, setClientSort] = useState<
-    SortState<'name' | 'vat' | 'corridor' | 'ldm' | 'rate'> | null
+    SortState<'name' | 'vat' | 'contact' | 'email' | 'rate' | 'rating'> | null
   >(null);
   const [viewingClient, setViewingClient] =
     useState<SavedClientRecord | null>(null);
   const [editingClient, setEditingClient] =
     useState<SavedClientRecord | null>(null);
+  const [isAutoFillingCui, setIsAutoFillingCui] = useState(false);
+  const [cuiAutoFillStatus, setCuiAutoFillStatus] = useState<string | null>(null);
+  const lastAutoLookedVatRef = useRef<string>('');
+  const lastAutoFilledAdminRef = useRef<string>('');
+  const lastAutoFilledPhoneRef = useRef<string>('');
+  const lastAutoFilledEmailRef = useRef<string>('');
+  const lastAutoFilledWebsiteRef = useRef<string>('');
+  const cuiLookupSeqRef = useRef<number>(0);
+  const editingClientOpenRef = useRef<boolean>(false);
+
+  const runClientFormCuiLookup = useCallback(
+    async ({
+      clientId,
+      name,
+      vatCode,
+      countryCode,
+      isManual,
+    }: {
+      clientId?: string;
+      name: string;
+      vatCode: string;
+      countryCode: string;
+      isManual: boolean;
+    }) => {
+      if (!authToken) return;
+      const cleanVatKey = vatCode.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const cleanCc = (countryCode || 'RO').toUpperCase();
+      if (cleanVatKey) {
+        lastAutoLookedVatRef.current = `${cleanCc}:${cleanVatKey}`;
+      }
+      const seq = ++cuiLookupSeqRef.current;
+      setIsAutoFillingCui(true);
+      setCuiAutoFillStatus(null);
+      try {
+        const res = await apiVerifyClient(
+          authToken,
+          activeTenant?.id || 'blue-trans',
+          {
+            clientId,
+            name: name.trim(),
+            vatCode: vatCode.trim(),
+            countryCode: cleanCc,
+            forceRefresh: true,
+            skipJustRo: true,
+            anafOnly: !isManual,
+          }
+        );
+        if (cuiLookupSeqRef.current !== seq) return;
+        if (res.ok && res.report) {
+          const rep = res.report;
+          const resolvedCc = (rep.countryCode || cleanCc || 'RO').toUpperCase();
+          const resolvedCleanVat = (rep.vatCode || cleanVatKey)
+            .toUpperCase()
+            .replace(/[^A-Z0-9]/g, '');
+          if (resolvedCleanVat) {
+            lastAutoLookedVatRef.current = `${resolvedCc}:${resolvedCleanVat}`;
+          }
+          const {
+            resolvedName,
+            resolvedAddress,
+            resolvedReg,
+            resolvedCaen,
+            resolvedCaenDesc,
+            resolvedAdminsArr,
+            resolvedAdminsStr,
+            resolvedPhone,
+            resolvedEmail,
+            resolvedWebsite,
+          } = extractClientEnrichmentFromReport(rep);
+          const shouldNormalizeVat =
+            Boolean(resolvedName || rep.vies?.valid || rep.euRegistry) && Boolean(rep.vatCode);
+          const prevAutoAdmin = lastAutoFilledAdminRef.current;
+          const prevAutoPhone = lastAutoFilledPhoneRef.current;
+          const prevAutoEmail = lastAutoFilledEmailRef.current;
+          const prevAutoWebsite = lastAutoFilledWebsiteRef.current;
+          lastAutoFilledAdminRef.current = resolvedAdminsStr;
+          lastAutoFilledPhoneRef.current = resolvedPhone;
+          lastAutoFilledEmailRef.current = resolvedEmail;
+          lastAutoFilledWebsiteRef.current = resolvedWebsite;
+          setEditingClient((prev) =>
+            prev
+              ? {
+                ...prev,
+                name: resolvedName || prev.name,
+                countryCode: resolvedCc,
+                vatCode: shouldNormalizeVat ? rep.vatCode : prev.vatCode,
+                regCom: resolvedReg || prev.regCom || '',
+                caenCode: resolvedCaen || prev.caenCode || '',
+                cargoCategory:
+                  (!prev.cargoCategory.trim() || prev.cargoCategory.startsWith('CAEN ')) &&
+                  resolvedCaen
+                    ? `CAEN ${resolvedCaen}${resolvedCaenDesc ? ` · ${resolvedCaenDesc}` : ''}`
+                    : prev.cargoCategory,
+                address: resolvedAddress || prev.address || '',
+                phone:
+                  !prev.phone?.trim() || prev.phone === prevAutoPhone
+                    ? resolvedPhone
+                    : prev.phone,
+                email:
+                  !prev.email?.trim() || prev.email === prevAutoEmail
+                    ? resolvedEmail
+                    : prev.email,
+                website:
+                  !prev.website?.trim() || prev.website === prevAutoWebsite
+                    ? resolvedWebsite
+                    : prev.website,
+                contactPerson:
+                  (!prev.contactPerson && !prev.administrator) ||
+                  prev.contactPerson === prevAutoAdmin ||
+                  prev.administrator === prevAutoAdmin
+                    ? resolvedAdminsStr
+                    : prev.contactPerson || prev.administrator || '',
+                administrator:
+                  (!prev.contactPerson && !prev.administrator) ||
+                  prev.contactPerson === prevAutoAdmin ||
+                  prev.administrator === prevAutoAdmin
+                    ? resolvedAdminsStr
+                    : prev.administrator || prev.contactPerson || '',
+                administrators:
+                  resolvedAdminsArr.length > 0 ||
+                  (!prev.contactPerson && !prev.administrator) ||
+                  prev.contactPerson === prevAutoAdmin ||
+                  prev.administrator === prevAutoAdmin
+                    ? resolvedAdminsArr
+                    : prev.administrators,
+                paymentTermDays:
+                  prev.paymentTermDays ??
+                  rep.summary.recommendedPaymentDays,
+                verificationSummary: prev.verificationSummary
+                  ? {
+                      ...prev.verificationSummary,
+                      ...rep.summary,
+                      justCasesTotal:
+                        rep.summary.justCasesTotal ||
+                        prev.verificationSummary.justCasesTotal ||
+                        0,
+                    }
+                  : rep.summary,
+              }
+              : null
+          );
+          if (resolvedName) {
+            const roParts = [
+              rep.anafGeneral?.found ? 'ANAF' : '',
+              rep.administrators?.length ? 'ONRC data.gov.ro' : '',
+            ].filter(Boolean);
+            setCuiAutoFillStatus(
+              resolvedCc !== 'RO' && rep.euRegistry
+                ? `Preluat oficial (${rep.euRegistry.sourceLabel})`
+                : roParts.length > 0
+                  ? `Preluat automat (${roParts.join(' + ')})`
+                  : 'Preluat automat'
+            );
+          } else if (isManual) {
+            if (rep.countryCode !== 'RO' && rep.vies?.valid) {
+              setFeedback(
+                `Cod VAT ${rep.vatCode} validat în EU VIES (statul ${rep.countryCode} nu publică automat denumirea prin VIES — introdu numele firmei pentru detalii GLEIF).`
+              );
+            } else {
+              setFeedback(
+                rep.countryCode !== 'RO'
+                  ? `Codul VAT ${vatCode.trim()} nu a returnat date în EU VIES / registrele naționale.`
+                  : `CUI-ul ${vatCode.trim() || name.trim()} nu a fost găsit în Registrul ANAF.`
+              );
+            }
+          }
+        } else if (isManual) {
+          setFeedback(res.error || 'Nu am putut interoga CUI-ul.');
+        }
+      } finally {
+        if (cuiLookupSeqRef.current === seq) {
+          setIsAutoFillingCui(false);
+        }
+      }
+    },
+    [authToken, activeTenant?.id]
+  );
+
+  // Track modal open edge so Edit existing client skips auto-lookup until vatCode changes
+  useEffect(() => {
+    const isOpen = Boolean(editingClient);
+    if (isOpen && !editingClientOpenRef.current) {
+      editingClientOpenRef.current = true;
+      lastAutoFilledAdminRef.current = '';
+      lastAutoFilledPhoneRef.current = '';
+      lastAutoFilledEmailRef.current = '';
+      lastAutoFilledWebsiteRef.current = '';
+      setCuiAutoFillStatus(null);
+      const initialCc = (editingClient?.countryCode || 'RO').toUpperCase();
+      const initialCleanVat = (editingClient?.vatCode || '')
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '');
+      lastAutoLookedVatRef.current = editingClient?.name?.trim()
+        ? `${initialCc}:${initialCleanVat}`
+        : '';
+    } else if (!isOpen && editingClientOpenRef.current) {
+      editingClientOpenRef.current = false;
+      lastAutoLookedVatRef.current = '';
+      lastAutoFilledAdminRef.current = '';
+      lastAutoFilledPhoneRef.current = '';
+      lastAutoFilledEmailRef.current = '';
+      lastAutoFilledWebsiteRef.current = '';
+      cuiLookupSeqRef.current += 1;
+      setCuiAutoFillStatus(null);
+    }
+  }, [Boolean(editingClient)]);
+
+  // Auto-lookup debounced when user enters a complete CUI / EU VAT (respecting selected country + dots/spaces)
+  useEffect(() => {
+    if (!editingClient || !authToken) return;
+    const rawVat = editingClient.vatCode.trim();
+    const cleanVat = rawVat.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const selectedCc = (editingClient.countryCode || 'RO').toUpperCase();
+    const lookupKey = `${selectedCc}:${cleanVat}`;
+    if (!cleanVat || lookupKey === lastAutoLookedVatRef.current) return;
+
+    const looksCompleteRoCui = selectedCc === 'RO' && /^(?:RO)?\d{6,10}$/.test(cleanVat);
+    const looksCompleteEuVatWithCountry =
+      selectedCc !== 'RO' && /^(?:[A-Z]{2})?[A-Z0-9]{7,13}$/.test(cleanVat);
+    const looksExplicitForeignPrefix =
+      /^(?:AT[U]?\d{8}|NL\d{9}B\d{2}|DE\d{9}|HU\d{8}|SE\d{12}|[A-Z]{2}[A-Z0-9]{7,13})$/.test(
+        cleanVat
+      );
+    if (!looksCompleteRoCui && !looksCompleteEuVatWithCountry && !looksExplicitForeignPrefix) return;
+
+    const timer = window.setTimeout(() => {
+      void runClientFormCuiLookup({
+        clientId: editingClient.id,
+        name: editingClient.name,
+        vatCode: rawVat,
+        countryCode: selectedCc,
+        isManual: false,
+      });
+    }, 550);
+
+    return () => window.clearTimeout(timer);
+  }, [editingClient?.vatCode, editingClient?.countryCode, editingClient?.id, authToken, runClientFormCuiLookup]);
+  const [verifyingClientState, setVerifyingClientState] = useState<{
+    client: SavedClientRecord | null;
+    initialName?: string;
+    initialVatCode?: string;
+    initialCountryCode?: string;
+    autoVerifyOnOpen?: boolean;
+  } | null>(null);
+
+  const applyClientVerificationResult = (
+    targetClientId: string,
+    rep: ClientVerificationReport,
+    updatedWorkspace?: TmsWorkspacePayload,
+    auditReason?: string
+  ) => {
+    const matchedInWorkspace = Boolean(
+      updatedWorkspace?.clients?.some(
+        (c) => (c as { id?: string })?.id === targetClientId
+      )
+    );
+
+    if (matchedInWorkspace && updatedWorkspace) {
+      const enrichedWsClients = (
+        updatedWorkspace.clients as unknown as SavedClientRecord[]
+      ).map((c) => (c.id === targetClientId ? mergeVerificationReportIntoClient(c, rep) : c));
+      saveAllClientsToDb(enrichedWsClients, { silent: true });
+      onWorkspaceReplaced?.({
+        ...updatedWorkspace,
+        clients: enrichedWsClients as unknown as Record<string, unknown>[],
+      });
+    } else {
+      const updatedList = clientsListRef.current.map((c) =>
+        c.id === targetClientId ? mergeVerificationReportIntoClient(c, rep) : c
+      );
+      commitClients(updatedList, auditReason);
+    }
+
+    setViewingClient((prev) =>
+      prev && prev.id === targetClientId ? mergeVerificationReportIntoClient(prev, rep) : prev
+    );
+  };
+
+  const handleRefreshClientRow = async (cli: SavedClientRecord) => {
+    if (!authToken) {
+      setFeedback('Autentifică-te pentru a reactualiza datele oficiale ale clientului.');
+      return;
+    }
+    if (!cli.vatCode?.trim() && !cli.name?.trim()) {
+      setFeedback('Completează numele sau codul CUI/VAT pentru a putea reactualiza clientul.');
+      return;
+    }
+    if (refreshingClientIds[cli.id]) return;
+
+    setRefreshingClientIds((prev) => ({ ...prev, [cli.id]: true }));
+    setRefreshingClientLabel(cli.name || cli.vatCode || 'client');
+    try {
+      const res = await apiVerifyClient(
+        authToken,
+        activeTenant?.id || 'blue-trans',
+        {
+          clientId: cli.id,
+          name: cli.name,
+          vatCode: cli.vatCode,
+          countryCode: cli.countryCode,
+          forceRefresh: true,
+          skipJustRo: false,
+          anafOnly: false,
+        }
+      );
+      if (!res.ok || !res.report) {
+        setFeedback(
+          res.error || `Nu am putut reactualiza datele oficiale pentru "${cli.name}".`
+        );
+        return;
+      }
+
+      const rep = res.report;
+      applyClientVerificationResult(
+        cli.id,
+        rep,
+        res.workspace,
+        `Reactualizat oficial client: ${cli.name}`
+      );
+
+      const {
+        resolvedAdminsStr,
+        resolvedPhone,
+        resolvedEmail,
+        resolvedWebsite,
+        resolvedAddress,
+        resolvedReg,
+      } = extractClientEnrichmentFromReport(rep);
+      const isRoClient = (rep.countryCode || cli.countryCode || 'RO').toUpperCase() === 'RO';
+      const hasJustRo = Boolean(rep.justRo?.queried && !rep.justRo?.skippedForeign);
+      const updatedParts = [
+        resolvedAdminsStr ? 'Contact/Admin' : '',
+        resolvedPhone ? 'Telefon' : '',
+        resolvedEmail ? 'E-mail' : '',
+        resolvedWebsite ? 'Website' : '',
+        resolvedAddress ? 'Sediu' : '',
+        resolvedReg ? 'Reg. Com.' : '',
+        hasJustRo
+          ? `Just.ro (${rep.summary.ratingGrade})`
+          : rep.summary?.ratingGrade
+            ? `${isRoClient ? 'ANAF' : `Registru ${rep.countryCode || 'UE'}`} (${rep.summary.ratingGrade})`
+            : '',
+      ].filter(Boolean);
+      const googleHint =
+        !resolvedPhone && !resolvedEmail && rep.contactInfo?.googlePlacesNeedsKey
+          ? ' Adaugă Google Maps API Key în Flotă → Integrări API pentru telefon/website din Google Maps.'
+          : '';
+      setFeedback(
+        updatedParts.length > 0
+          ? `Date reactualizate pentru "${cli.name}": ${updatedParts.join(', ')}.${googleHint}`
+          : `Verificare oficială finalizată pentru "${cli.name}" — fără date publice suplimentare.${googleHint}`
+      );
+    } catch (err) {
+      setFeedback(
+        err instanceof Error
+          ? err.message
+          : `Eroare la reactualizarea datelor pentru "${cli.name}".`
+      );
+    } finally {
+      setRefreshingClientIds((prev) => {
+        const next = { ...prev };
+        delete next[cli.id];
+        return next;
+      });
+      setRefreshingClientLabel(null);
+    }
+  };
 
   useEffect(() => {
     setClientsPage(1);
   }, [clientSearch, clientsCountryFilter, clientsPageSize, clientSort]);
+
+  useEffect(() => {
+    if (!countryFilterOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (countryFilterRef.current && !countryFilterRef.current.contains(e.target as Node)) {
+        setCountryFilterOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCountryFilterOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [countryFilterOpen]);
 
   // 4. Invoices & Printable CMR/Invoice Modal State
   const [localInvoices, setLocalInvoices] = useState<InvoiceRecord[]>(INITIAL_INVOICES);
@@ -702,6 +1354,11 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
   const [printableDoc, setPrintableDoc] =
     useState<PrintableTripDocData | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
   const [isIssuingSmartBill, setIsIssuingSmartBill] = useState(false);
   const [smartBillResult, setSmartBillResult] = useState<{
     invoiceNo: string;
@@ -730,10 +1387,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
 
   const [showBulkEditClients, setShowBulkEditClients] = useState(false);
   const [bulkClientCountry, setBulkClientCountry] = useState('');
-  const [bulkClientRateKm, setBulkClientRateKm] = useState('');
-  const [bulkClientRateLdm, setBulkClientRateLdm] = useState('');
   const [bulkClientPayTerm, setBulkClientPayTerm] = useState('');
-  const [bulkClientTemp, setBulkClientTemp] = useState('');
   const [showBulkDeleteClients, setShowBulkDeleteClients] = useState(false);
 
   const [showBulkEditInvoices, setShowBulkEditInvoices] = useState(false);
@@ -751,21 +1405,22 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
   useEffect(() => {
     const anyModal = Boolean(
       selectedDossier ||
-        editingTechRecord ||
-        editingDriver ||
-        viewingDriver ||
-        viewingClient ||
-        editingClient ||
-        viewingInvoice ||
-        printableDoc ||
-        showBulkEditDrivers ||
-        showBulkDeleteDrivers ||
-        showBulkEditClients ||
-        showBulkDeleteClients ||
-        showBulkEditInvoices ||
-        showBulkDeleteInvoices ||
-        showProductionResetModal ||
-        Boolean(importModalEntity)
+      editingTechRecord ||
+      editingDriver ||
+      viewingDriver ||
+      viewingClient ||
+      editingClient ||
+      viewingInvoice ||
+      printableDoc ||
+      showBulkEditDrivers ||
+      showBulkDeleteDrivers ||
+      showBulkEditClients ||
+      showBulkDeleteClients ||
+      showBulkEditInvoices ||
+      showBulkDeleteInvoices ||
+      showProductionResetModal ||
+      Boolean(verifyingClientState) ||
+      Boolean(importModalEntity)
     );
     if (anyModal) {
       document.body.classList.add('modal-scroll-locked');
@@ -801,27 +1456,29 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
   useEffect(() => {
     const anyModal = Boolean(
       selectedDossier ||
-        editingTechRecord ||
-        editingDriver ||
-        viewingDriver ||
-        viewingClient ||
-        editingClient ||
-        viewingInvoice ||
-        printableDoc ||
-        showBulkEditDrivers ||
-        showBulkDeleteDrivers ||
-        showBulkEditClients ||
-        showBulkDeleteClients ||
-        showBulkEditInvoices ||
-        showBulkDeleteInvoices ||
-        showProductionResetModal ||
-        Boolean(importModalEntity)
+      editingTechRecord ||
+      editingDriver ||
+      viewingDriver ||
+      viewingClient ||
+      editingClient ||
+      viewingInvoice ||
+      printableDoc ||
+      showBulkEditDrivers ||
+      showBulkDeleteDrivers ||
+      showBulkEditClients ||
+      showBulkDeleteClients ||
+      showBulkEditInvoices ||
+      showBulkDeleteInvoices ||
+      showProductionResetModal ||
+      Boolean(verifyingClientState) ||
+      Boolean(importModalEntity)
     );
     if (!anyModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (e.defaultPrevented || document.querySelector('dialog[open]')) return;
       if (
+        verifyingClientState ||
         importModalEntity ||
         showBulkDeleteDrivers ||
         showBulkDeleteClients ||
@@ -897,6 +1554,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     showBulkDeleteInvoices,
     showProductionResetModal,
     isResettingProduction,
+    verifyingClientState,
     importModalEntity,
   ]);
 
@@ -977,16 +1635,56 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
   const handleSaveClientRecord = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingClient) return;
-    const exists = clientsList.some((c) => c.id === editingClient.id);
+    const normalizedWorkLocations: ClientWorkLocation[] = (editingClient.workLocations || [])
+      .map((wl, i) => ({
+        id: wl.id || `wl-${Date.now()}-${i}`,
+        label: wl.label.trim() || `Punct de lucru #${i + 1}`,
+        address: wl.address.trim(),
+        city: wl.city?.trim() || undefined,
+        countryCode: (wl.countryCode || editingClient.countryCode || 'RO').trim().toUpperCase(),
+        ...(wl.lat !== undefined && wl.lng !== undefined ? { lat: wl.lat, lng: wl.lng } : {}),
+      }))
+      .filter((wl) => wl.address.length > 0);
+    const rawSaveCc = (editingClient.countryCode || editingClient.vatCode.slice(0, 2) || 'RO')
+      .trim()
+      .toUpperCase();
+    const cleanSaveVatRaw = editingClient.vatCode
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '');
+    const normalizedSaveVat =
+      rawSaveCc !== 'RO' && cleanSaveVatRaw && !/^[A-Z]{2}/.test(cleanSaveVatRaw)
+        ? `${rawSaveCc}${cleanSaveVatRaw}`
+        : cleanSaveVatRaw || editingClient.vatCode.trim().toUpperCase();
+    const unifiedContactAdmin = (editingClient.contactPerson || editingClient.administrator || '').trim();
+    const parsedWebsite = formatClientWebsiteLink(editingClient.website);
+    const normalizedClient: SavedClientRecord = {
+      ...editingClient,
+      name: editingClient.name.trim(),
+      vatCode: normalizedSaveVat,
+      countryCode: rawSaveCc,
+      address: (editingClient.address || '').trim(),
+      website: parsedWebsite ? parsedWebsite.href : (editingClient.website || '').trim(),
+      contactPerson: unifiedContactAdmin,
+      administrator: unifiedContactAdmin,
+      administrators: unifiedContactAdmin
+        ? unifiedContactAdmin.split(/[;,]+/).map((s) => s.trim()).filter(Boolean)
+        : [],
+      workLocations: normalizedWorkLocations,
+      cargoCategory: editingClient.cargoCategory
+        .replace(/\s*\([+-]?\d+\s*°C\)/gi, '')
+        .trim(),
+    };
+    const exists = clientsList.some((c) => c.id === normalizedClient.id);
     const updated = exists
-      ? clientsList.map((c) => (c.id === editingClient.id ? editingClient : c))
-      : [editingClient, ...clientsList];
+      ? clientsList.map((c) => (c.id === normalizedClient.id ? normalizedClient : c))
+      : [normalizedClient, ...clientsList];
     commitClients(
       updated,
-      `${exists ? 'Actualizat' : 'Adăugat'} client: ${editingClient.name}`
+      `${exists ? 'Actualizat' : 'Adăugat'} client: ${normalizedClient.name}`
     );
     setFeedback(
-      `Clientul "${editingClient.name}" (${editingClient.vatCode}) a fost salvat în baza de date și este disponibil imediat în toate listele drop-down!`
+      `Clientul "${normalizedClient.name}" (${normalizedClient.vatCode}) a fost salvat în baza de date și este disponibil imediat în toate listele drop-down!`
     );
     setEditingClient(null);
   };
@@ -1079,12 +1777,12 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
               invoices.map((item) =>
                 item.invoiceNo === inv.invoiceNo
                   ? {
-                      ...item,
-                      status: 'Emisă',
-                      smartBillStatus: 'issued_live',
-                      smartBillSeries: liveSeries,
-                      smartBillNumber: liveNumber,
-                    }
+                    ...item,
+                    status: 'Emisă',
+                    smartBillStatus: 'issued_live',
+                    smartBillSeries: liveSeries,
+                    smartBillNumber: liveNumber,
+                  }
                   : item
               ),
               `Emisă în SmartBill ${inv.invoiceNo} (${liveSeries} ${liveNumber})`
@@ -1093,12 +1791,12 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
           setViewingInvoice((prev) =>
             prev && prev.invoiceNo === inv.invoiceNo
               ? {
-                  ...prev,
-                  status: 'Emisă',
-                  smartBillStatus: 'issued_live',
-                  smartBillSeries: liveSeries,
-                  smartBillNumber: liveNumber,
-                }
+                ...prev,
+                status: 'Emisă',
+                smartBillStatus: 'issued_live',
+                smartBillSeries: liveSeries,
+                smartBillNumber: liveNumber,
+              }
               : prev
           );
           setFeedback(
@@ -1289,9 +1987,21 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     visibleItems: visibleInvoices,
   } = paginateItems(sortedInvoices, invoicesPageSize, invoicesPage);
 
-  const clientCountries = Array.from(
-    new Set(clientsList.map((c) => c.countryCode.toUpperCase()).filter(Boolean))
-  ).sort();
+  const clientCountryCounts = new Map<string, number>();
+  for (const c of clientsList) {
+    const cc = String(c.countryCode || '').trim().toUpperCase();
+    if (cc) {
+      clientCountryCounts.set(cc, (clientCountryCounts.get(cc) || 0) + 1);
+    }
+  }
+  const clientCountries = Array.from(clientCountryCounts.keys()).sort();
+
+  const normalizeSearchStr = (raw?: string) =>
+    String(raw || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
 
   const filteredClients = clientsList.filter((c) => {
     if (
@@ -1300,16 +2010,44 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     ) {
       return false;
     }
-    if (!clientSearch.trim()) return true;
-    const q = clientSearch.toLowerCase();
-    return (
-      c.name.toLowerCase().includes(q) ||
-      c.vatCode.toLowerCase().includes(q) ||
-      c.countryCode.toLowerCase().includes(q) ||
-      c.defaultFromCity.toLowerCase().includes(q) ||
-      c.defaultToCity.toLowerCase().includes(q) ||
-      c.cargoCategory.toLowerCase().includes(q)
+    const rawQuery = normalizeSearchStr(clientSearch);
+    if (!rawQuery) return true;
+    const tokens = rawQuery.split(/\s+/).filter(Boolean);
+    const vatStatus = resolveClientVatStatus(c).label;
+    const workLocText = (c.workLocations || [])
+      .map((w) => `${w.label || ''} ${w.address || ''} ${w.city || ''} ${w.countryCode || ''}`)
+      .join(' ');
+    const hayText = normalizeSearchStr(
+      [
+        c.name,
+        c.vatCode,
+        c.countryCode,
+        getCountryDisplayName(c.countryCode),
+        c.contactPerson,
+        c.administrator,
+        (c.verificationSummary?.administratorNames || []).join(' '),
+        c.phone,
+        c.email,
+        c.website,
+        c.cargoCategory,
+        c.regCom,
+        c.caenCode,
+        c.address,
+        c.defaultFromCity,
+        c.defaultToCity,
+        workLocText,
+        vatStatus,
+        c.verificationSummary?.ratingGrade,
+      ]
+        .filter(Boolean)
+        .join(' ')
     );
+    const hayCompact = hayText.replace(/[^a-z0-9]/g, '');
+    return tokens.every((tok) => {
+      if (hayText.includes(tok)) return true;
+      const tokCompact = tok.replace(/[^a-z0-9]/g, '');
+      return Boolean(tokCompact) && hayCompact.includes(tokCompact);
+    });
   });
 
   const sortedClients = [...filteredClients].sort((a, b) => {
@@ -1325,17 +2063,32 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
           'ro'
         );
         break;
-      case 'corridor':
-        cmp = `${a.defaultFromCity} -> ${a.defaultToCity}`.localeCompare(
-          `${b.defaultFromCity} -> ${b.defaultToCity}`,
+      case 'contact':
+        cmp = (
+          a.contactPerson ||
+          a.administrator ||
+          a.verificationSummary?.administratorNames?.join(', ') ||
+          a.phone ||
+          ''
+        ).localeCompare(
+          b.contactPerson ||
+            b.administrator ||
+            b.verificationSummary?.administratorNames?.join(', ') ||
+            b.phone ||
+            '',
           'ro'
         );
         break;
-      case 'ldm':
-        cmp = a.defaultLdm - b.defaultLdm;
+      case 'email':
+        cmp = (a.email || '').localeCompare(b.email || '', 'ro');
         break;
       case 'rate':
-        cmp = (a.rateEurPerKm ?? 1.42) - (b.rateEurPerKm ?? 1.42);
+        cmp = (a.paymentTermDays ?? 30) - (b.paymentTermDays ?? 30);
+        break;
+      case 'rating':
+        cmp =
+          (a.verificationSummary?.riskScore ?? -1) -
+          (b.verificationSummary?.riskScore ?? -1);
         break;
     }
     return clientSort.dir === 'asc' ? cmp : -cmp;
@@ -1417,10 +2170,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     e.preventDefault();
     if (clientsSelection.selectedCount === 0) return;
     const selectedSet = clientsSelection.selectedIds;
-    const parsedRateKm = Number(bulkClientRateKm);
-    const parsedRateLdm = Number(bulkClientRateLdm);
     const parsedPayTerm = Number(bulkClientPayTerm);
-    const parsedTemp = Number(bulkClientTemp);
     const updated = clientsList.map((c) => {
       if (!selectedSet.has(c.id)) return c;
       return {
@@ -1428,22 +2178,10 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
         countryCode: bulkClientCountry.trim()
           ? bulkClientCountry.trim().toUpperCase()
           : c.countryCode,
-        rateEurPerKm:
-          bulkClientRateKm.trim() && Number.isFinite(parsedRateKm)
-            ? parsedRateKm
-            : c.rateEurPerKm,
-        rateEurPerLdm:
-          bulkClientRateLdm.trim() && Number.isFinite(parsedRateLdm)
-            ? parsedRateLdm
-            : c.rateEurPerLdm,
         paymentTermDays:
           bulkClientPayTerm.trim() && Number.isFinite(parsedPayTerm)
             ? parsedPayTerm
             : c.paymentTermDays,
-        defaultTemp:
-          bulkClientTemp.trim() && Number.isFinite(parsedTemp)
-            ? parsedTemp
-            : c.defaultTemp,
       };
     });
     commitClients(updated, `Editare în masă clienți (${clientsSelection.selectedCount})`);
@@ -1529,20 +2267,34 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
       columns: [
         { header: '#', value: (_, i) => i + 1, minWidth: 5, maxWidth: 8 },
         { header: 'Companie Client', value: (c) => c.name },
-        { header: 'Categorie Marfă', value: (c) => c.cargoCategory },
         { header: 'Țară', value: (c) => c.countryCode },
         { header: 'CUI / VAT', value: (c) => c.vatCode },
-        { header: 'Oraș Încărcare Implicit', value: (c) => c.defaultFromCity },
-        { header: 'Oraș Descărcare Implicit', value: (c) => c.defaultToCity },
-        { header: 'LDM Standard', value: (c) => c.defaultLdm },
-        { header: 'Tonaj Standard (t)', value: (c) => c.defaultWeightTons },
-        { header: 'Temperatură (°C)', value: (c) => c.defaultTemp },
-        { header: 'Tarif EUR/km', value: (c) => c.rateEurPerKm ?? 1.42 },
-        { header: 'Tarif EUR/LDM', value: (c) => c.rateEurPerLdm ?? 195 },
-        { header: 'Scadență (zile)', value: (c) => c.paymentTermDays ?? 30 },
-        { header: 'Persoană Contact', value: (c) => c.contactPerson || '' },
+        { header: 'Plătitor TVA', value: (c) => resolveClientVatStatus(c).label.replace(/^TVA:\s*/, '') },
+        {
+          header: 'Persoană Contact / Admin / Director',
+          value: (c) =>
+            c.contactPerson ||
+            c.administrator ||
+            (c.verificationSummary?.administratorNames || []).join(', ') ||
+            '',
+        },
         { header: 'Telefon', value: (c) => c.phone || '' },
         { header: 'Email', value: (c) => c.email || '' },
+        { header: 'Website', value: (c) => c.website || '' },
+        { header: 'Scadență (zile)', value: (c) => c.paymentTermDays ?? 30 },
+        { header: 'Nr. Reg. Com.', value: (c) => c.regCom || c.verificationSummary?.regCom || '' },
+        {
+          header: 'Rating & Risc',
+          value: (c) =>
+            c.verificationSummary
+              ? `${c.verificationSummary.ratingGrade} (${c.verificationSummary.riskScore}/100) · ${c.verificationSummary.riskLevel}`
+              : 'Neverificat',
+        },
+        {
+          header: 'Dosare just.ro',
+          value: (c) => c.verificationSummary?.justCasesTotal ?? '',
+        },
+        { header: 'Domeniu / Activitate', value: (c) => c.cargoCategory.replace(/\s*\([+-]?\d+\s*°C\)/gi, '').trim() },
       ],
     });
     setFeedback(`Export Excel generat: ${res.fileName} (${res.rowCount} clienți).`);
@@ -1588,57 +2340,67 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
           role="tablist"
           aria-label="Secțiuni flotă și integrări"
           className="tps-subtab-scroller w-full sm:w-fit grid grid-cols-2 gap-1 sm:inline-flex sm:flex-nowrap sm:items-center sm:gap-1"
-            onKeyDown={(e) => {
-              const ids: Array<'fleet' | 'integrations'> = ['fleet', 'integrations'];
-              const idx = ids.indexOf(fleetSubSection);
-              let nextIdx = -1;
-              if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') nextIdx = (idx + 1) % 2;
-              else if (e.key === 'Home') nextIdx = 0;
-              else if (e.key === 'End') nextIdx = 1;
-              if (nextIdx >= 0) {
-                e.preventDefault();
-                setFleetSubSection(ids[nextIdx]);
-                const buttons = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-                buttons[nextIdx]?.focus();
-              }
-            }}
-          >
-            {[
-              { id: 'fleet' as const, label: 'Flotă', icon: Truck },
-              { id: 'integrations' as const, label: 'Integrări API', icon: PlugZap },
-            ].map((tab) => {
-              const Icon = tab.icon;
-              const isSelected = section === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isSelected}
-                  tabIndex={isSelected ? 0 : -1}
-                  onClick={() => setFleetSubSection(tab.id)}
-                  className="tps-nav-tab-btn min-w-0 w-full sm:w-auto min-h-[36px] sm:min-h-0 sm:h-9 px-3 sm:px-4 rounded-full tahoe-btn-secondary text-[11px] sm:text-xs font-bold text-white/80 hover:text-white flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
+          onKeyDown={(e) => {
+            const ids: Array<'fleet' | 'integrations'> = ['fleet', 'integrations'];
+            const idx = ids.indexOf(fleetSubSection);
+            let nextIdx = -1;
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') nextIdx = (idx + 1) % 2;
+            else if (e.key === 'Home') nextIdx = 0;
+            else if (e.key === 'End') nextIdx = 1;
+            if (nextIdx >= 0) {
+              e.preventDefault();
+              setFleetSubSection(ids[nextIdx]);
+              const buttons = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+              buttons[nextIdx]?.focus();
+            }
+          }}
+        >
+          {[
+            { id: 'fleet' as const, label: 'Flotă', icon: Truck },
+            { id: 'integrations' as const, label: 'Integrări API', icon: PlugZap },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const isSelected = section === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                tabIndex={isSelected ? 0 : -1}
+                onClick={() => setFleetSubSection(tab.id)}
+                className="tps-nav-tab-btn min-w-0 w-full sm:w-auto min-h-[36px] sm:min-h-0 sm:h-9 px-3 sm:px-4 rounded-full tahoe-btn-secondary text-[11px] sm:text-xs font-bold text-white/80 hover:text-white flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
       )}
 
-      {feedback && (
-        <div className="bg-[#0A84FF] text-white px-4 py-2.5 rounded-full shadow-lg text-xs sm:text-sm font-semibold flex items-center justify-between gap-3">
-          <span>{feedback}</span>
-          <button
-            onClick={() => setFeedback(null)}
-            className="px-3 py-1 rounded-full text-xs font-extrabold cursor-pointer shrink-0 shadow-xs"
-            style={{ backgroundColor: '#ffffff', color: '#0369a1' }}
-          >
-            OK
-          </button>
-        </div>
-      )}
+      <FloatingToast
+        message={
+          feedback ||
+          (refreshingClientLabel
+            ? `Se actualizează datele · ${refreshingClientLabel.replace(/\.+$/, '')}...`
+            : null)
+        }
+        loading={Boolean(!feedback && refreshingClientLabel)}
+        tone={
+          feedback &&
+          /nu am putut|eroare|autentific|completează|nu a fost găsit|nu a returnat/i.test(
+            feedback
+          )
+            ? 'warning'
+            : undefined
+        }
+        durationMs={4500}
+        onClose={() => {
+          setFeedback(null);
+          setRefreshingClientLabel(null);
+        }}
+      />
 
       {/* =====================================================================
           SECTION 1: "MAȘINILE MELE" (ITP / ROV / RCA / LICENȚĂ) + VIN DECODER
@@ -1801,96 +2563,95 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 {visibleDrivers.map((drv, idx) => {
                   const selected = driversSelection.isSelected(drv.id);
                   return (
-                  <div
-                    key={drv.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setViewingDriver(drv)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setViewingDriver(drv);
-                      }
-                    }}
-                    className={`tahoe-card-inner rounded-[20px] p-4 border transition cursor-pointer flex flex-col justify-between gap-3 text-left ${
-                      selected
+                    <div
+                      key={drv.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setViewingDriver(drv)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setViewingDriver(drv);
+                        }
+                      }}
+                      className={`tahoe-card-inner rounded-[20px] p-4 border transition cursor-pointer flex flex-col justify-between gap-3 text-left ${selected
                         ? 'border-[#0A84FF] bg-[#0A84FF]/10'
                         : 'border-white/12 hover:border-[#0A84FF]/55 hover:bg-[#0A84FF]/5'
-                    }`}
-                  >
-                    <div className="space-y-2.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <BulkCheckbox
-                            checked={selected}
-                            onChange={() => driversSelection.toggleOne(drv.id)}
-                            ariaLabel={`Selectează ${drv.name}`}
-                          />
-                          <span className="px-2 py-0.5 rounded-full bg-white/10 text-white/75 text-[10.5px] font-bold tabular-nums">
-                            #{driversStartIdx + idx + 1}
-                          </span>
-                          <span className="px-2.5 py-0.5 rounded-full bg-[#30D158]/15 text-[#30D158] border border-[#30D158]/30 font-bold text-[10.5px]">
-                            {drv.availabilityStatus}
+                        }`}
+                    >
+                      <div className="space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <BulkCheckbox
+                              checked={selected}
+                              onChange={() => driversSelection.toggleOne(drv.id)}
+                              ariaLabel={`Selectează ${drv.name}`}
+                            />
+                            <span className="px-2 py-0.5 rounded-full bg-white/10 text-white/75 text-[10.5px] font-bold tabular-nums">
+                              #{driversStartIdx + idx + 1}
+                            </span>
+                            <span className="px-2.5 py-0.5 rounded-full bg-[#30D158]/15 text-[#30D158] border border-[#30D158]/30 font-bold text-[10.5px]">
+                              {drv.availabilityStatus}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingDriver({ ...drv });
+                            }}
+                            className="p-1.5 rounded-full tahoe-btn-secondary text-white/80 hover:text-white cursor-pointer shrink-0 transition"
+                            title="Editează șofer"
+                            aria-label={`Editează ${drv.name}`}
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <div>
+                          <div className="font-extrabold text-white text-sm">{drv.name}</div>
+                          <a
+                            href={`tel:${drv.phone.replace(/\s+/g, '')}`}
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1 text-[11px] text-[#30D158] hover:underline tabular-nums mt-0.5"
+                          >
+                            <Phone className="w-3 h-3" />
+                            <span>{drv.phone}</span>
+                          </a>
+                        </div>
+
+                        <div className="rounded-xl bg-white/5 px-3 py-2 border border-white/10 text-xs flex items-center justify-between gap-2">
+                          <span className="text-white/60">Ansamblu:</span>
+                          <span className="font-bold text-[#64D2FF] tabular-nums truncate">
+                            {drv.assignedAssembly}
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setEditingDriver({ ...drv });
-                          }}
-                          className="p-1.5 rounded-full tahoe-btn-secondary text-white/80 hover:text-white cursor-pointer shrink-0 transition"
-                          title="Editează șofer"
-                          aria-label={`Editează ${drv.name}`}
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
+
+                        <div className="grid grid-cols-2 gap-2 text-[11px] tabular-nums">
+                          <div className="rounded-xl bg-white/5 p-2 border border-white/10">
+                            <div className="text-white/55 text-[10px]">Permis {drv.licenseCategories}</div>
+                            <div className={`font-bold ${getDocExpiryTextClass(drv.licenseExpiry)}`}>
+                              Exp: {drv.licenseExpiry}
+                            </div>
+                          </div>
+                          <div className="rounded-xl bg-white/5 p-2 border border-white/10">
+                            <div className="text-white/55 text-[10px]">Medical / Psiho</div>
+                            <div className={`font-bold truncate ${getDocExpiryTextClass(drv.medicalPsychExpiry)}`}>
+                              {drv.medicalPsychExpiry}
+                            </div>
+                          </div>
+                        </div>
                       </div>
 
-                      <div>
-                        <div className="font-extrabold text-white text-sm">{drv.name}</div>
-                        <a
-                          href={`tel:${drv.phone.replace(/\s+/g, '')}`}
-                          onClick={(e) => e.stopPropagation()}
-                          className="inline-flex items-center gap-1 text-[11px] text-[#30D158] hover:underline tabular-nums mt-0.5"
-                        >
-                          <Phone className="w-3 h-3" />
-                          <span>{drv.phone}</span>
-                        </a>
-                      </div>
-
-                      <div className="rounded-xl bg-white/5 px-3 py-2 border border-white/10 text-xs flex items-center justify-between gap-2">
-                        <span className="text-white/60">Ansamblu:</span>
-                        <span className="font-bold text-[#64D2FF] tabular-nums truncate">
-                          {drv.assignedAssembly}
+                      <div className="pt-2 border-t border-white/10 flex items-center justify-between text-[11px] tabular-nums">
+                        <span>
+                          Azi: <strong className="text-[#FF9F0A]">{drv.remainingDailyHours}h</strong> / 9h
+                        </span>
+                        <span>
+                          Săpt.: <strong className="text-white">{drv.remainingWeeklyHours}h</strong> / 56h
                         </span>
                       </div>
-
-                      <div className="grid grid-cols-2 gap-2 text-[11px] tabular-nums">
-                        <div className="rounded-xl bg-white/5 p-2 border border-white/10">
-                          <div className="text-white/55 text-[10px]">Permis {drv.licenseCategories}</div>
-                          <div className={`font-bold ${getDocExpiryTextClass(drv.licenseExpiry)}`}>
-                            Exp: {drv.licenseExpiry}
-                          </div>
-                        </div>
-                        <div className="rounded-xl bg-white/5 p-2 border border-white/10">
-                          <div className="text-white/55 text-[10px]">Medical / Psiho</div>
-                          <div className={`font-bold truncate ${getDocExpiryTextClass(drv.medicalPsychExpiry)}`}>
-                            {drv.medicalPsychExpiry}
-                          </div>
-                        </div>
-                      </div>
                     </div>
-
-                    <div className="pt-2 border-t border-white/10 flex items-center justify-between text-[11px] tabular-nums">
-                      <span>
-                        Azi: <strong className="text-[#FF9F0A]">{drv.remainingDailyHours}h</strong> / 9h
-                      </span>
-                      <span>
-                        Săpt.: <strong className="text-white">{drv.remainingWeeklyHours}h</strong> / 56h
-                      </span>
-                    </div>
-                  </div>
                   );
                 })}
               </div>
@@ -1961,117 +2722,117 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                             ? 'Pauză 45m'
                             : 'Disponibil';
                       return (
-                      <tr
-                        key={drv.id}
-                        onClick={() => setViewingDriver(drv)}
-                        className="cursor-pointer transition hover:bg-[#0A84FF]/10"
-                        style={getTahoeRowStyle(idx, selected)}
-                      >
-                        <td className="px-1.5 text-center" style={TAHOE_CELL_BORDER_STYLE}>
-                          <BulkCheckbox
-                            checked={selected}
-                            onChange={() => driversSelection.toggleOne(drv.id)}
-                            ariaLabel={`Selectează ${drv.name}`}
-                          />
-                        </td>
-                        <td
-                          className="px-2 text-center text-white/50 font-semibold tabular-nums"
-                          style={TAHOE_CELL_BORDER_STYLE}
+                        <tr
+                          key={drv.id}
+                          onClick={() => setViewingDriver(drv)}
+                          className="cursor-pointer transition hover:bg-[#0A84FF]/10"
+                          style={getTahoeRowStyle(idx, selected)}
                         >
-                          {driversStartIdx + idx + 1}
-                        </td>
-                        <td className="px-2 max-w-[165px]" style={TAHOE_CELL_BORDER_STYLE} title={`${drv.name} · ${drv.phone}`}>
-                          <div className="font-bold text-white text-[12.5px] leading-tight truncate">
-                            {drv.name}
-                          </div>
-                          <div className="text-[10px] text-white/65 tabular-nums leading-tight">
-                            {drv.phone}
-                          </div>
-                        </td>
-                        <td
-                          className="px-2 font-bold text-[#64D2FF] tabular-nums whitespace-nowrap text-xs"
-                          style={TAHOE_CELL_BORDER_STYLE}
-                        >
-                          {drv.assignedAssembly}
-                        </td>
-                        <td
-                          className="px-2 tabular-nums whitespace-nowrap"
-                          style={TAHOE_CELL_BORDER_STYLE}
-                        >
-                          <div className="font-semibold text-white text-xs leading-tight">
-                            {shortLicense}
-                          </div>
-                          <div className={`text-[10px] font-semibold leading-tight ${getDocExpiryTextClass(drv.licenseExpiry)}`}>
-                            Exp: {drv.licenseExpiry}
-                          </div>
-                        </td>
-                        <td
-                          className="px-2 tabular-nums whitespace-nowrap"
-                          style={TAHOE_CELL_BORDER_STYLE}
-                        >
-                          <div className="font-semibold text-white text-xs leading-tight">
-                            CPI: {shortCpi}
-                          </div>
-                          <div className="text-[10px] text-white/70 leading-tight">
-                            Taho: {shortTacho}
-                          </div>
-                        </td>
-                        <td
-                          className="px-2 tabular-nums whitespace-nowrap"
-                          style={TAHOE_CELL_BORDER_STYLE}
-                          title={drv.medicalPsychExpiry}
-                        >
-                          <div className={`text-[11px] font-semibold leading-tight ${getDocExpiryTextClass(drv.medicalPsychExpiry)}`}>
-                            {shortMed}
-                          </div>
-                          <div className="text-[10px] text-white/55 leading-tight">Apt Med/Psiho</div>
-                        </td>
-                        <td
-                          className="px-2 tabular-nums whitespace-nowrap"
-                          style={TAHOE_CELL_BORDER_STYLE}
-                        >
-                          <div className="font-bold text-white text-xs leading-tight">
-                            Azi: <span className="text-[#FF9F0A]">{drv.remainingDailyHours}h</span>/9h
-                          </div>
-                          <div className="text-[10px] text-white/70 leading-tight">
-                            Săpt: <strong>{drv.remainingWeeklyHours}h</strong>/56h
-                          </div>
-                        </td>
-                        <td className="px-2 whitespace-nowrap" style={TAHOE_CELL_BORDER_STYLE}>
-                          <div className="inline-flex items-center gap-1">
-                            <span
-                              title={drv.availabilityStatus}
-                              className="px-2 py-0.5 rounded-full bg-[#30D158]/15 text-[#30D158] border border-[#30D158]/30 font-bold text-[10.5px]"
-                            >
-                              {shortStatus}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setViewingDriver(drv);
-                              }}
-                              className="p-1.5 rounded-full tahoe-btn-secondary text-white/80 hover:text-white inline-flex items-center justify-center cursor-pointer transition"
-                              title="Vezi detalii șofer"
-                              aria-label={`Detalii ${drv.name}`}
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setEditingDriver({ ...drv });
-                              }}
-                              className="p-1.5 rounded-full tahoe-btn-secondary text-white/80 hover:text-white inline-flex items-center justify-center cursor-pointer transition"
-                              title="Editează șofer"
-                              aria-label={`Editează ${drv.name}`}
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
+                          <td className="px-1.5 text-center" style={TAHOE_CELL_BORDER_STYLE}>
+                            <BulkCheckbox
+                              checked={selected}
+                              onChange={() => driversSelection.toggleOne(drv.id)}
+                              ariaLabel={`Selectează ${drv.name}`}
+                            />
+                          </td>
+                          <td
+                            className="px-2 text-center text-white/50 font-semibold tabular-nums"
+                            style={TAHOE_CELL_BORDER_STYLE}
+                          >
+                            {driversStartIdx + idx + 1}
+                          </td>
+                          <td className="px-2 max-w-[165px]" style={TAHOE_CELL_BORDER_STYLE} title={`${drv.name} · ${drv.phone}`}>
+                            <div className="font-bold text-white text-[12.5px] leading-tight truncate">
+                              {drv.name}
+                            </div>
+                            <div className="text-[10px] text-white/65 tabular-nums leading-tight">
+                              {drv.phone}
+                            </div>
+                          </td>
+                          <td
+                            className="px-2 font-bold text-[#64D2FF] tabular-nums whitespace-nowrap text-xs"
+                            style={TAHOE_CELL_BORDER_STYLE}
+                          >
+                            {drv.assignedAssembly}
+                          </td>
+                          <td
+                            className="px-2 tabular-nums whitespace-nowrap"
+                            style={TAHOE_CELL_BORDER_STYLE}
+                          >
+                            <div className="font-semibold text-white text-xs leading-tight">
+                              {shortLicense}
+                            </div>
+                            <div className={`text-[10px] font-semibold leading-tight ${getDocExpiryTextClass(drv.licenseExpiry)}`}>
+                              Exp: {drv.licenseExpiry}
+                            </div>
+                          </td>
+                          <td
+                            className="px-2 tabular-nums whitespace-nowrap"
+                            style={TAHOE_CELL_BORDER_STYLE}
+                          >
+                            <div className="font-semibold text-white text-xs leading-tight">
+                              CPI: {shortCpi}
+                            </div>
+                            <div className="text-[10px] text-white/70 leading-tight">
+                              Taho: {shortTacho}
+                            </div>
+                          </td>
+                          <td
+                            className="px-2 tabular-nums whitespace-nowrap"
+                            style={TAHOE_CELL_BORDER_STYLE}
+                            title={drv.medicalPsychExpiry}
+                          >
+                            <div className={`text-[11px] font-semibold leading-tight ${getDocExpiryTextClass(drv.medicalPsychExpiry)}`}>
+                              {shortMed}
+                            </div>
+                            <div className="text-[10px] text-white/55 leading-tight">Apt Med/Psiho</div>
+                          </td>
+                          <td
+                            className="px-2 tabular-nums whitespace-nowrap"
+                            style={TAHOE_CELL_BORDER_STYLE}
+                          >
+                            <div className="font-bold text-white text-xs leading-tight">
+                              Azi: <span className="text-[#FF9F0A]">{drv.remainingDailyHours}h</span>/9h
+                            </div>
+                            <div className="text-[10px] text-white/70 leading-tight">
+                              Săpt: <strong>{drv.remainingWeeklyHours}h</strong>/56h
+                            </div>
+                          </td>
+                          <td className="px-2 whitespace-nowrap" style={TAHOE_CELL_BORDER_STYLE}>
+                            <div className="inline-flex items-center gap-1">
+                              <span
+                                title={drv.availabilityStatus}
+                                className="px-2 py-0.5 rounded-full bg-[#30D158]/15 text-[#30D158] border border-[#30D158]/30 font-bold text-[10.5px]"
+                              >
+                                {shortStatus}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setViewingDriver(drv);
+                                }}
+                                className="p-1.5 rounded-full tahoe-btn-secondary text-white/80 hover:text-white inline-flex items-center justify-center cursor-pointer transition"
+                                title="Vezi detalii șofer"
+                                aria-label={`Detalii ${drv.name}`}
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingDriver({ ...drv });
+                                }}
+                                className="p-1.5 rounded-full tahoe-btn-secondary text-white/80 hover:text-white inline-flex items-center justify-center cursor-pointer transition"
+                                title="Editează șofer"
+                                aria-label={`Editează ${drv.name}`}
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
                       );
                     })}
                   </tbody>
@@ -2096,16 +2857,16 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
       )}
 
       {/* =====================================================================
-          SECTION 3: CLIENTS & COMMERCIAL CONTRACTS DATABASE (FULL CRUD)
+          SECTION 3: CLEAN CLIENTS DATABASE (FULL CRUD)
       ====================================================================== */}
       {section === 'clients' && (
-        <div className="tahoe-glass rounded-[24px] sm:rounded-[28px] overflow-hidden">
+        <div className="tahoe-glass rounded-[24px] sm:rounded-[28px] overflow-x-clip">
           <div className="p-3 sm:p-4 border-b border-white/10 space-y-2.5">
-            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 sm:gap-3">
-              <div className="flex items-center justify-between gap-2 w-full sm:w-auto">
-                <h2 className="text-sm font-bold text-white flex items-center gap-1.5 sm:gap-2">
+            <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2 xl:gap-3">
+              <div className="flex items-center justify-between gap-2 shrink-0">
+                <h2 className="text-sm font-bold text-white flex items-center gap-1.5 whitespace-nowrap">
                   <Building2 className="w-4 h-4 text-[#0A84FF] shrink-0" />
-                  <span>Clienți &amp; contracte ({clientsTotal})</span>
+                  <span>Bază de clienți ({clientsTotal})</span>
                 </h2>
 
                 <button
@@ -2115,19 +2876,20 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                       id: `cli-${Date.now()}`,
                       name: '',
                       countryCode: 'RO',
-                      vatCode: 'RO',
-                      defaultFromCity: 'Oradea',
-                      defaultToCity: 'Rotterdam',
-                      defaultTemp: 4,
-                      defaultLdm: 4.2,
-                      defaultWeightTons: 6.0,
-                      cargoCategory: 'Marfă Frigo Controlată (+4°C)',
-                      contactPerson: 'Responsabil Logistică',
-                      email: 'logistica@client.ro',
-                      phone: '+40 722 000 000',
-                      rateEurPerKm: 1.45,
-                      rateEurPerLdm: 195,
+                      vatCode: '',
+                      defaultFromCity: '',
+                      defaultToCity: '',
+                      defaultTemp: 0,
+                      defaultLdm: 0,
+                      defaultWeightTons: 0,
+                      cargoCategory: '',
+                      contactPerson: '',
+                      email: '',
+                      phone: '',
+                      website: '',
                       paymentTermDays: 30,
+                      address: '',
+                      workLocations: [],
                     })
                   }
                   className="sm:hidden px-3 py-1.5 rounded-full bg-[#0A84FF] hover:bg-[#0070e0] text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer shrink-0"
@@ -2137,31 +2899,133 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-                <div className="relative flex-1 min-w-[180px] sm:w-56 sm:flex-initial">
-                  <Search className="w-3.5 h-3.5 text-white/50 absolute left-3 top-1/2 -translate-y-1/2" />
+              <div className="flex flex-wrap xl:flex-nowrap items-center gap-1.5 w-full xl:w-auto xl:justify-end min-w-0">
+                <div className="relative flex-1 min-w-[190px] sm:w-56 xl:w-56 2xl:w-64 sm:flex-initial">
+                  <Search className="w-3.5 h-3.5 text-white/50 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
+                    data-testid="clients-search-input"
                     value={clientSearch}
                     onChange={(e) => setClientSearch(e.target.value)}
-                    placeholder="Caută client, CUI/VAT, rută..."
-                    className="w-full tahoe-card-inner rounded-full pl-8 pr-3.5 py-1.5 text-xs text-white border border-white/15"
+                    placeholder="Caută firmă, CUI, tel, email..."
+                    className="w-full tahoe-card-inner rounded-full pl-8 pr-7 py-1.5 text-xs text-white border border-white/15"
                   />
+                  {clientSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setClientSearch('')}
+                      aria-label="Șterge căutarea"
+                      title="Șterge căutarea"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-white/50 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
 
-                <select
-                  aria-label="Filtrează după țară"
-                  value={clientsCountryFilter}
-                  onChange={(e) => setClientsCountryFilter(e.target.value)}
-                  className="tahoe-card-inner rounded-full px-3 py-1.5 text-xs font-bold text-white border border-white/15 cursor-pointer"
-                >
-                  <option value="ALL">Toate țările ({clientsList.length})</option>
-                  {clientCountries.map((cc) => (
-                    <option key={cc} value={cc}>
-                      {cc}
-                    </option>
-                  ))}
-                </select>
+                {/* Custom Country Filter with SVG Flags (Fără emoji) */}
+                <div ref={countryFilterRef} className="relative shrink-0">
+                  <button
+                    type="button"
+                    data-testid="clients-country-filter-btn"
+                    aria-label="Filtrează după țară"
+                    aria-expanded={countryFilterOpen}
+                    aria-haspopup="listbox"
+                    onClick={() => setCountryFilterOpen((prev) => !prev)}
+                    className="tahoe-card-inner rounded-full px-3 py-1.5 text-xs font-bold text-white border border-white/15 inline-flex items-center gap-1.5 cursor-pointer hover:border-white/30 transition whitespace-nowrap"
+                  >
+                    {clientsCountryFilter === 'ALL' ? (
+                      <>
+                        <Globe2 className="w-3.5 h-3.5 text-[#64D2FF] shrink-0" />
+                        <span>Toate ({clientsList.length})</span>
+                      </>
+                    ) : (
+                      <>
+                        <CountrySvgFlag
+                          code={clientsCountryFilter}
+                          className="w-4 h-[11px] rounded-[2px] shrink-0 ring-1 ring-black/15"
+                        />
+                        <span>
+                          {clientsCountryFilter} ({clientCountryCounts.get(clientsCountryFilter) || 0})
+                        </span>
+                      </>
+                    )}
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 text-white/60 shrink-0 transition-transform duration-150 ${
+                        countryFilterOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {countryFilterOpen && (
+                    <div
+                      role="listbox"
+                      data-testid="clients-country-filter-menu"
+                      aria-label="Țări clienți"
+                      className="tahoe-glass-elevated absolute right-0 sm:left-0 mt-1.5 w-52 rounded-2xl border border-white/15 shadow-2xl p-1.5 space-y-0.5 z-50 max-h-[280px] overflow-y-auto overscroll-contain"
+                    >
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={clientsCountryFilter === 'ALL'}
+                        onClick={() => {
+                          setClientsCountryFilter('ALL');
+                          setCountryFilterOpen(false);
+                        }}
+                        className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center justify-between gap-2 cursor-pointer transition ${
+                          clientsCountryFilter === 'ALL'
+                            ? 'bg-[#0A84FF] text-white'
+                            : 'text-white/90 hover:bg-white/10'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2 min-w-0">
+                          <Globe2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Toate țările</span>
+                        </span>
+                        <span className="text-[10.5px] opacity-80 tabular-nums">
+                          {clientsList.length}
+                        </span>
+                      </button>
+
+                      {clientCountries.map((cc) => {
+                        const isSel = clientsCountryFilter === cc;
+                        const count = clientCountryCounts.get(cc) || 0;
+                        return (
+                          <button
+                            key={cc}
+                            type="button"
+                            role="option"
+                            data-testid={`country-option-${cc}`}
+                            aria-selected={isSel}
+                            onClick={() => {
+                              setClientsCountryFilter(cc);
+                              setCountryFilterOpen(false);
+                            }}
+                            className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center justify-between gap-2 cursor-pointer transition ${
+                              isSel
+                                ? 'bg-[#0A84FF] text-white'
+                                : 'text-white/90 hover:bg-white/10'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-2 min-w-0">
+                              <CountrySvgFlag
+                                code={cc}
+                                className="w-4 h-[11px] rounded-[2px] shrink-0 ring-1 ring-black/15"
+                              />
+                              <span className="truncate">
+                                {cc} · {getCountryDisplayName(cc)}
+                              </span>
+                            </span>
+                            <span className="inline-flex items-center gap-1.5 shrink-0 tabular-nums text-[10.5px] opacity-85">
+                              <span>{count}</span>
+                              {isSel && <Check className="w-3 h-3 shrink-0" />}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
 
                 {/* Comutator: Carduri / Listă (identic cu Flotă) */}
                 <ViewModeToggle
@@ -2172,12 +3036,14 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
 
                 <ImportSpreadsheetButton
                   onClick={() => setImportModalEntity('clients')}
-                  title="Importă clienți și contracte din Excel (.xlsx) sau CSV"
+                  iconOnly
+                  title="Importă clienți din Excel (.xlsx) sau CSV"
                 />
 
                 <ExportExcelButton
                   onClick={() => handleExportClientsExcel(sortedClients)}
                   count={sortedClients.length}
+                  iconOnly
                   disabled={sortedClients.length === 0}
                 />
 
@@ -2188,25 +3054,28 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                       id: `cli-${Date.now()}`,
                       name: '',
                       countryCode: 'RO',
-                      vatCode: 'RO',
-                      defaultFromCity: 'Oradea',
-                      defaultToCity: 'Rotterdam',
-                      defaultTemp: 4,
-                      defaultLdm: 4.2,
-                      defaultWeightTons: 6.0,
-                      cargoCategory: 'Marfă Frigo Controlată (+4°C)',
-                      contactPerson: 'Responsabil Logistică',
-                      email: 'logistica@client.ro',
-                      phone: '+40 722 000 000',
-                      rateEurPerKm: 1.45,
-                      rateEurPerLdm: 195,
+                      vatCode: '',
+                      defaultFromCity: '',
+                      defaultToCity: '',
+                      defaultTemp: 0,
+                      defaultLdm: 0,
+                      defaultWeightTons: 0,
+                      cargoCategory: '',
+                      contactPerson: '',
+                      email: '',
+                      phone: '',
+                      website: '',
                       paymentTermDays: 30,
+                      regCom: '',
+                      administrator: '',
+                      address: '',
+                      workLocations: [],
                     })
                   }
-                  className="hidden sm:flex px-4 py-2 rounded-full bg-[#0A84FF] hover:bg-[#0070e0] text-white text-xs font-extrabold items-center gap-1.5 cursor-pointer"
+                  className="hidden sm:flex px-3 py-1.5 rounded-full bg-[#0A84FF] hover:bg-[#0070e0] text-white text-xs font-extrabold items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <Plus className="w-4 h-4" />
-                  <span>+ Adaugă Client &amp; Contract</span>
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>Adaugă Client</span>
                 </button>
               </div>
             </div>
@@ -2222,10 +3091,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 onBulkExport={() => handleExportClientsExcel(selectedClientItems)}
                 onBulkEdit={() => {
                   setBulkClientCountry('');
-                  setBulkClientRateKm('');
-                  setBulkClientRateLdm('');
                   setBulkClientPayTerm('');
-                  setBulkClientTemp('');
                   setShowBulkEditClients(true);
                 }}
                 onBulkDelete={() => setShowBulkDeleteClients(true)}
@@ -2243,8 +3109,10 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 </div>
               )}
               {visibleClients.map((cli, idx) => {
-                const roadKm = estimateHgvRoadKm(cli.defaultFromCity, cli.defaultToCity);
                 const selected = clientsSelection.isSelected(cli.id);
+                const cleanActivity = cli.cargoCategory
+                  ? cli.cargoCategory.replace(/\s*\([+-]?\d+\s*°C\)/gi, '').trim()
+                  : '';
                 return (
                   <div
                     key={cli.id}
@@ -2257,13 +3125,12 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                         setViewingClient(cli);
                       }
                     }}
-                    className={`tahoe-card-inner rounded-[20px] p-4 border transition cursor-pointer flex flex-col justify-between gap-3 text-left ${
-                      selected
-                        ? 'border-[#0A84FF] bg-[#0A84FF]/10'
-                        : 'border-white/12 hover:border-[#0A84FF]/55 hover:bg-[#0A84FF]/5'
-                    }`}
+                    className={`tahoe-card-inner rounded-[20px] p-4 border transition cursor-pointer flex flex-col justify-between gap-3 text-left ${selected
+                      ? 'border-[#0A84FF] bg-[#0A84FF]/10'
+                      : 'border-white/12 hover:border-[#0A84FF]/55 hover:bg-[#0A84FF]/5'
+                      }`}
                   >
-                    <div className="space-y-2">
+                    <div className="space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2 flex-wrap">
                           <BulkCheckbox
@@ -2274,14 +3141,63 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                           <span className="px-2 py-0.5 rounded-full bg-white/10 text-white/75 text-[10.5px] font-bold tabular-nums">
                             #{clientsStartIdx + idx + 1}
                           </span>
-                          <span className="px-2 py-0.5 rounded bg-[#0A84FF]/15 text-[#64D2FF] font-extrabold text-[11px]">
-                            {formatCountryBadge(cli.countryCode)}
-                          </span>
+                          <CountryFlagBadge code={cli.countryCode} plain />
                           <span className="font-bold text-white/85 text-[11px] tabular-nums">
                             {cli.vatCode}
                           </span>
+                          {(() => {
+                            const vatInfo = resolveClientVatStatus(cli);
+                            return (
+                              <span
+                                className={`text-[10px] font-bold tabular-nums ${
+                                  vatInfo.status === 'da'
+                                    ? 'text-[#30D158]'
+                                    : vatInfo.status === 'nu'
+                                      ? 'text-[#FF9F0A]'
+                                      : 'text-white/50'
+                                }`}
+                                title={vatInfo.title}
+                              >
+                                {vatInfo.label}
+                              </span>
+                            );
+                          })()}
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            data-testid={`client-refresh-${cli.id}`}
+                            disabled={Boolean(refreshingClientIds[cli.id])}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleRefreshClientRow(cli);
+                            }}
+                            className={`p-1.5 rounded-full tahoe-btn-secondary transition ${refreshingClientIds[cli.id]
+                              ? 'text-[#0A84FF] opacity-80 cursor-wait'
+                              : 'text-[#30D158] hover:text-white cursor-pointer'
+                              }`}
+                            title="Reactualizează datele oficiale (Contact, Admin, Telefon, E-mail, Sediu)"
+                            aria-label={`Reactualizează datele ${cli.name}`}
+                          >
+                            <RefreshCw
+                              className={`w-3.5 h-3.5 ${refreshingClientIds[cli.id] ? 'animate-spin' : ''}`}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setVerifyingClientState({
+                                client: cli,
+                                autoVerifyOnOpen: true,
+                              });
+                            }}
+                            className="p-1.5 rounded-full tahoe-btn-secondary text-[#64D2FF] hover:text-white cursor-pointer transition"
+                            title={(cli.countryCode || 'RO').toUpperCase() === 'RO' ? 'Analiză firmă (ANAF, Bilanțuri, Altman Z, ONRC, Just.ro)' : `Analiză firmă (${cli.countryCode || 'UE'}, VIES & Registru Oficial)`}
+                            aria-label={`Analiză firmă ${cli.name}`}
+                          >
+                            <ChartNoAxesCombined className="w-3.5 h-3.5" />
+                          </button>
                           <button
                             type="button"
                             onClick={(e) => {
@@ -2313,45 +3229,103 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                         <div className="font-extrabold text-white text-sm leading-snug">
                           {cli.name}
                         </div>
-                        <div className="text-[11px] text-white/60 mt-0.5 line-clamp-1">
-                          {cli.cargoCategory}
-                        </div>
+                        {cleanActivity && (
+                          <div className="text-[11px] text-white/60 mt-0.5 line-clamp-1">
+                            {cleanActivity}
+                          </div>
+                        )}
                       </div>
 
-                      <div className="rounded-xl bg-white/5 px-3 py-2 border border-white/10 space-y-1 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-white truncate">
-                            {cli.defaultFromCity} → {cli.defaultToCity}
-                          </span>
-                          {roadKm > 0 && (
-                            <span className="text-[10.5px] text-white/55 tabular-nums shrink-0">
-                              ~{roadKm} km
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
-                          <span>
-                            <strong className="text-[#64D2FF]">{cli.defaultLdm.toFixed(1)} LDM</strong> ·{' '}
-                            <strong className="text-[#FF9F0A]">{cli.defaultWeightTons}T</strong> ·{' '}
-                            <strong className="text-[#30D158]">
-                              {cli.defaultTemp > 0 ? `+${cli.defaultTemp}` : cli.defaultTemp}°C
-                            </strong>
-                          </span>
-                          <span className="font-bold text-[#30D158] whitespace-nowrap shrink-0">
-                            {(cli.rateEurPerKm ?? 1.42).toFixed(2)}&#160;€/km
+                      <div className="rounded-xl bg-white/5 px-3 py-2 border border-white/10 space-y-1 text-[11px]">
+                        <div className="flex items-center gap-1.5 text-white font-semibold truncate">
+                          <User className="w-3 h-3 text-[#64D2FF] shrink-0" />
+                          <span className="truncate">
+                            {cli.contactPerson ||
+                              cli.administrator ||
+                              cli.verificationSummary?.administratorNames?.join(', ') ||
+                              '—'}
                           </span>
                         </div>
+                        <div className="flex items-center gap-1.5 text-[#64D2FF] truncate">
+                          <Mail className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{cli.email || '—'}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 text-white/75 tabular-nums truncate">
+                          <Phone className="w-3 h-3 text-[#30D158] shrink-0" />
+                          <span className="truncate">{cli.phone || '—'}</span>
+                        </div>
+                        {(() => {
+                          const site = formatClientWebsiteLink(cli.website);
+                          if (!site) return null;
+                          return (
+                            <a
+                              href={site.href}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="flex items-center gap-1.5 text-[#64D2FF] hover:underline truncate"
+                            >
+                              <Globe2 className="w-3 h-3 shrink-0" />
+                              <span className="truncate">{site.label}</span>
+                            </a>
+                          );
+                        })()}
                       </div>
                     </div>
 
                     <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/10 text-[11px] text-white/65">
-                      <span className="truncate">
-                        {cli.contactPerson || 'Responsabil Logistică'} · Scadență {cli.paymentTermDays ?? 30} zile
+                      <span className="tabular-nums">
+                        Scadență: {cli.paymentTermDays ?? 30} zile
                       </span>
-                      <span className="text-[#64D2FF] font-bold inline-flex items-center gap-1 shrink-0">
-                        <Eye className="w-3 h-3" />
-                        Detalii
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {(() => {
+                          const riskInfo = resolveClientRiskPresentation(cli);
+                          if (!riskInfo) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setVerifyingClientState({
+                                    client: cli,
+                                    autoVerifyOnOpen: true,
+                                  });
+                                }}
+                                className="text-[#64D2FF] font-bold hover:underline cursor-pointer"
+                              >
+                                {(cli.countryCode || 'RO').toUpperCase() === 'RO' ? 'Analiză firmă' : 'Analiză UE'}
+                              </button>
+                            );
+                          }
+                          return (
+                            <span
+                              title={riskInfo.tooltip}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold border tabular-nums ${
+                                riskInfo.tone === 'rose'
+                                  ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                                  : riskInfo.tone === 'amber'
+                                    ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                                    : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                              }`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                  riskInfo.tone === 'rose'
+                                    ? 'bg-[#FF453A]'
+                                    : riskInfo.tone === 'amber'
+                                      ? 'bg-[#FF9F0A]'
+                                      : 'bg-[#30D158]'
+                                }`}
+                              />
+                              <span>{riskInfo.grade} · {riskInfo.score}</span>
+                            </span>
+                          );
+                        })()}
+                        <span className="text-[#64D2FF] font-bold inline-flex items-center gap-1 shrink-0">
+                          <Eye className="w-3 h-3" />
+                          Detalii
+                        </span>
+                      </div>
                     </div>
                   </div>
                 );
@@ -2368,164 +3342,317 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                       onChange={clientsSelection.toggleAllVisible}
                       ariaLabel="Selectează toți clienții de pe pagină"
                     />
-                    <SortableTh label="#" sort={null} align="center" className="w-10" />
+                    <SortableTh label="#" sort={null} align="center" className="w-8 !px-1.5" />
                     <SortableTh
                       label="Companie Client"
                       sortKey="name"
                       sort={clientSort}
                       onToggle={(k) => setClientSort((p) => toggleSortState(p, k))}
+                      className="!px-1.5"
                     />
                     <SortableTh
                       label="Țară & CUI / VAT"
                       sortKey="vat"
                       sort={clientSort}
                       onToggle={(k) => setClientSort((p) => toggleSortState(p, k))}
+                      className="!px-1.5"
                     />
                     <SortableTh
-                      label="Coridor Implicit"
-                      sortKey="corridor"
+                      label="Contact & Telefon"
+                      sortKey="contact"
                       sort={clientSort}
                       onToggle={(k) => setClientSort((p) => toggleSortState(p, k))}
+                      className="!px-1.5"
                     />
                     <SortableTh
-                      label="Parametri Standard"
-                      sortKey="ldm"
+                      label="E-mail"
+                      sortKey="email"
                       sort={clientSort}
                       onToggle={(k) => setClientSort((p) => toggleSortState(p, k))}
+                      className="!px-1.5"
                     />
                     <SortableTh
-                      label="Tarif & Scadență"
+                      label="Scadență"
                       sortKey="rate"
                       sort={clientSort}
                       onToggle={(k) => setClientSort((p) => toggleSortState(p, k))}
+                      className="!px-1.5"
                     />
-                    <SortableTh label="Acțiuni" sort={null} align="center" />
+                    <SortableTh
+                      label="Risc"
+                      sortKey="rating"
+                      sort={clientSort}
+                      onToggle={(k) => setClientSort((p) => toggleSortState(p, k))}
+                      className="!px-1.5"
+                    />
+                    <SortableTh label="Acțiuni" sort={null} align="center" className="!px-1.5" />
                   </tr>
                 </thead>
                 <tbody>
                   {visibleClients.length === 0 && (
                     <tr>
-                      <td colSpan={8} className="px-4 py-8 text-center text-white/60 text-sm">
+                      <td colSpan={9} className="px-4 py-8 text-center text-white/60 text-sm">
                         Niciun client nu corespunde filtrelor curente.
                       </td>
                     </tr>
                   )}
                   {visibleClients.map((cli, idx) => {
                     const selected = clientsSelection.isSelected(cli.id);
+                    const cleanActivity = cli.cargoCategory
+                      ? cli.cargoCategory.replace(/\s*\([+-]?\d+\s*°C\)/gi, '').trim()
+                      : '';
+                    const contactName = (
+                      cli.contactPerson ||
+                      cli.administrator ||
+                      cli.verificationSummary?.administratorNames?.join(', ') ||
+                      ''
+                    ).trim();
+                    const phoneStr = (cli.phone || '').trim();
+                    const vatInfo = resolveClientVatStatus(cli);
                     return (
-                    <tr
-                      key={cli.id}
-                      onClick={() => setViewingClient(cli)}
-                      className="cursor-pointer transition hover:bg-[#0A84FF]/10"
-                      style={getTahoeRowStyle(idx, selected)}
-                      title="Click pentru detalii complete client & contract"
-                    >
-                      <td className="px-2 text-center" style={TAHOE_CELL_BORDER_STYLE}>
-                        <BulkCheckbox
-                          checked={selected}
-                          onChange={() => clientsSelection.toggleOne(cli.id)}
-                          ariaLabel={`Selectează ${cli.name}`}
-                        />
-                      </td>
-                      <td
-                        className="px-2.5 text-center text-white/50 font-semibold whitespace-nowrap"
-                        style={TAHOE_CELL_BORDER_STYLE}
+                      <tr
+                        key={cli.id}
+                        onClick={() => setViewingClient(cli)}
+                        className="cursor-pointer transition hover:bg-[#0A84FF]/10"
+                        style={getTahoeRowStyle(idx, selected)}
+                        title="Click pentru detalii complete client"
                       >
-                        {clientsStartIdx + idx + 1}
-                      </td>
-                      <td
-                        className="px-2 sm:px-2.5 max-w-[230px]"
-                        style={TAHOE_CELL_BORDER_STYLE}
-                      >
-                        <div className="font-bold text-white text-[12.5px] leading-tight truncate">
-                          {cli.name}
-                        </div>
-                        <div className="text-[10.5px] text-white/60 leading-tight truncate">
-                          {cli.cargoCategory}
-                        </div>
-                      </td>
-                      <td
-                        className="px-2 sm:px-2.5 whitespace-nowrap"
-                        style={TAHOE_CELL_BORDER_STYLE}
-                      >
-                        <span className="px-1.5 py-0.5 rounded bg-[#0A84FF]/15 text-[#64D2FF] font-extrabold text-[11px]">
-                          {formatCountryBadge(cli.countryCode)}
-                        </span>{' '}
-                        <span className="font-bold text-white ml-1">{cli.vatCode}</span>
-                      </td>
-                      <td
-                        className="px-2 sm:px-2.5 font-bold text-white whitespace-nowrap"
-                        style={TAHOE_CELL_BORDER_STYLE}
-                      >
-                        {cli.defaultFromCity} → {cli.defaultToCity}
-                      </td>
-                      <td
-                        className="px-2 sm:px-2.5 whitespace-nowrap"
-                        style={TAHOE_CELL_BORDER_STYLE}
-                      >
-                        <span className="font-extrabold text-[#64D2FF]">
-                          {cli.defaultLdm.toFixed(1)} LDM
-                        </span>{' '}
-                        · <span className="font-bold text-[#FF9F0A]">{cli.defaultWeightTons}T</span> ·{' '}
-                        <span className="font-bold text-[#30D158]">
-                          {cli.defaultTemp > 0 ? `+${cli.defaultTemp}` : cli.defaultTemp}°C
-                        </span>
-                      </td>
-                      <td
-                        className="px-2 sm:px-2.5 whitespace-nowrap"
-                        style={TAHOE_CELL_BORDER_STYLE}
-                      >
-                        <div className="font-bold text-[#30D158] text-xs leading-tight">
-                          {(cli.rateEurPerKm ?? 1.42).toFixed(2)}&#160;€/km · {cli.rateEurPerLdm ?? 195}&#160;€/LDM
-                        </div>
-                        <div className="text-[10.5px] text-white/60 leading-tight">
-                          Scadență: {cli.paymentTermDays ?? 30} zile
-                        </div>
-                      </td>
-                      <td
-                        className="px-2 sm:px-2.5 whitespace-nowrap text-center"
-                        style={TAHOE_CELL_BORDER_STYLE}
-                      >
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setViewingClient(cli);
-                            }}
-                            className="p-1.5 rounded-full tahoe-btn-secondary text-white/80 hover:text-white inline-flex items-center justify-center cursor-pointer transition"
-                            title="Vezi detalii client"
-                            aria-label={`Detalii ${cli.name}`}
+                        <td className="px-1.5 text-center" style={TAHOE_CELL_BORDER_STYLE}>
+                          <BulkCheckbox
+                            checked={selected}
+                            onChange={() => clientsSelection.toggleOne(cli.id)}
+                            ariaLabel={`Selectează ${cli.name}`}
+                          />
+                        </td>
+                        <td
+                          className="px-1.5 text-center text-white/50 font-semibold whitespace-nowrap"
+                          style={TAHOE_CELL_BORDER_STYLE}
+                        >
+                          {clientsStartIdx + idx + 1}
+                        </td>
+                        <td
+                          className="px-1.5 max-w-[205px]"
+                          style={TAHOE_CELL_BORDER_STYLE}
+                        >
+                          <div className="font-bold text-white text-[12.5px] leading-tight truncate">
+                            {cli.name}
+                          </div>
+                          {cleanActivity && (
+                            <div className="text-[10.5px] text-white/60 leading-tight truncate">
+                              {cleanActivity}
+                            </div>
+                          )}
+                        </td>
+                        <td
+                          className="px-1.5 whitespace-nowrap"
+                          style={TAHOE_CELL_BORDER_STYLE}
+                        >
+                          <div className="inline-flex items-center gap-1.5">
+                            <CountryFlagBadge code={cli.countryCode} plain />
+                            <span className="font-bold text-white text-[12px] tabular-nums">{cli.vatCode}</span>
+                          </div>
+                          <div
+                            className={`text-[10px] font-bold leading-tight mt-0.5 tabular-nums ${
+                              vatInfo.status === 'da'
+                                ? 'text-[#30D158]'
+                                : vatInfo.status === 'nu'
+                                  ? 'text-[#FF9F0A]'
+                                  : 'text-white/50'
+                            }`}
+                            title={vatInfo.title}
                           >
-                            <Eye className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setEditingClient({ ...cli });
-                            }}
-                            className="p-1.5 rounded-full tahoe-btn-secondary text-white/80 hover:text-white inline-flex items-center justify-center cursor-pointer transition"
-                            title="Editează client"
-                            aria-label={`Editează ${cli.name}`}
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteClient(cli.id, cli.name);
-                            }}
-                            className="p-1.5 rounded-full tahoe-btn-secondary text-white/75 hover:text-rose-400 inline-flex items-center justify-center cursor-pointer transition"
-                            title="Șterge client"
-                            aria-label={`Șterge ${cli.name}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
+                            {vatInfo.label}
+                          </div>
+                        </td>
+                        <td
+                          className="px-1.5 max-w-[175px]"
+                          style={TAHOE_CELL_BORDER_STYLE}
+                          title={contactName || phoneStr || undefined}
+                        >
+                          {contactName && (
+                            <div className="font-semibold text-white text-[12px] leading-tight truncate">
+                              {contactName}
+                            </div>
+                          )}
+                          {phoneStr ? (
+                            <div
+                              className={`${
+                                contactName
+                                  ? 'text-[11px] text-white/75 mt-0.5'
+                                  : 'text-[12px] text-white/85'
+                              } font-semibold tabular-nums leading-tight truncate`}
+                            >
+                              {phoneStr}
+                            </div>
+                          ) : (
+                            !contactName && <div className="text-[12px] text-white/45">—</div>
+                          )}
+                        </td>
+                        <td
+                          className="px-1.5 max-w-[155px]"
+                          style={TAHOE_CELL_BORDER_STYLE}
+                        >
+                          <div className="text-[11.5px] text-[#64D2FF] font-semibold leading-tight truncate">
+                            {cli.email || (cli.website ? '' : '—')}
+                          </div>
+                          {(() => {
+                            const site = formatClientWebsiteLink(cli.website);
+                            if (!site) return null;
+                            return (
+                              <a
+                                href={site.href}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                title={site.href}
+                                className="inline-flex items-center gap-1 max-w-full text-[10.5px] text-white/65 hover:text-[#64D2FF] hover:underline leading-tight truncate mt-0.5"
+                              >
+                                <Globe2 className="w-2.5 h-2.5 shrink-0" />
+                                <span className="truncate">{site.label}</span>
+                              </a>
+                            );
+                          })()}
+                        </td>
+                        <td
+                          className="px-1.5 whitespace-nowrap text-xs font-semibold text-white/80 tabular-nums"
+                          style={TAHOE_CELL_BORDER_STYLE}
+                        >
+                          {cli.paymentTermDays ?? 30} zile
+                        </td>
+                        <td
+                          className="px-1.5 whitespace-nowrap"
+                          style={TAHOE_CELL_BORDER_STYLE}
+                        >
+                          {(() => {
+                            const riskInfo = resolveClientRiskPresentation(cli);
+                            if (!riskInfo) {
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setVerifyingClientState({
+                                      client: cli,
+                                      autoVerifyOnOpen: true,
+                                    });
+                                  }}
+                                  className="px-2 py-0.5 rounded-full tahoe-btn-secondary text-[10.5px] font-bold text-[#64D2FF] cursor-pointer"
+                                >
+                                  {(cli.countryCode || 'RO').toUpperCase() === 'RO' ? 'Analiză firmă' : 'Analiză UE'}
+                                </button>
+                              );
+                            }
+                            return (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setVerifyingClientState({
+                                    client: cli,
+                                    autoVerifyOnOpen: false,
+                                  });
+                                }}
+                                title={riskInfo.tooltip}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10.5px] font-extrabold border tabular-nums cursor-pointer transition hover:opacity-90 ${
+                                  riskInfo.tone === 'rose'
+                                    ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                                    : riskInfo.tone === 'amber'
+                                      ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                                      : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                }`}
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                    riskInfo.tone === 'rose'
+                                      ? 'bg-[#FF453A]'
+                                      : riskInfo.tone === 'amber'
+                                        ? 'bg-[#FF9F0A]'
+                                        : 'bg-[#30D158]'
+                                  }`}
+                                />
+                                <span>{riskInfo.grade}</span>
+                              </button>
+                            );
+                          })()}
+                        </td>
+                        <td
+                          className="px-1.5 whitespace-nowrap text-center"
+                          style={TAHOE_CELL_BORDER_STYLE}
+                        >
+                          <div className="inline-flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              data-testid={`client-refresh-${cli.id}`}
+                              disabled={Boolean(refreshingClientIds[cli.id])}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleRefreshClientRow(cli);
+                              }}
+                              className={`p-1.5 rounded-full tahoe-btn-secondary inline-flex items-center justify-center transition ${refreshingClientIds[cli.id]
+                                ? 'text-[#0A84FF] opacity-80 cursor-wait'
+                                : 'text-[#30D158] hover:text-white cursor-pointer'
+                                }`}
+                              title="Reactualizează datele oficiale (Contact, Admin, Telefon, E-mail, Sediu)"
+                              aria-label={`Reactualizează datele ${cli.name}`}
+                            >
+                              <RefreshCw
+                                className={`w-3.5 h-3.5 ${refreshingClientIds[cli.id] ? 'animate-spin' : ''}`}
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setVerifyingClientState({
+                                  client: cli,
+                                  autoVerifyOnOpen: true,
+                                });
+                              }}
+                              className="p-1.5 rounded-full tahoe-btn-secondary text-[#64D2FF] hover:text-white inline-flex items-center justify-center cursor-pointer transition"
+                              title={(cli.countryCode || 'RO').toUpperCase() === 'RO' ? 'Analiză firmă (ANAF, Bilanțuri, Altman Z, ONRC, Just.ro)' : `Analiză firmă (${cli.countryCode || 'UE'}, VIES & Registru Oficial)`}
+                              aria-label={`Analiză firmă ${cli.name}`}
+                            >
+                              <ChartNoAxesCombined className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setViewingClient(cli);
+                              }}
+                              className="p-1.5 rounded-full tahoe-btn-secondary text-white/80 hover:text-white inline-flex items-center justify-center cursor-pointer transition"
+                              title="Vezi detalii client"
+                              aria-label={`Detalii ${cli.name}`}
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingClient({ ...cli });
+                              }}
+                              className="p-1.5 rounded-full tahoe-btn-secondary text-white/80 hover:text-white inline-flex items-center justify-center cursor-pointer transition"
+                              title="Editează client"
+                              aria-label={`Editează ${cli.name}`}
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteClient(cli.id, cli.name);
+                              }}
+                              className="p-1.5 rounded-full tahoe-btn-secondary text-white/75 hover:text-rose-400 inline-flex items-center justify-center cursor-pointer transition"
+                              title="Șterge client"
+                              aria-label={`Șterge ${cli.name}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
                     );
                   })}
                 </tbody>
@@ -2646,11 +3773,10 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                         setViewingInvoice(inv);
                       }
                     }}
-                    className={`tahoe-card-inner rounded-[20px] p-4 border transition cursor-pointer flex flex-col justify-between gap-3 text-left ${
-                      selected
-                        ? 'border-[#0A84FF] bg-[#0A84FF]/10'
-                        : 'border-white/12 hover:border-[#0A84FF]/55 hover:bg-[#0A84FF]/5'
-                    }`}
+                    className={`tahoe-card-inner rounded-[20px] p-4 border transition cursor-pointer flex flex-col justify-between gap-3 text-left ${selected
+                      ? 'border-[#0A84FF] bg-[#0A84FF]/10'
+                      : 'border-white/12 hover:border-[#0A84FF]/55 hover:bg-[#0A84FF]/5'
+                      }`}
                   >
                     <div className="space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
@@ -2671,11 +3797,10 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                           </span>
                         </div>
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${
-                            isReady
-                              ? 'bg-[#FF9F0A]/15 text-[#FF9F0A] border-[#FF9F0A]/30'
-                              : 'bg-[#30D158]/15 text-[#30D158] border-[#30D158]/30'
-                          }`}
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${isReady
+                            ? 'bg-[#FF9F0A]/15 text-[#FF9F0A] border-[#FF9F0A]/30'
+                            : 'bg-[#30D158]/15 text-[#30D158] border-[#30D158]/30'
+                            }`}
                         >
                           {isReady ? 'Gata facturare' : 'Emisă'}
                         </span>
@@ -2767,10 +3892,9 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                         }}
                         title="Printează"
                         aria-label={`Printează ${inv.invoiceNo}`}
-                        className="px-2.5 py-1 rounded-full tahoe-btn-secondary text-white/85 hover:text-white font-semibold text-[11px] flex items-center gap-1 cursor-pointer"
+                        className="p-1.5 rounded-full tahoe-btn-secondary text-white/80 hover:text-white inline-flex items-center justify-center cursor-pointer transition"
                       >
-                        <Printer className="w-3 h-3" />
-                        <span>Print</span>
+                        <Printer className="w-3.5 h-3.5" />
                       </button>
 
                       <button
@@ -3025,11 +4149,10 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                                   ? `Cod UIT RO e-Transport: ${uitCodes[inv.invoiceNo]} (click pentru editare)`
                                   : 'Adaugă cod UIT RO e-Transport'
                               }
-                              className={`px-2.5 py-1 rounded-full tahoe-btn-secondary text-[10.5px] inline-flex items-center gap-1 cursor-pointer shrink-0 transition ${
-                                hasUit
-                                  ? 'font-bold text-white'
-                                  : 'font-medium text-white/70 hover:text-white'
-                              }`}
+                              className={`px-2.5 py-1 rounded-full tahoe-btn-secondary text-[10.5px] inline-flex items-center gap-1 cursor-pointer shrink-0 transition ${hasUit
+                                ? 'font-bold text-white'
+                                : 'font-medium text-white/70 hover:text-white'
+                                }`}
                             >
                               {hasUit ? (
                                 <>
@@ -3158,6 +4281,70 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                     Resend: {integrationStatus.notificari.emailConfigured ? 'Activ' : 'Outbox Preview'} · WhatsApp: {integrationStatus.notificari.whatsappConfigured ? 'Activ' : 'Link wa.me'}
                   </div>
                 </div>
+                <div className="tahoe-card-inner rounded-2xl p-3 space-y-1.5 sm:col-span-2 lg:col-span-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold text-white">Verificare Clienți, ONRC Open Data &amp; Google Maps Places</div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!authToken) return;
+                        setApiCfgBanner(null);
+                        try {
+                          const r = await apiSyncOnrcOpenData(
+                            authToken,
+                            activeTenant?.id || 'blue-trans',
+                            true
+                          );
+                          if (r.ok && r.onrcSync && integrationStatus) {
+                            onIntegrationUpdated?.({
+                              ...integrationStatus,
+                              clientIntel: {
+                                ...integrationStatus.clientIntel!,
+                                onrcSync: r.onrcSync,
+                              },
+                            });
+                          }
+                          setApiCfgBanner({
+                            ok: Boolean(r.ok),
+                            text: r.ok
+                              ? 'Sincronizare ONRC data.gov.ro pornită în fundal.'
+                              : r.error || 'Nu s-a putut porni sincronizarea ONRC.',
+                          });
+                        } catch (err) {
+                          setApiCfgBanner({
+                            ok: false,
+                            text: err instanceof Error ? err.message : 'Eroare sincronizare ONRC.',
+                          });
+                        }
+                      }}
+                      className="px-3 py-1 rounded-full text-[11px] font-bold bg-white/10 hover:bg-white/20 text-white border border-white/15 cursor-pointer"
+                    >
+                      Sincronizează ONRC (data.gov.ro)
+                    </button>
+                  </div>
+                  <div className={integrationStatus.clientIntel?.googleMapsConfigured ? 'text-[#30D158]' : 'text-[#FF9F0A]'}>
+                    Google Maps Places:{' '}
+                    {integrationStatus.clientIntel?.googleMapsConfigured
+                      ? `Conectat (${integrationStatus.clientIntel.maskedGoogleMaps} · Azi: ${integrationStatus.clientIntel.googleMapsDailyUsed ?? 0}/${integrationStatus.clientIntel.googleMapsDailyLimit ?? 50} · Cache 7 zile · Surse gratuite primele)`
+                      : 'Neconfigurat (necesită API Key cu AIza...)'}
+                    {' · '}
+                    FirmeAPI:{' '}
+                    {integrationStatus.clientIntel?.firmeApiConfigured
+                      ? 'Conectat (Free: firmă/TVA; /administratori & /datecontact necesită plan plătit)'
+                      : 'Neconfigurat'}
+                    {' · '}
+                    OpenAPI.ro:{' '}
+                    {integrationStatus.clientIntel?.openApiRoConfigured ? 'Conectat' : 'Opțional'}
+                  </div>
+                  <div className={integrationStatus.clientIntel?.onrcSync?.ready ? 'text-[#30D158]' : 'text-[#64D2FF]'}>
+                    ONRC Open Data (data.gov.ro gratuit · Administratori &amp; Website RO):{' '}
+                    {integrationStatus.clientIntel?.onrcSync?.syncing
+                      ? `Se sincronizează (${integrationStatus.clientIntel.onrcSync.progress?.phase || 'stream'})...`
+                      : integrationStatus.clientIntel?.onrcSync?.ready
+                        ? `Activ · ${integrationStatus.clientIntel.onrcSync.firmsCount.toLocaleString('ro-RO')} firme (${integrationStatus.clientIntel.onrcSync.firmsWithAdminCount.toLocaleString('ro-RO')} cu administratori)`
+                        : 'Neindexat local — apasă Sincronizează ONRC'}
+                  </div>
+                </div>
               </div>
             )}
 
@@ -3166,6 +4353,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 e.preventDefault();
                 if (!authToken) return;
                 setIsSavingCfg(true);
+                setApiCfgBanner(null);
                 try {
                   const nonEmpty: Record<string, string> = {};
                   for (const [k, v] of Object.entries(apiCfgForm)) {
@@ -3198,10 +4386,21 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                       anafRegCom: '',
                       anafCompanyAddress: '',
                       anafCompanyIban: '',
+                      firmeApiKey: '',
+                      openApiRoKey: '',
+                      googleMapsApiKey: '',
+                      termeneUser: '',
+                      termenePass: '',
+                      termeneSchemaKey: '',
+                      infoCuiKey: '',
                     });
-                    setFeedback('Cheile API (CargoTrack, TimoCom, 123Cargo, SmartBill) au fost salvate pe server.');
+                    const msg = 'Cheile API au fost salvate pe server.';
+                    setApiCfgBanner({ ok: true, text: msg });
+                    setFeedback(msg);
                   } else {
-                    setFeedback(resp.error || 'Eroare la salvarea configurației API.');
+                    const errMsg = resp.error || 'Eroare la salvarea configurației API.';
+                    setApiCfgBanner({ ok: false, text: errMsg });
+                    setFeedback(errMsg);
                   }
                 } finally {
                   setIsSavingCfg(false);
@@ -3225,7 +4424,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
               />
               <input
                 type="text"
-                placeholder="Remorcă cu senzor temp CargoTrack (ex: BH 67 STS)"
+                placeholder="Remorcă senzor temp CargoTrack"
                 value={apiCfgForm.cargoTrackTempTrailer}
                 onChange={(e) => setApiCfgForm((p) => ({ ...p, cargoTrackTempTrailer: e.target.value }))}
                 className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
@@ -3246,7 +4445,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
               />
               <input
                 type="email"
-                placeholder="SmartBill Email Cont (ex: contabilitate@...)"
+                placeholder="SmartBill Email Cont"
                 value={apiCfgForm.smartBillEmail}
                 onChange={(e) => setApiCfgForm((p) => ({ ...p, smartBillEmail: e.target.value }))}
                 className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
@@ -3260,53 +4459,141 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
               />
               <input
                 type="text"
-                placeholder="Serie Facturi SmartBill (ex: BTS)"
+                placeholder="Serie Facturi SmartBill"
                 value={apiCfgForm.smartBillSeries}
                 onChange={(e) => setApiCfgForm((p) => ({ ...p, smartBillSeries: e.target.value }))}
                 className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
               />
               <input
                 type="text"
-                placeholder="ANAF CIF Firmă (ex: RO31894510)"
+                placeholder="ANAF CIF Firmă"
                 value={apiCfgForm.anafCompanyCif}
                 onChange={(e) => setApiCfgForm((p) => ({ ...p, anafCompanyCif: e.target.value }))}
                 className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
               />
               <input
                 type="text"
-                placeholder="Denumire Firmă ANAF (ex: BLUE TRANS SPEDITION SRL)"
+                placeholder="Denumire Firmă ANAF"
                 value={apiCfgForm.anafCompanyName}
                 onChange={(e) => setApiCfgForm((p) => ({ ...p, anafCompanyName: e.target.value }))}
                 className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
               />
               <input
                 type="text"
-                placeholder="Nr. Reg. Com. ANAF (ex: J05/1142/2018)"
+                placeholder="Nr. Reg. Com. ANAF"
                 value={apiCfgForm.anafRegCom}
                 onChange={(e) => setApiCfgForm((p) => ({ ...p, anafRegCom: e.target.value }))}
                 className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
               />
               <input
                 type="text"
-                placeholder="Sediu Social ANAF (ex: Calea Borșului nr. 45, Oradea)"
+                placeholder="Sediu Social ANAF"
                 value={apiCfgForm.anafCompanyAddress}
                 onChange={(e) => setApiCfgForm((p) => ({ ...p, anafCompanyAddress: e.target.value }))}
                 className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
               />
               <input
                 type="text"
-                placeholder="IBAN EUR Firmă (ex: RO49 BTRL ...)"
+                placeholder="IBAN EUR Firmă"
                 value={apiCfgForm.anafCompanyIban}
                 onChange={(e) => setApiCfgForm((p) => ({ ...p, anafCompanyIban: e.target.value }))}
                 className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
               />
-              <div className="sm:col-span-2 lg:col-span-3 flex justify-end">
+              <div className="sm:col-span-2 lg:col-span-3 pt-2 border-t border-white/10">
+                <div className="text-[11px] font-bold text-[#64D2FF] mb-1">
+                  Adaptoare Opționale Administratori / Asociați / BPI Clienți (just.ro, ANAF v9, Bilanț, VIES &amp; GLEIF merg deja gratuit fără cheie)
+                </div>
+              </div>
+              <input
+                type="password"
+                placeholder={
+                  integrationStatus?.clientIntel?.firmeApiConfigured
+                    ? `FirmeAPI.ro Key (${integrationStatus.clientIntel.maskedFirmeApi})`
+                    : 'FirmeAPI.ro X-API-KEY (Administratori & BPI)'
+                }
+                value={apiCfgForm.firmeApiKey}
+                onChange={(e) => setApiCfgForm((p) => ({ ...p, firmeApiKey: e.target.value }))}
+                className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
+              />
+              <input
+                type="password"
+                placeholder={
+                  integrationStatus?.clientIntel?.openApiRoConfigured
+                    ? `OpenAPI.ro Key (${integrationStatus.clientIntel.maskedOpenApiRo})`
+                    : 'OpenAPI.ro x-api-key (Date extinse & Admin)'
+                }
+                value={apiCfgForm.openApiRoKey}
+                onChange={(e) => setApiCfgForm((p) => ({ ...p, openApiRoKey: e.target.value }))}
+                className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
+              />
+              <input
+                type="text"
+                placeholder={
+                  integrationStatus?.clientIntel?.termeneConfigured
+                    ? `Termene.ro User (${integrationStatus.clientIntel.maskedTermeneUser})`
+                    : 'Termene.ro V2 Username (Administratori + Risc)'
+                }
+                value={apiCfgForm.termeneUser}
+                onChange={(e) => setApiCfgForm((p) => ({ ...p, termeneUser: e.target.value }))}
+                className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
+              />
+              <input
+                type="password"
+                placeholder="Termene.ro V2 Parolă API"
+                value={apiCfgForm.termenePass}
+                onChange={(e) => setApiCfgForm((p) => ({ ...p, termenePass: e.target.value }))}
+                className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
+              />
+              <input
+                type="password"
+                placeholder="Termene.ro V2 schemaKey (opțional)"
+                value={apiCfgForm.termeneSchemaKey}
+                onChange={(e) => setApiCfgForm((p) => ({ ...p, termeneSchemaKey: e.target.value }))}
+                className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
+              />
+              <input
+                type="password"
+                placeholder={
+                  integrationStatus?.clientIntel?.infoCuiConfigured
+                    ? `InfoCUI.ro Key (${integrationStatus.clientIntel.maskedInfoCui})`
+                    : 'InfoCUI.ro API Key (opțional · Datorii)'
+                }
+                value={apiCfgForm.infoCuiKey}
+                onChange={(e) => setApiCfgForm((p) => ({ ...p, infoCuiKey: e.target.value }))}
+                className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
+              />
+              <input
+                type="password"
+                placeholder={
+                  integrationStatus?.clientIntel?.googleMapsConfigured
+                    ? `Google Maps Places Key (${integrationStatus.clientIntel.maskedGoogleMaps})`
+                    : 'Google Maps Places API Key (Telefon & Website firme)'
+                }
+                value={apiCfgForm.googleMapsApiKey}
+                onChange={(e) => setApiCfgForm((p) => ({ ...p, googleMapsApiKey: e.target.value }))}
+                className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-white"
+              />
+              <div className="sm:col-span-2 lg:col-span-3 flex flex-wrap items-center justify-between gap-2">
+                {apiCfgBanner ? (
+                  <div
+                    role="status"
+                    className={`text-xs font-bold px-3 py-1.5 rounded-xl border ${
+                      apiCfgBanner.ok
+                        ? 'bg-emerald-500/15 border-emerald-500/35 text-[#30D158]'
+                        : 'bg-rose-500/15 border-rose-500/35 text-rose-400'
+                    }`}
+                  >
+                    {apiCfgBanner.text}
+                  </div>
+                ) : (
+                  <span />
+                )}
                 <button
                   type="submit"
                   disabled={isSavingCfg}
                   className="tahoe-btn-primary px-5 py-2 rounded-full font-bold cursor-pointer disabled:opacity-50"
                 >
-                  {isSavingCfg ? 'Se salvează...' : 'Salvează Configurație API pe Server'}
+                  {isSavingCfg ? 'Se salvează...' : 'Salvează configurarea'}
                 </button>
               </div>
             </form>
@@ -3346,11 +4633,10 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 </h2>
               </div>
               <span
-                className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${
-                  productionMode
-                    ? 'bg-[#30D158]/15 text-[#30D158] border-[#30D158]/30'
-                    : 'bg-white/10 text-white/75 border-white/15'
-                }`}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${productionMode
+                  ? 'bg-[#30D158]/15 text-[#30D158] border-[#30D158]/30'
+                  : 'bg-white/10 text-white/75 border-white/15'
+                  }`}
               >
                 {productionMode ? 'Mod Producție Activ (Curat)' : 'Mod Demo / Evaluare'}
               </span>
@@ -3385,10 +4671,11 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
               <button
                 type="button"
                 onClick={handleDownloadWorkspaceBackup}
-                className="px-4 py-2 rounded-full tahoe-btn-secondary text-white/90 hover:text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                title="Export Backup Workspace (.json)"
+                aria-label="Export Backup Workspace (.json)"
+                className="w-9 h-9 rounded-full tahoe-btn-secondary text-white/90 hover:text-white inline-flex items-center justify-center cursor-pointer transition"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>Descarcă Backup Workspace (.json)</span>
+                <Download className="w-4 h-4" />
               </button>
               <button
                 type="button"
@@ -3402,8 +4689,8 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>
                   {productionMode
-                    ? 'Re-inițializează Mod Producție Curat'
-                    : 'Inițializează Mod Producție Curat'}
+                    ? 'Resetează producție'
+                    : 'Activează mod producție'}
                 </span>
               </button>
             </div>
@@ -3411,81 +4698,83 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
         </div>
       )}
 
-      {/* Bottom Summary Cards — 2-per-row compact KPIs without long helper prose on mobile; unchanged 3-col on desktop */}
-      <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-4">
-        <div className="tahoe-glass rounded-[20px] sm:rounded-[24px] p-3 sm:p-4 space-y-1 sm:space-y-2">
-          <div className="flex items-center gap-1.5 sm:gap-2 text-[10.5px] sm:text-xs font-bold text-blue-400 uppercase">
-            <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            <span className="sm:hidden truncate">Clienți Activi</span>
-            <span className="hidden sm:inline">Clienți Salvați în Bază &amp; Conectați la Oferte Automate</span>
+      {/* Bottom Summary Cards — afișate strict în secțiunile relevante (Flotă, Șoferi, Facturare), NU pe Clienți sau Integrări API */}
+      {(section === 'fleet' || section === 'tacho' || section === 'invoicing') && (
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-4">
+          <div className="tahoe-glass rounded-[20px] sm:rounded-[24px] p-3 sm:p-4 space-y-1 sm:space-y-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 text-[10.5px] sm:text-xs font-bold text-blue-400 uppercase">
+              <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span className="sm:hidden truncate">Clienți Activi</span>
+              <span className="hidden sm:inline">Clienți Salvați în Bază &amp; Conectați la Oferte Automate</span>
+            </div>
+            <div className="text-lg sm:text-2xl font-extrabold text-white">
+              {clientsList.length} Companii
+            </div>
+            <p className="hidden sm:block text-xs text-slate-400">
+              Disponibili instant prin drop-list la introducerea comenzilor și conectați la generatorul de oferte comerciale pentru spațiul liber.
+            </p>
           </div>
-          <div className="text-lg sm:text-2xl font-extrabold text-white">
-            {clientsList.length} Companii
-          </div>
-          <p className="hidden sm:block text-xs text-slate-400">
-            Disponibili instant prin drop-list la introducerea comenzilor și conectați la generatorul de oferte comerciale pentru spațiul liber.
-          </p>
-        </div>
 
-        {(() => {
-          const avgGroupageGainEur = (() => {
-            if (invoices.length === 0) return null;
-            const totalBonus = invoices.reduce(
-              (acc, inv) => acc + (Number(inv.groupageBonusEur) || 0),
-              0
-            );
-            const avgBonus = Math.round(totalBonus / invoices.length);
-            if (avgBonus > 0) return avgBonus;
-            const totalProfit = invoices.reduce(
-              (acc, inv) => acc + (Number(inv.netProfitEur) || 0),
-              0
-            );
-            const avgProfit = Math.round(totalProfit / invoices.length);
-            return avgProfit > 0 ? avgProfit : null;
-          })();
-          const avgMarginPct =
-            invoices.length > 0
-              ? (
+          {(() => {
+            const avgGroupageGainEur = (() => {
+              if (invoices.length === 0) return null;
+              const totalBonus = invoices.reduce(
+                (acc, inv) => acc + (Number(inv.groupageBonusEur) || 0),
+                0
+              );
+              const avgBonus = Math.round(totalBonus / invoices.length);
+              if (avgBonus > 0) return avgBonus;
+              const totalProfit = invoices.reduce(
+                (acc, inv) => acc + (Number(inv.netProfitEur) || 0),
+                0
+              );
+              const avgProfit = Math.round(totalProfit / invoices.length);
+              return avgProfit > 0 ? avgProfit : null;
+            })();
+            const avgMarginPct =
+              invoices.length > 0
+                ? (
                   invoices.reduce((acc, inv) => acc + (Number(inv.marginPct) || 0), 0) /
                   invoices.length
                 ).toFixed(1)
-              : null;
-          const loadedTrailersCount = trailers.filter((t) => t.occupiedLdm > 0).length;
+                : null;
+            const loadedTrailersCount = trailers.filter((t) => t.occupiedLdm > 0).length;
 
-          return (
-            <div className="tahoe-glass rounded-[20px] sm:rounded-[24px] p-3 sm:p-4 space-y-1 sm:space-y-2">
-              <div className="flex items-center gap-1.5 sm:gap-2 text-[10.5px] sm:text-xs font-bold text-emerald-400 uppercase">
-                <BarChart3 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                <span className="sm:hidden truncate">Câștig Grupaj</span>
-                <span className="hidden sm:inline">Creștere Medie Venit / Cursă prin Grupaj Dinamic</span>
+            return (
+              <div className="tahoe-glass rounded-[20px] sm:rounded-[24px] p-3 sm:p-4 space-y-1 sm:space-y-2">
+                <div className="flex items-center gap-1.5 sm:gap-2 text-[10.5px] sm:text-xs font-bold text-emerald-400 uppercase">
+                  <BarChart3 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                  <span className="sm:hidden truncate">Câștig Grupaj</span>
+                  <span className="hidden sm:inline">Creștere Medie Venit / Cursă prin Grupaj Dinamic</span>
+                </div>
+                <div className="text-lg sm:text-2xl font-extrabold text-emerald-400 tabular-nums">
+                  {avgGroupageGainEur !== null
+                    ? `+${avgGroupageGainEur.toLocaleString('ro-RO')} € / cursă`
+                    : '—'}
+                </div>
+                <p className="hidden sm:block text-xs text-slate-400">
+                  {invoices.length > 0
+                    ? `Media câștigului pe ${invoices.length} ${invoices.length === 1 ? 'cursă facturată' : 'curse facturate'} (${loadedTrailersCount}/${trailers.length} remorci încărcate · marjă medie ${avgMarginPct}%).`
+                    : 'Media câștigului pe grupaj se calculează automat din facturile și cursele active.'}
+                </p>
               </div>
-              <div className="text-lg sm:text-2xl font-extrabold text-emerald-400 tabular-nums">
-                {avgGroupageGainEur !== null
-                  ? `+${avgGroupageGainEur.toLocaleString('ro-RO')} € / cursă`
-                  : '—'}
-              </div>
-              <p className="hidden sm:block text-xs text-slate-400">
-                {invoices.length > 0
-                  ? `Media câștigului pe ${invoices.length} ${invoices.length === 1 ? 'cursă facturată' : 'curse facturate'} (${loadedTrailersCount}/${trailers.length} remorci încărcate · marjă medie ${avgMarginPct}%).`
-                  : 'Media câștigului pe grupaj se calculează automat din facturile și cursele active.'}
-              </p>
+            );
+          })()}
+
+          <div className="col-span-2 md:col-span-1 tahoe-glass rounded-[20px] sm:rounded-[24px] p-3 sm:p-4 space-y-1 sm:space-y-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 text-[10.5px] sm:text-xs font-bold text-amber-400 uppercase">
+              <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span>Integrări Tehnice Active</span>
             </div>
-          );
-        })()}
-
-        <div className="col-span-2 md:col-span-1 tahoe-glass rounded-[20px] sm:rounded-[24px] p-3 sm:p-4 space-y-1 sm:space-y-2">
-          <div className="flex items-center gap-1.5 sm:gap-2 text-[10.5px] sm:text-xs font-bold text-amber-400 uppercase">
-            <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            <span>Integrări Tehnice Active</span>
+            <div className="text-xs sm:text-sm font-bold text-white">
+              Cargo Track API + Tahograf G2V2 + Google Maps + Facturare CMR
+            </div>
+            <p className="hidden sm:block text-xs text-slate-400">
+              Monitorizează în timp real norma Euro, kilometrajul din CAN-Bus, expirările ITP/RCA/ATP și documentele șoferilor.
+            </p>
           </div>
-          <div className="text-xs sm:text-sm font-bold text-white">
-            Cargo Track API + Tahograf G2V2 + Google Maps + Facturare CMR
-          </div>
-          <p className="hidden sm:block text-xs text-slate-400">
-            Monitorizează în timp real norma Euro, kilometrajul din CAN-Bus, expirările ITP/RCA/ATP și documentele șoferilor.
-          </p>
         </div>
-      </div>
+      )}
 
       {/* =====================================================================
           MODAL 1: EDIT FLEET TECHNICAL RECORD (EURO NORM, ODOMETER KM, ITP/RCA/ATP)
@@ -4016,10 +5305,11 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                   setViewingDriver(null);
                   setEditingDriver(copy);
                 }}
-                className="px-4 py-2 rounded-full tahoe-btn-primary text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                title="Editează șofer"
+                aria-label="Editează șofer"
+                className="w-9 h-9 rounded-full tahoe-btn-primary text-white inline-flex items-center justify-center cursor-pointer transition"
               >
-                <Edit3 className="w-3.5 h-3.5" />
-                <span>Editează Șofer</span>
+                <Edit3 className="w-4 h-4" />
               </button>
             </div>
           </div>
@@ -4065,11 +5355,10 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                       {viewingInvoice.tripRef}
                     </span>
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
-                        isReady
-                          ? 'bg-[#FF9F0A]/15 text-[#FF9F0A] border-[#FF9F0A]/30'
-                          : 'bg-[#30D158]/15 text-[#30D158] border-[#30D158]/30'
-                      }`}
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${isReady
+                        ? 'bg-[#FF9F0A]/15 text-[#FF9F0A] border-[#FF9F0A]/30'
+                        : 'bg-[#30D158]/15 text-[#30D158] border-[#30D158]/30'
+                        }`}
                     >
                       {viewingInvoice.status}
                     </span>
@@ -4192,7 +5481,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                         [viewingInvoice.invoiceNo]: e.target.value,
                       })
                     }
-                    placeholder="ex: UIT-261109-4821A"
+                    placeholder=""
                     className="w-full bg-black/35 border border-white/15 rounded-xl px-2.5 py-1.5 text-xs text-white font-semibold"
                   />
                 </div>
@@ -4396,10 +5685,11 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                       revenueEur: inv.revenueEur,
                     });
                   }}
-                  className="px-3.5 py-2 rounded-full tahoe-btn-secondary text-white/90 hover:text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                  title="Printează"
+                  aria-label="Printează factura"
+                  className="w-9 h-9 rounded-full tahoe-btn-secondary text-white/90 hover:text-white inline-flex items-center justify-center cursor-pointer transition"
                 >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Printează</span>
+                  <Printer className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
@@ -4415,42 +5705,34 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
       })()}
 
       {/* =====================================================================
-          MODAL 2B: VIEW COMPLETE CLIENT DETAILS & COMMERCIAL DOSSIER
+          MODAL 2B: VIEW COMPLETE CLIENT DETAILS
       ====================================================================== */}
       {viewingClient && (() => {
         const keyword = viewingClient.name.split(/\s+/)[0]?.toLowerCase() || '';
         const matchingInvoices = keyword
           ? invoices.filter((inv) =>
-              inv.client.toLowerCase().includes(keyword)
-            )
+            inv.client.toLowerCase().includes(keyword)
+          )
           : [];
         const matchingSegments = keyword
           ? trailers.flatMap((tr) =>
-              tr.segments
-                .filter((seg) =>
-                  seg.loadingOrders.some((lo) => lo.toLowerCase().includes(keyword))
-                )
-                .map((seg) => ({
-                  trailerId: tr.id,
-                  tractorId: tr.tractorId,
-                  route: `${seg.fromCity} → ${seg.toCity}`,
-                  orders: seg.loadingOrders.filter((lo) =>
-                    lo.toLowerCase().includes(keyword)
-                  ),
-                }))
-            )
+            tr.segments
+              .filter((seg) =>
+                seg.loadingOrders.some((lo) => lo.toLowerCase().includes(keyword))
+              )
+              .map((seg) => ({
+                trailerId: tr.id,
+                tractorId: tr.tractorId,
+                route: `${seg.fromCity} → ${seg.toCity}`,
+                orders: seg.loadingOrders.filter((lo) =>
+                  lo.toLowerCase().includes(keyword)
+                ),
+              }))
+          )
           : [];
-        const estKm = estimateHgvRoadKm(
-          viewingClient.defaultFromCity,
-          viewingClient.defaultToCity
-        );
-        const estLdmValue = Math.round(
-          viewingClient.defaultLdm * (viewingClient.rateEurPerLdm ?? 195)
-        );
-        const estFtlValue =
-          estKm > 0
-            ? Math.round(estKm * (viewingClient.rateEurPerKm ?? 1.42))
-            : null;
+        const cleanViewingActivity = viewingClient.cargoCategory
+          ? viewingClient.cargoCategory.replace(/\s*\([+-]?\d+\s*°C\)/gi, '').trim()
+          : '';
         return (
           <div
             onClick={() => setViewingClient(null)}
@@ -4466,20 +5748,48 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
               <div className="flex flex-nowrap items-start justify-between gap-3 border-b border-white/15 pb-3">
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="px-2 py-0.5 rounded bg-[#0A84FF]/20 text-[#64D2FF] font-extrabold text-[11px]">
-                      {formatCountryBadge(viewingClient.countryCode)}
-                    </span>
+                    <CountryFlagBadge code={viewingClient.countryCode} />
                     <span className="text-[11px] font-bold text-white/80 tabular-nums">
                       CUI/VAT: {viewingClient.vatCode}
                     </span>
                     <span className="text-[11px] font-bold text-[#30D158] bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-full">
-                      Contract Activ
+                      Scadență {viewingClient.paymentTermDays ?? 30} zile
                     </span>
+                    {(() => {
+                      const vr = resolveClientRiskPresentation(viewingClient);
+                      if (!vr) return null;
+                      return (
+                        <span
+                          className={`inline-flex items-center gap-1.5 text-[11px] font-extrabold px-2.5 py-0.5 rounded-full border tabular-nums ${
+                            vr.tone === 'rose'
+                              ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                              : vr.tone === 'amber'
+                                ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                                : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              vr.tone === 'rose'
+                                ? 'bg-[#FF453A]'
+                                : vr.tone === 'amber'
+                                  ? 'bg-[#FF9F0A]'
+                                  : 'bg-[#30D158]'
+                            }`}
+                          />
+                          <span>
+                            {vr.grade} ({vr.score}/100) · Risc {vr.riskText.toLowerCase()}
+                          </span>
+                        </span>
+                      );
+                    })()}
                   </div>
                   <h3 className="text-lg sm:text-xl font-extrabold text-white leading-tight">
                     {viewingClient.name}
                   </h3>
-                  <p className="text-xs text-white/65">{viewingClient.cargoCategory}</p>
+                  {cleanViewingActivity && (
+                    <p className="text-xs text-white/65">{cleanViewingActivity}</p>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -4491,95 +5801,193 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-                <div className="tahoe-card-inner rounded-2xl p-3 border border-white/10 space-y-1">
-                  <div className="text-[10.5px] font-bold uppercase text-white/55">
-                    Coridor Implicit
+              {(viewingClient.regCom ||
+                viewingClient.administrator ||
+                viewingClient.contactPerson ||
+                viewingClient.address ||
+                viewingClient.verificationSummary) && (
+                  <div className="tahoe-card-inner rounded-2xl p-3.5 border border-white/10 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#64D2FF]">
+                        Date Oficiale, Administratori &amp; Risc
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = { ...viewingClient };
+                          setVerifyingClientState({
+                            client: target,
+                            autoVerifyOnOpen: !target.verificationSummary,
+                          });
+                        }}
+                        className="px-3 py-1 rounded-full tahoe-btn-secondary text-[#64D2FF] font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <ChartNoAxesCombined className="w-3.5 h-3.5" />
+                        <span>Analiză firmă</span>
+                      </button>
+                    </div>
+                    {(() => {
+                      const vr = resolveClientRiskPresentation(viewingClient);
+                      if (!vr) return null;
+                      return (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
+                          <div className="rounded-xl px-2.5 py-2 bg-white/[0.04] border border-white/10">
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-white/50">
+                              Scoring &amp; Risc
+                            </div>
+                            <div className="text-xs font-extrabold text-white tabular-nums mt-0.5">
+                              {vr.grade} ({vr.score}/100) · {vr.riskText}
+                            </div>
+                          </div>
+                          <div className="rounded-xl px-2.5 py-2 bg-white/[0.04] border border-white/10">
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-white/50">
+                              Credit Recomandat
+                            </div>
+                            <div className="text-xs font-extrabold text-white tabular-nums mt-0.5">
+                              {vr.limitText}
+                            </div>
+                          </div>
+                          <div className="rounded-xl px-2.5 py-2 bg-white/[0.04] border border-white/10">
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-white/50">
+                              Situație Legală / VIES
+                            </div>
+                            <div className="text-xs font-extrabold text-white tabular-nums mt-0.5">
+                              {vr.signalText}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                      <div>
+                        <span className="text-white/55">Nr. Reg. Com.: </span>
+                        <strong className="text-white tabular-nums">
+                          {viewingClient.regCom || viewingClient.verificationSummary?.regCom || '—'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-white/55">Contact / Admin / Director: </span>
+                        <strong className="text-white">
+                          {viewingClient.contactPerson ||
+                            viewingClient.administrator ||
+                            viewingClient.verificationSummary?.administratorNames?.join(', ') ||
+                            '—'}
+                        </strong>
+                      </div>
+                      {(viewingClient.address || viewingClient.verificationSummary?.caenDesc) && (
+                        <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 text-white/75">
+                          <span>
+                            <strong className="text-white/90">Sediu Social: </strong>
+                            {viewingClient.address || viewingClient.verificationSummary?.caenDesc}
+                          </span>
+                          {viewingClient.address && (
+                            <a
+                              href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(viewingClient.address)}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[10.5px] font-bold text-[#64D2FF] hover:underline shrink-0"
+                            >
+                              <span>Harta Google Maps</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
+                      )}
+                      {(viewingClient.workLocations || []).length > 0 && (
+                        <div className="sm:col-span-2 pt-1.5 border-t border-white/10 space-y-1.5">
+                          <div className="text-[10.5px] font-extrabold uppercase tracking-wider text-[#64D2FF]">
+                            Puncte de Lucru ({viewingClient.workLocations!.length})
+                          </div>
+                          <div className="space-y-1">
+                            {viewingClient.workLocations!.map((wl) => (
+                              <div
+                                key={wl.id}
+                                className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/[0.04] border border-white/10"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <CountryFlagBadge code={wl.countryCode || viewingClient.countryCode} />
+                                  <span className="font-bold text-white truncate">{wl.label}:</span>
+                                  <span className="text-white/75 truncate">{wl.address}</span>
+                                </div>
+                                <a
+                                  href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(wl.address)}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[10px] font-bold text-[#64D2FF] hover:underline shrink-0"
+                                >
+                                  <span>Google Maps</span>
+                                  <ExternalLink className="w-2.5 h-2.5" />
+                                </a>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <div className="font-extrabold text-white flex items-center gap-1 flex-wrap">
-                    <span>{viewingClient.defaultFromCity}</span>
-                    <ArrowRight className="w-3 h-3 text-[#64D2FF]" />
-                    <span>{viewingClient.defaultToCity}</span>
-                  </div>
-                  <div className="text-[11px] text-white/60 tabular-nums">
-                    {estKm > 0 ? `Distanță HGV: ~${estKm} km` : 'Coridor european activ'}
-                  </div>
-                </div>
-
-                <div className="tahoe-card-inner rounded-2xl p-3 border border-white/10 space-y-1">
-                  <div className="text-[10.5px] font-bold uppercase text-white/55">
-                    Încărcare Standard
-                  </div>
-                  <div className="font-extrabold text-[#64D2FF] text-sm tabular-nums">
-                    {viewingClient.defaultLdm.toFixed(1)} LDM · {viewingClient.defaultWeightTons}T
-                  </div>
-                  <div className="text-[11px] text-white/60 tabular-nums">
-                    ~{Math.max(1, Math.round(viewingClient.defaultLdm * 2.4))} Euro-paleți
-                  </div>
-                </div>
-
-                <div className="tahoe-card-inner rounded-2xl p-3 border border-white/10 space-y-1">
-                  <div className="text-[10.5px] font-bold uppercase text-white/55">
-                    Regim Termic Frigo
-                  </div>
-                  <div className="font-extrabold text-[#30D158] text-sm tabular-nums flex items-center gap-1">
-                    <ThermometerSnowflake className="w-3.5 h-3.5 text-[#64D2FF]" />
-                    {viewingClient.defaultTemp > 0
-                      ? `+${viewingClient.defaultTemp}`
-                      : viewingClient.defaultTemp}
-                    °C
-                  </div>
-                  <div className="text-[11px] text-white/60">
-                    {viewingClient.defaultTemp <= -15
-                      ? 'Congelare ATP (Zona 1)'
-                      : 'Refrigerat controlat (Bi-Temp)'}
-                  </div>
-                </div>
-
-                <div className="tahoe-card-inner rounded-2xl p-3 border border-white/10 space-y-1">
-                  <div className="text-[10.5px] font-bold uppercase text-white/55">
-                    Tarif &amp; Scadență
-                  </div>
-                  <div className="font-extrabold text-[#30D158] tabular-nums">
-                    {(viewingClient.rateEurPerKm ?? 1.42).toFixed(2)} €/km ·{' '}
-                    {viewingClient.rateEurPerLdm ?? 195} €/LDM
-                  </div>
-                  <div className="text-[11px] text-white/60 tabular-nums">
-                    Lot grupaj ~{estLdmValue} €{estFtlValue ? ` · FTL ~${estFtlValue} €` : ''} ·{' '}
-                    {viewingClient.paymentTermDays ?? 30} zile
-                  </div>
-                </div>
-              </div>
+                )}
 
               <div className="tahoe-card-inner rounded-2xl p-3.5 border border-white/10 space-y-2 text-xs">
                 <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#64D2FF]">
                   Persoană de Contact &amp; Comunicare Directă
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                   <div className="flex items-center gap-2 text-white">
                     <User className="w-3.5 h-3.5 text-[#64D2FF] shrink-0" />
                     <span className="font-bold truncate">
-                      {viewingClient.contactPerson || 'Responsabil Logistică'}
+                      {viewingClient.contactPerson ||
+                        viewingClient.administrator ||
+                        viewingClient.verificationSummary?.administratorNames?.join(', ') ||
+                        '—'}
                     </span>
                   </div>
-                  <a
-                    href={`mailto:${viewingClient.email || 'logistica@client.eu'}`}
-                    className="flex items-center gap-2 text-[#64D2FF] hover:underline truncate"
-                  >
-                    <Mail className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">
-                      {viewingClient.email || 'logistica@client.eu'}
-                    </span>
-                  </a>
-                  <a
-                    href={`tel:${(viewingClient.phone || '+40722000000').replace(/\s+/g, '')}`}
-                    className="flex items-center gap-2 text-[#30D158] hover:underline tabular-nums truncate"
-                  >
-                    <Phone className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">
-                      {viewingClient.phone || '+40 722 000 000'}
-                    </span>
-                  </a>
+                  {viewingClient.email ? (
+                    <a
+                      href={`mailto:${viewingClient.email}`}
+                      className="flex items-center gap-2 text-[#64D2FF] hover:underline truncate"
+                    >
+                      <Mail className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{viewingClient.email}</span>
+                    </a>
+                  ) : (
+                    <div className="flex items-center gap-2 text-white/50 truncate">
+                      <Mail className="w-3.5 h-3.5 shrink-0" />
+                      <span>—</span>
+                    </div>
+                  )}
+                  {viewingClient.phone ? (
+                    <a
+                      href={`tel:${viewingClient.phone.replace(/\s+/g, '')}`}
+                      className="flex items-center gap-2 text-[#30D158] hover:underline tabular-nums truncate"
+                    >
+                      <Phone className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{viewingClient.phone}</span>
+                    </a>
+                  ) : (
+                    <div className="flex items-center gap-2 text-white/50 truncate">
+                      <Phone className="w-3.5 h-3.5 shrink-0" />
+                      <span>—</span>
+                    </div>
+                  )}
+                  {(() => {
+                    const site = formatClientWebsiteLink(viewingClient.website);
+                    return site ? (
+                      <a
+                        href={site.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-2 text-[#64D2FF] hover:underline truncate"
+                      >
+                        <Globe2 className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{site.label}</span>
+                      </a>
+                    ) : (
+                      <div className="flex items-center gap-2 text-white/50 truncate">
+                        <Globe2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>—</span>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -4659,12 +6067,28 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                     setViewingClient(null);
                     handleDeleteClient(id, name);
                   }}
-                  className="px-3.5 py-2 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                  title="Șterge client"
+                  aria-label="Șterge client"
+                  className="w-9 h-9 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-400 inline-flex items-center justify-center cursor-pointer transition"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Șterge Client</span>
+                  <Trash2 className="w-4 h-4" />
                 </button>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = { ...viewingClient };
+                      setViewingClient(null);
+                      setVerifyingClientState({
+                        client: target,
+                        autoVerifyOnOpen: true,
+                      });
+                    }}
+                    className="px-4 py-2 rounded-full tahoe-btn-secondary text-[#64D2FF] font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ChartNoAxesCombined className="w-3.5 h-3.5" />
+                    <span>Verifică CUI</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -4672,10 +6096,11 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                       setViewingClient(null);
                       setEditingClient(copy);
                     }}
-                    className="px-4 py-2 rounded-full tahoe-btn-primary text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                    title="Editează client"
+                    aria-label="Editează client"
+                    className="w-9 h-9 rounded-full tahoe-btn-primary text-white inline-flex items-center justify-center cursor-pointer transition"
                   >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    <span>Editează Client &amp; Contract</span>
+                    <Edit3 className="w-4 h-4" />
                   </button>
                 </div>
               </div>
@@ -4685,7 +6110,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
       })()}
 
       {/* =====================================================================
-          MODAL 3: ADD / EDIT CLIENT & COMMERCIAL CONTRACT
+          MODAL 3: ADD / EDIT CLEAN CLIENT DIRECTORY ENTRY
       ====================================================================== */}
       {editingClient && (
         <div
@@ -4697,13 +6122,26 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
             aria-modal="true"
             aria-label={editingClient.name ? `Editare client ${editingClient.name}` : 'Adaugă client nou'}
             onClick={(e) => e.stopPropagation()}
-            className="tahoe-glass-elevated rounded-[26px] max-w-lg w-full p-6 space-y-4 shadow-2xl border border-white/20 max-h-[92vh] overflow-y-auto overscroll-contain"
+            className="tahoe-glass-elevated rounded-[26px] max-w-2xl w-full p-5 sm:p-6 space-y-4 shadow-2xl border border-white/20 max-h-[92vh] overflow-y-auto overscroll-contain"
           >
             <div className="flex flex-nowrap items-start justify-between gap-3 border-b border-white/15 pb-3">
-              <div className="min-w-0 flex-1">
-                <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#64D2FF]">
-                  BAZĂ CLIENȚI & CONTRACTE COMERCIALE
-                </span>
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#64D2FF]">
+                    BAZĂ DE CLIENȚI
+                  </span>
+                  <span
+                    data-testid="client-modal-country-badge"
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/12 text-[10.5px] font-bold text-white/85"
+                  >
+                    <CountryFlagBadge code={editingClient.countryCode || 'RO'} showCode={false} />
+                    <span>
+                      {(editingClient.countryCode || 'RO').toUpperCase() === 'RO'
+                        ? 'RO · România (Intern)'
+                        : `${(editingClient.countryCode || 'EU').toUpperCase()} · ${getCountryDisplayName(editingClient.countryCode)} (Extern)`}
+                    </span>
+                  </span>
+                </div>
                 <h3 className="text-lg font-extrabold text-white truncate">
                   {editingClient.name || 'Adaugă Client Nou în Bază'}
                 </h3>
@@ -4719,8 +6157,8 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveClientRecord} className="space-y-3 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="sm:col-span-2">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-5">
                   <label className="block font-bold text-white/80 mb-1">
                     Denumire Companie Client
                   </label>
@@ -4731,222 +6169,172 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                     onChange={(e) =>
                       setEditingClient({ ...editingClient, name: e.target.value })
                     }
-                    placeholder="Ex: Agrana Fruit Central"
+                    placeholder=""
                     className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-bold border border-white/15"
                   />
                 </div>
-                <div>
-                  <label className="block font-bold text-white/80 mb-1">
-                    Cod CUI / VAT
+                <div className="sm:col-span-3">
+                  <label className="flex items-center justify-between gap-1 font-bold text-white/80 mb-1">
+                    <span>Țară Firmă</span>
+                    <CountryFlagBadge code={editingClient.countryCode || 'RO'} showCode={false} />
                   </label>
+                  <select
+                    data-testid="client-country-select"
+                    aria-label="Țară Firmă"
+                    value={(editingClient.countryCode || 'RO').toUpperCase()}
+                    onChange={(e) =>
+                      setEditingClient({
+                        ...editingClient,
+                        countryCode: e.target.value.toUpperCase(),
+                      })
+                    }
+                    className="w-full tahoe-card-inner rounded-xl px-2.5 py-2 text-white font-bold border border-white/15 cursor-pointer"
+                  >
+                    {COUNTRY_FLAG_OPTIONS.map((opt) => (
+                      <option key={opt.code} value={opt.code}>
+                        {opt.code} — {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-4">
+                  <div className="flex items-center justify-between gap-1.5 mb-1 whitespace-nowrap">
+                    <label className="font-bold text-white/80 inline-flex items-center gap-1 whitespace-nowrap">
+                      <span>Cod CUI / VAT</span>
+                      {cuiAutoFillStatus && !isAutoFillingCui && (
+                        <span title={cuiAutoFillStatus} className="inline-flex items-center shrink-0">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-[#30D158]" />
+                        </span>
+                      )}
+                    </label>
+                    {authToken && (
+                      <button
+                        type="button"
+                        disabled={isAutoFillingCui || (!editingClient.vatCode.trim() && !editingClient.name.trim())}
+                        onClick={() => {
+                          if (!editingClient) return;
+                          void runClientFormCuiLookup({
+                            clientId: editingClient.id,
+                            name: editingClient.name,
+                            vatCode: editingClient.vatCode,
+                            countryCode: editingClient.countryCode,
+                            isManual: true,
+                          });
+                        }}
+                        className="text-[10.5px] font-extrabold text-[#64D2FF] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
+                        title="Preia automat denumirea, sediul social și administratorul din ANAF / ONRC / VIES"
+                      >
+                        {isAutoFillingCui ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <ChartNoAxesCombined className="w-3 h-3" />
+                        )}
+                        <span>{isAutoFillingCui ? 'Caut...' : 'Verifică CUI'}</span>
+                      </button>
+                    )}
+                  </div>
                   <input
                     type="text"
                     required
                     value={editingClient.vatCode}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const cleanPrefix = val.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+                      const leadRaw = /^([A-Z]{2})/.exec(cleanPrefix)?.[1];
+                      const recognizedLead =
+                        leadRaw &&
+                        (leadRaw === 'EL' ||
+                          COUNTRY_FLAG_OPTIONS.some((o) => o.code === leadRaw))
+                          ? leadRaw === 'EL'
+                            ? 'GR'
+                            : leadRaw
+                          : '';
+                      // Schimbăm automat țara DOAR când utilizatorul tastează explicit un prefix ISO de 2 litere (ex: BE..., DE..., RO...)
+                      // NICIODATĂ nu suprascriem o țară străină selectată înapoi pe RO când se introduc cifre sau puncte (ex: 0785.292.895)
+                      const nextCountry = recognizedLead || editingClient.countryCode || 'RO';
+                      setCuiAutoFillStatus(null);
                       setEditingClient({
                         ...editingClient,
-                        vatCode: e.target.value,
-                        countryCode:
-                          e.target.value.slice(0, 2).toUpperCase() ||
-                          editingClient.countryCode,
-                      })
-                    }
+                        vatCode: val,
+                        countryCode: nextCountry,
+                      });
+                    }}
+                    onBlur={() => {
+                      const rawVat = editingClient.vatCode.trim();
+                      const cleanVat = rawVat.toUpperCase().replace(/[^A-Z0-9]/g, '');
+                      const selectedCc = (editingClient.countryCode || 'RO').toUpperCase();
+                      const lookupKey = `${selectedCc}:${cleanVat}`;
+                      const isReady =
+                        (selectedCc === 'RO' && /^(?:RO)?\d{6,10}$/.test(cleanVat)) ||
+                        (selectedCc !== 'RO' && /^(?:[A-Z]{2})?[A-Z0-9]{7,13}$/.test(cleanVat)) ||
+                        /^[A-Z]{2}[A-Z0-9]{7,13}$/.test(cleanVat);
+                      if (isReady && lookupKey !== lastAutoLookedVatRef.current && !isAutoFillingCui) {
+                        void runClientFormCuiLookup({
+                          clientId: editingClient.id,
+                          name: editingClient.name,
+                          vatCode: rawVat,
+                          countryCode: selectedCc,
+                          isManual: false,
+                        });
+                      }
+                    }}
+                    placeholder=""
                     className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-bold border border-white/15"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Sediu Social (Auto din ANAF / VIES + Asistență Google Maps) */}
+              <div
+                data-testid="client-hq-address-wrap"
+                className="tahoe-card-inner rounded-2xl p-3 border border-white/12 space-y-1.5"
+              >
                 <GoogleMapsAddressInput
-                  label="Oraș / Hub Implicit Încărcare"
-                  required
-                  value={editingClient.defaultFromCity}
+                  label="Sediu Social Oficial (preluat automat din CUI/VAT · asistat Google Maps)"
+                  inputTestId="client-hq-addr-input"
+                  preferFullAddressOnly
+                  value={editingClient.address ?? ''}
                   onChange={(val) =>
-                    setEditingClient({
-                      ...editingClient,
-                      defaultFromCity: val.split(',')[0].trim(),
-                    })
+                    setEditingClient((prev) => (prev ? { ...prev, address: val } : prev))
                   }
-                />
-                <GoogleMapsAddressInput
-                  label="Oraș / Hub Implicit Descărcare"
-                  required
-                  value={editingClient.defaultToCity}
-                  onChange={(val) =>
-                    setEditingClient({
-                      ...editingClient,
-                      defaultToCity: val.split(',')[0].trim(),
-                    })
+                  onSelectPlace={(place) =>
+                    setEditingClient((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            address: place.fullAddress,
+                            countryCode: prev.countryCode || place.countryCode,
+                          }
+                        : prev
+                    )
                   }
+                  placeholder=""
                 />
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-bold text-white/80 mb-1">
-                    LDM Implicit
-                  </label>
-                  <input
-                    type="number"
-                    step="0.2"
-                    min="0.4"
-                    max="13.6"
-                    required
-                    value={editingClient.defaultLdm}
-                    onChange={(e) =>
-                      setEditingClient({
-                        ...editingClient,
-                        defaultLdm: Number(e.target.value),
-                      })
-                    }
-                    className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-bold tabular-nums border border-white/15"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-white/80 mb-1">
-                    Tonaj (T)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    required
-                    value={editingClient.defaultWeightTons}
-                    onChange={(e) =>
-                      setEditingClient({
-                        ...editingClient,
-                        defaultWeightTons: Number(e.target.value),
-                      })
-                    }
-                    className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-bold tabular-nums border border-white/15"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-white/80 mb-1">
-                    Temp (°C)
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    value={editingClient.defaultTemp}
-                    onChange={(e) =>
-                      setEditingClient({
-                        ...editingClient,
-                        defaultTemp: Number(e.target.value),
-                      })
-                    }
-                    className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-bold tabular-nums border border-white/15"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-bold text-white/80 mb-1">
-                    Tarif Contract (€/km)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    required
-                    value={editingClient.rateEurPerKm ?? 1.42}
-                    onChange={(e) =>
-                      setEditingClient({
-                        ...editingClient,
-                        rateEurPerKm: Number(e.target.value),
-                      })
-                    }
-                    className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-[#30D158] font-bold tabular-nums border border-white/15"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-white/80 mb-1">
-                    Tarif Grupaj (€/LDM)
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    value={editingClient.rateEurPerLdm ?? 195}
-                    onChange={(e) =>
-                      setEditingClient({
-                        ...editingClient,
-                        rateEurPerLdm: Number(e.target.value),
-                      })
-                    }
-                    className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-[#30D158] font-bold tabular-nums border border-white/15"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-white/80 mb-1">
-                    Termen Plată (zile)
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    value={editingClient.paymentTermDays ?? 30}
-                    onChange={(e) =>
-                      setEditingClient({
-                        ...editingClient,
-                        paymentTermDays: Number(e.target.value),
-                      })
-                    }
-                    className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-bold tabular-nums border border-white/15"
-                  />
-                </div>
+                {cuiAutoFillStatus && (editingClient.address || '').trim().length > 0 && (
+                  <div className="flex items-center gap-1.5 text-[10.5px] font-semibold text-[#30D158]">
+                    <CheckCircle2 className="w-3 h-3 shrink-0" />
+                    <span>Sediu social preluat automat din registru</span>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-white/80 mb-1">
-                    Categorie Marfă
+                    Persoană de Contact / Administrator / Director
                   </label>
                   <input
+                    data-testid="client-contact-admin-input"
                     type="text"
-                    value={editingClient.cargoCategory}
-                    onChange={(e) =>
-                      setEditingClient({
-                        ...editingClient,
-                        cargoCategory: e.target.value,
-                      })
-                    }
-                    placeholder="Ex: Lactate & Proaspete (+4°C)"
-                    className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-bold border border-white/15"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-white/80 mb-1">
-                    Persoană de Contact
-                  </label>
-                  <input
-                    type="text"
-                    value={editingClient.contactPerson ?? ''}
+                    value={editingClient.contactPerson || editingClient.administrator || ''}
                     onChange={(e) =>
                       setEditingClient({
                         ...editingClient,
                         contactPerson: e.target.value,
+                        administrator: e.target.value,
                       })
                     }
-                    placeholder="Responsabil Logistică"
-                    className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-bold border border-white/15"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-white/80 mb-1">
-                    E-mail Client
-                  </label>
-                  <input
-                    type="email"
-                    value={editingClient.email ?? ''}
-                    onChange={(e) =>
-                      setEditingClient({
-                        ...editingClient,
-                        email: e.target.value,
-                      })
-                    }
-                    placeholder="logistica@client.eu"
+                    placeholder=""
                     className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-bold border border-white/15"
                   />
                 </div>
@@ -4963,26 +6351,280 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                         phone: e.target.value,
                       })
                     }
-                    placeholder="+40 722 000 000"
+                    placeholder=""
                     className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-bold border border-white/15"
                   />
                 </div>
               </div>
 
-              <div className="pt-3 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditingClient(null)}
-                  className="px-4 py-2 rounded-full tahoe-btn-secondary text-white font-bold cursor-pointer"
-                >
-                  Anulează
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 rounded-full tahoe-btn-primary text-white font-bold cursor-pointer"
-                >
-                  Salvează Client în Bază
-                </button>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-5">
+                  <label className="block font-bold text-white/80 mb-1">
+                    E-mail Client
+                  </label>
+                  <input
+                    type="email"
+                    value={editingClient.email ?? ''}
+                    onChange={(e) =>
+                      setEditingClient({
+                        ...editingClient,
+                        email: e.target.value,
+                      })
+                    }
+                    placeholder=""
+                    className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-bold border border-white/15"
+                  />
+                </div>
+                <div className="sm:col-span-5">
+                  <label className="block font-bold text-white/80 mb-1">
+                    Website Firmă
+                  </label>
+                  <input
+                    data-testid="client-website-input"
+                    type="text"
+                    value={editingClient.website ?? ''}
+                    onChange={(e) =>
+                      setEditingClient({
+                        ...editingClient,
+                        website: e.target.value,
+                      })
+                    }
+                    placeholder=""
+                    className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-bold border border-white/15"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-bold text-white/80 mb-1">
+                    Scadență (zile)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={editingClient.paymentTermDays ?? 30}
+                    onChange={(e) =>
+                      setEditingClient({
+                        ...editingClient,
+                        paymentTermDays: Number(e.target.value),
+                      })
+                    }
+                    className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-bold tabular-nums border border-white/15"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block font-bold text-white/80 mb-1">
+                    Domeniu / Observații Client (opțional)
+                  </label>
+                  <input
+                    type="text"
+                    value={editingClient.cargoCategory}
+                    onChange={(e) =>
+                      setEditingClient({
+                        ...editingClient,
+                        cargoCategory: e.target.value,
+                      })
+                    }
+                    placeholder=""
+                    className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-bold border border-white/15"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-white/80 mb-1">
+                    Nr. Reg. Com. (ONRC)
+                  </label>
+                  <input
+                    type="text"
+                    value={editingClient.regCom ?? ''}
+                    onChange={(e) =>
+                      setEditingClient({
+                        ...editingClient,
+                        regCom: e.target.value,
+                      })
+                    }
+                    placeholder=""
+                    className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-bold border border-white/15 tabular-nums"
+                  />
+                </div>
+              </div>
+
+              {/* Puncte de Lucru / Adrese Încărcare-Descărcare asistate cu Google Maps */}
+              <div className="tahoe-card-inner rounded-2xl p-3 border border-white/12 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#64D2FF]">
+                    <MapPin className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Puncte de Lucru / Depozite ({(editingClient.workLocations || []).length})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="add-client-work-loc-btn"
+                    onClick={() =>
+                      setEditingClient((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              workLocations: [
+                                ...(prev.workLocations || []),
+                                {
+                                  id: `wl-${Date.now()}`,
+                                  label: `Punct de lucru #${(prev.workLocations || []).length + 1}`,
+                                  address: '',
+                                  countryCode: prev.countryCode || 'RO',
+                                },
+                              ],
+                            }
+                          : prev
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-full tahoe-btn-secondary text-[#64D2FF] text-[10.5px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Adaugă Punct de Lucru</span>
+                  </button>
+                </div>
+
+                {(editingClient.workLocations || []).length === 0 ? (
+                  <p className="text-[11px] text-white/55">
+                    Adaugă depozite, fabrici sau puncte de încărcare/descărcare folosind căutarea Google Maps pentru adrese exacte.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {(editingClient.workLocations || []).map((wl, wIdx) => (
+                      <div
+                        key={wl.id}
+                        data-testid={`client-work-loc-${wIdx}`}
+                        className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10 space-y-2"
+                      >
+                        <div className="flex items-center gap-2">
+                          <CountryFlagBadge code={wl.countryCode || editingClient.countryCode || 'RO'} />
+                          <input
+                            type="text"
+                            data-testid={`client-work-loc-label-${wIdx}`}
+                            value={wl.label}
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+                              setEditingClient((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      workLocations: (prev.workLocations || []).map((item) =>
+                                        item.id === wl.id ? { ...item, label: nextVal } : item
+                                      ),
+                                    }
+                                  : prev
+                              );
+                            }}
+                            placeholder="Denumire punct de lucru"
+                            className="flex-1 min-w-0 tahoe-card-inner rounded-xl px-2.5 py-1.5 text-white font-bold border border-white/15 text-[11px]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingClient((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      workLocations: (prev.workLocations || []).filter(
+                                        (item) => item.id !== wl.id
+                                      ),
+                                    }
+                                  : prev
+                              )
+                            }
+                            aria-label={`Șterge ${wl.label || 'punct de lucru'}`}
+                            className="p-1.5 rounded-full tahoe-btn-secondary text-rose-300 hover:bg-rose-500/20 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <GoogleMapsAddressInput
+                          preferFullAddressOnly
+                          inputTestId={`client-work-loc-addr-${wIdx}`}
+                          value={wl.address}
+                          onChange={(val) =>
+                            setEditingClient((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    workLocations: (prev.workLocations || []).map((item) =>
+                                      item.id === wl.id ? { ...item, address: val } : item
+                                    ),
+                                  }
+                                : prev
+                            )
+                          }
+                          onSelectPlace={(place) =>
+                            setEditingClient((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    workLocations: (prev.workLocations || []).map((item) =>
+                                      item.id === wl.id
+                                        ? {
+                                            ...item,
+                                            address: place.fullAddress,
+                                            city: place.city,
+                                            countryCode: place.countryCode,
+                                            lat: place.lat,
+                                            lng: place.lng,
+                                          }
+                                        : item
+                                    ),
+                                  }
+                                : prev
+                            )
+                          }
+                          placeholder="Adresă Google Maps"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-3 flex flex-wrap items-center justify-between gap-2">
+                {authToken && (editingClient.vatCode.trim().length >= 4 || editingClient.name.trim().length >= 3) ? (
+                  <button
+                    type="button"
+                    data-testid="client-modal-company-analysis-btn"
+                    onClick={() => {
+                      if (!editingClient) return;
+                      const existingMatch = clientsList.find((c) => c.id === editingClient.id) || null;
+                      setVerifyingClientState({
+                        client: existingMatch,
+                        initialName: editingClient.name,
+                        initialVatCode: editingClient.vatCode,
+                        initialCountryCode: editingClient.countryCode,
+                        autoVerifyOnOpen: true,
+                      });
+                    }}
+                    className="px-3.5 py-2 rounded-full tahoe-btn-secondary text-[#64D2FF] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    title="Deschide analiza completă a firmei (Bilanțuri, Altman Z, Administratori ONRC, Just.ro)"
+                  >
+                    <ChartNoAxesCombined className="w-3.5 h-3.5" />
+                    <span>Analiză firmă</span>
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    onClick={() => setEditingClient(null)}
+                    className="px-4 py-2 rounded-full tahoe-btn-secondary text-white font-bold cursor-pointer"
+                  >
+                    Anulează
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2 rounded-full tahoe-btn-primary text-white font-bold cursor-pointer"
+                  >
+                    Salvează client
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -5012,24 +6654,103 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
         />
       )}
 
+      {/* Client Official Verification & Risk Modal (portal.just.ro + ANAF + VIES + GLEIF + Admins) */}
+      <ClientVerificationModal
+        open={Boolean(verifyingClientState)}
+        onClose={() => setVerifyingClientState(null)}
+        client={verifyingClientState?.client || null}
+        initialName={verifyingClientState?.initialName}
+        initialVatCode={verifyingClientState?.initialVatCode}
+        initialCountryCode={verifyingClientState?.initialCountryCode}
+        autoVerifyOnOpen={verifyingClientState?.autoVerifyOnOpen ?? true}
+        authToken={authToken}
+        tenantId={activeTenant?.id || 'blue-trans'}
+        userRole={userRole}
+        integrationStatus={integrationStatus}
+        onVerificationComplete={(rep: ClientVerificationReport, updatedWorkspace?: TmsWorkspacePayload) => {
+          if (verifyingClientState?.client) {
+            applyClientVerificationResult(
+              verifyingClientState.client.id,
+              rep,
+              updatedWorkspace,
+              `Verificat oficial client: ${verifyingClientState.client.name}`
+            );
+          }
+        }}
+        onSaveAdministratorToClient={(clientId, adminText) => {
+          const updatedList = clientsList.map((c) =>
+            c.id === clientId
+              ? {
+                ...c,
+                contactPerson: adminText,
+                administrator: adminText,
+                administrators: adminText
+                  .split(/[;,]+/)
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              }
+              : c
+          );
+          commitClients(updatedList, 'Actualizat administrator / contact client');
+          setFeedback('Administratorul / contactul clientului a fost salvat în baza de date.');
+        }}
+        onAddClientFromReport={(rep) => {
+          const adminsJoined = rep.administrators.map((a) => a.name).join(', ');
+          const newRec: SavedClientRecord = {
+            id: `cli-${Date.now()}`,
+            name:
+              rep.anafGeneral?.denumire ||
+              rep.vies?.name ||
+              rep.gleif?.legalName ||
+              rep.inputName ||
+              rep.vatCode,
+            countryCode: rep.countryCode || 'RO',
+            vatCode: rep.vatCode || '',
+            defaultFromCity: '',
+            defaultToCity: '',
+            defaultTemp: 0,
+            defaultLdm: 0,
+            defaultWeightTons: 0,
+            cargoCategory: rep.anafBilantYears[0]?.caenDesc || rep.euRegistry?.caenDesc || '',
+            contactPerson: adminsJoined,
+            email: rep.contactInfo?.email || rep.euRegistry?.email || '',
+            phone: rep.contactInfo?.phone || rep.anafGeneral?.telefon || rep.euRegistry?.phone || '',
+            website: rep.contactInfo?.website || rep.euRegistry?.website || '',
+            paymentTermDays: rep.summary.recommendedPaymentDays || 30,
+            regCom: rep.anafGeneral?.nrRegCom || rep.euRegistry?.regNumber || rep.summary?.regCom || rep.gleif?.registeredAs || '',
+            caenCode: rep.anafGeneral?.codCaen || rep.euRegistry?.caenCode || rep.summary?.caenCode || '',
+            address: rep.anafGeneral?.adresaCompleta || rep.euRegistry?.address || rep.vies?.address || rep.gleif?.fullAddress || '',
+            administrator: adminsJoined,
+            administrators: rep.administrators.map((a) => a.name),
+            verificationSummary: rep.summary,
+          };
+          commitClients([newRec, ...clientsList], `Adăugat client verificat: ${newRec.name}`);
+          setVerifyingClientState(null);
+          setFeedback(`Clientul "${newRec.name}" a fost adăugat în baza de clienți împreună cu raportul de risc.`);
+        }}
+        onOpenIntegrations={() => {
+          setFeedback('Accesează Flotă → Integrări API pentru a introduce cheia FirmeAPI / OpenAPI / Termene.');
+        }}
+      />
+
       {/* Printable CMR & Fiscal Invoice Modal */}
       <CmrAndInvoiceModal
         docData={printableDoc}
         supplierProfile={
           resolvedLegalProfile
             ? {
-                name: resolvedLegalProfile.companyName,
-                cif: resolvedLegalProfile.companyCif,
-                regCom: resolvedLegalProfile.regCom,
-                address: resolvedLegalProfile.address,
-                ibanEur: resolvedLegalProfile.ibanEur,
-                swift: resolvedLegalProfile.swift,
-              }
+              name: resolvedLegalProfile.companyName,
+              cif: resolvedLegalProfile.companyCif,
+              regCom: resolvedLegalProfile.regCom,
+              address: resolvedLegalProfile.address,
+              ibanEur: resolvedLegalProfile.ibanEur,
+              swift: resolvedLegalProfile.swift,
+            }
             : activeTenant
               ? {
-                  name: activeTenant.name,
-                  cif: activeTenant.vatCode,
-                }
+                name: activeTenant.name,
+                cif: activeTenant.vatCode,
+              }
               : undefined
         }
         onClose={() => setPrintableDoc(null)}
@@ -5097,7 +6818,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                   type="text"
                   value={bulkDriverAssembly}
                   onChange={(e) => setBulkDriverAssembly(e.target.value)}
-                  placeholder="ex: BH 46 STS + BH 67 STS"
+                  placeholder=""
                   className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-semibold border border-white/15"
                 />
               </div>
@@ -5109,7 +6830,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                   type="text"
                   value={bulkDriverLicenseExpiry}
                   onChange={(e) => setBulkDriverLicenseExpiry(e.target.value)}
-                  placeholder="ex: 15.08.2030"
+                  placeholder=""
                   className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-semibold border border-white/15"
                 />
               </div>
@@ -5121,7 +6842,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                   type="text"
                   value={bulkDriverTachoExpiry}
                   onChange={(e) => setBulkDriverTachoExpiry(e.target.value)}
-                  placeholder="ex: 12.09.2029"
+                  placeholder=""
                   className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-semibold border border-white/15"
                 />
               </div>
@@ -5198,52 +6919,11 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                   maxLength={3}
                   value={bulkClientCountry}
                   onChange={(e) => setBulkClientCountry(e.target.value)}
-                  placeholder="ex: DE, NL, RO"
+                  placeholder=""
                   className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-semibold border border-white/15 uppercase"
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-white/65 mb-1">
-                  Temperatură (°C)
-                </label>
-                <input
-                  type="number"
-                  step="1"
-                  value={bulkClientTemp}
-                  onChange={(e) => setBulkClientTemp(e.target.value)}
-                  placeholder="ex: 4 sau -18"
-                  className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-semibold border border-white/15"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-white/65 mb-1">
-                  Tarif (€/km)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={bulkClientRateKm}
-                  onChange={(e) => setBulkClientRateKm(e.target.value)}
-                  placeholder="ex: 1.50"
-                  className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-semibold border border-white/15"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-white/65 mb-1">
-                  Tarif (€/LDM)
-                </label>
-                <input
-                  type="number"
-                  step="1"
-                  min="0"
-                  value={bulkClientRateLdm}
-                  onChange={(e) => setBulkClientRateLdm(e.target.value)}
-                  placeholder="ex: 210"
-                  className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-semibold border border-white/15"
-                />
-              </div>
-              <div className="sm:col-span-2">
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-white/65 mb-1">
                   Scadență Plată (zile)
                 </label>
@@ -5253,7 +6933,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                   min="0"
                   value={bulkClientPayTerm}
                   onChange={(e) => setBulkClientPayTerm(e.target.value)}
-                  placeholder="ex: 45"
+                  placeholder=""
                   className="w-full tahoe-card-inner rounded-xl px-3 py-2 text-white font-semibold border border-white/15"
                 />
               </div>

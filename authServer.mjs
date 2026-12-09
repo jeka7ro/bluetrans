@@ -289,8 +289,24 @@ function normalizeTenantScope(rawTenant, role) {
     : 'blue-trans'
 }
 
+function normalizeBnrCurrencies(raw) {
+  if (!Array.isArray(raw)) return null
+  const seen = new Set()
+  const out = []
+  for (const item of raw) {
+    const code = String(item || '').trim().toUpperCase()
+    if (/^[A-Z]{3}$/.test(code) && !seen.has(code)) {
+      seen.add(code)
+      out.push(code)
+      if (out.length >= 25) break
+    }
+  }
+  return out.length > 0 ? out : null
+}
+
 function toPublicUser(u) {
   const tenantId = resolveUserTenantScope(u)
+  const bnrCurrencies = normalizeBnrCurrencies(u.bnrCurrencies)
   return {
     id: u.id,
     name: u.name,
@@ -303,6 +319,7 @@ function toPublicUser(u) {
     status: u.status,
     createdAt: u.createdAt || '',
     lastLoginAt: u.lastLoginAt || '',
+    ...(bnrCurrencies ? { bnrCurrencies } : {}),
   }
 }
 
@@ -783,6 +800,51 @@ export function handleAuthApiRequest(req, res, authDbPath) {
         sendJson(res, code, {
           ok: false,
           error: err instanceof Error ? err.message : 'Eroare la activarea contului.',
+        })
+      }
+    })()
+    return true
+  }
+
+  // 5b. POST /api/auth/me/preferences (salvare preferințe personale pentru ORICE utilizator autentificat)
+  if (req.method === 'POST' && reqPath === '/api/auth/me/preferences') {
+    void (async () => {
+      try {
+        const store = loadAuthStore(authDbPath)
+        const found = resolveSessionUser(store, req, authDbPath)
+        if (!found) {
+          sendJson(res, 401, {
+            ok: false,
+            error: 'Autentificare necesară pentru salvarea preferințelor.',
+          })
+          return
+        }
+        const body = await readSmallJsonBody(req)
+        const nextBnr = normalizeBnrCurrencies(body?.bnrCurrencies)
+        if (!nextBnr) {
+          sendJson(res, 400, {
+            ok: false,
+            error: 'Selectează cel puțin o valută validă (ex: EUR, PLN, HUF).',
+          })
+          return
+        }
+        const freshStore = loadAuthStore(authDbPath)
+        const freshUser = freshStore.users.find((u) => u.id === found.user.id)
+        if (!freshUser || freshUser.status !== 'ACTIVE') {
+          sendJson(res, 401, { ok: false, error: 'Cont indisponibil.' })
+          return
+        }
+        freshUser.bnrCurrencies = nextBnr
+        saveAuthStore(authDbPath, freshStore)
+        sendJson(res, 200, { ok: true, user: toPublicUser(freshUser) })
+      } catch (err) {
+        const code =
+          err && typeof err === 'object' && 'statusCode' in err
+            ? Number(err.statusCode) || 500
+            : 500
+        sendJson(res, code, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare la salvarea preferințelor.',
         })
       }
     })()

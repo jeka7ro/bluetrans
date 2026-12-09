@@ -215,7 +215,7 @@ export const CmrAndInvoiceModal: React.FC<CmrAndInvoiceModalProps> = ({
                 >
                   <Receipt className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                   <span className="sm:hidden truncate">Factură</span>
-                  <span className="hidden sm:inline">Factură (EUR)</span>
+                  <span className="hidden sm:inline">Factură EUR</span>
                 </button>
               </>
             )}
@@ -225,11 +225,11 @@ export const CmrAndInvoiceModal: React.FC<CmrAndInvoiceModalProps> = ({
             <button
               type="button"
               onClick={() => window.print()}
-              className="tahoe-btn-primary min-h-[38px] sm:min-h-0 px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-full text-white text-[11px] sm:text-xs font-extrabold flex items-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
+              title="Printează / Export PDF"
+              aria-label="Printează / Export PDF"
+              className="tahoe-btn-primary w-9 h-9 rounded-full text-white flex items-center justify-center whitespace-nowrap cursor-pointer shrink-0 transition"
             >
-              <Printer className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-              <span className="sm:hidden">PDF</span>
-              <span className="hidden sm:inline">Printează / Export PDF</span>
+              <Printer className="w-4 h-4 shrink-0" />
             </button>
             <button
               type="button"

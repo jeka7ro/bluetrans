@@ -10,6 +10,7 @@ import type { CargoOrder, ClientShipmentProposal, TrailerUnit } from '../data/mo
 import { rankTrailersForOrder } from '../data/ldmEngine';
 import { OrderDecisionModal } from './OrderDecisionModal';
 import { DemoBadge } from './DemoBadge';
+import { FloatingToast } from './FloatingToast';
 import {
   getRealFleet,
   loadPersistedFleetItems,
@@ -130,21 +131,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {toast && (
-        <div
-          className="px-4 py-2.5 rounded-2xl shadow-lg text-xs sm:text-sm font-bold flex items-center justify-between gap-3"
-          style={{ backgroundColor: '#0A84FF', color: '#ffffff' }}
-        >
-          <span style={{ color: '#ffffff' }}>{toast}</span>
-          <button
-            onClick={() => setToast(null)}
-            className="px-3 py-1 rounded-full text-xs font-extrabold cursor-pointer shrink-0"
-            style={{ backgroundColor: '#ffffff', color: '#0369a1' }}
-          >
-            OK
-          </button>
-        </div>
-      )}
+      <FloatingToast message={toast} onClose={() => setToast(null)} />
 
       {decisionOrder && (
         <OrderDecisionModal

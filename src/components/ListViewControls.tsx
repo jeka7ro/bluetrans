@@ -730,6 +730,7 @@ interface ExportExcelButtonProps {
   label?: string;
   mobileLabel?: string;
   title?: string;
+  iconOnly?: boolean;
   className?: string;
 }
 
@@ -741,6 +742,7 @@ export const ExportExcelButton: React.FC<ExportExcelButtonProps> = ({
   label = 'Export Excel',
   mobileLabel = 'Excel',
   title,
+  iconOnly = false,
   className = '',
 }) => {
   const computedTitle =
@@ -756,14 +758,20 @@ export const ExportExcelButton: React.FC<ExportExcelButtonProps> = ({
       disabled={disabled}
       title={computedTitle}
       aria-label={computedTitle}
-      className={`tahoe-btn-secondary px-3 py-1.5 text-[11px] sm:text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 transition ${className}`}
+      className={`tahoe-btn-secondary ${
+        iconOnly ? 'w-8 h-8 rounded-full justify-center p-0' : 'px-3 py-1.5 gap-1.5'
+      } text-[11px] sm:text-xs font-bold inline-flex items-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 transition ${className}`}
     >
       <FileSpreadsheet
         className="w-3.5 h-3.5 text-emerald-400 shrink-0"
         aria-hidden="true"
       />
-      <span className="sm:hidden">{mobileLabel}</span>
-      <span className="hidden sm:inline">{label}</span>
+      {!iconOnly && (
+        <>
+          <span className="sm:hidden">{mobileLabel}</span>
+          <span className="hidden sm:inline">{label}</span>
+        </>
+      )}
     </button>
   );
 };
@@ -774,6 +782,7 @@ interface ImportSpreadsheetButtonProps {
   label?: string;
   mobileLabel?: string;
   title?: string;
+  iconOnly?: boolean;
   className?: string;
 }
 
@@ -784,6 +793,7 @@ export const ImportSpreadsheetButton: React.FC<ImportSpreadsheetButtonProps> = (
   label = 'Import Excel/CSV',
   mobileLabel = 'Import',
   title = 'Importă date din fișier Excel (.xlsx) sau CSV',
+  iconOnly = false,
   className = '',
 }) => (
   <button
@@ -792,13 +802,19 @@ export const ImportSpreadsheetButton: React.FC<ImportSpreadsheetButtonProps> = (
     disabled={disabled}
     title={title}
     aria-label={title}
-    className={`tahoe-btn-secondary px-3 py-1.5 text-[11px] sm:text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 transition ${className}`}
+    className={`tahoe-btn-secondary ${
+      iconOnly ? 'w-8 h-8 rounded-full justify-center p-0' : 'px-3 py-1.5 gap-1.5'
+    } text-[11px] sm:text-xs font-bold inline-flex items-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 transition ${className}`}
   >
     <Upload
       className="w-3.5 h-3.5 text-[#0A84FF] shrink-0"
       aria-hidden="true"
     />
-    <span className="sm:hidden">{mobileLabel}</span>
-    <span className="hidden sm:inline">{label}</span>
+    {!iconOnly && (
+      <>
+        <span className="sm:hidden">{mobileLabel}</span>
+        <span className="hidden sm:inline">{label}</span>
+      </>
+    )}
   </button>
 );

@@ -467,7 +467,7 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
               }`}
             >
               <FilePlus2 className="w-3.5 h-3.5 shrink-0" />
-              <span>+ Adaugă document</span>
+              <span>Adaugă document</span>
             </button>
           </div>
 
@@ -479,14 +479,15 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                   panelMode === 'edit' ? closeFormPanel() : openEditPanel(activeDoc)
                 }
                 aria-pressed={panelMode === 'edit'}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition ${
+                title="Editează document"
+                aria-label="Editează document"
+                className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition ${
                   panelMode === 'edit'
                     ? 'bg-[#0A84FF]/15 border border-[#0A84FF]/45 text-[#0A84FF]'
                     : 'tahoe-btn-secondary text-white/85 hover:text-white'
                 }`}
               >
                 <Pencil className="w-3.5 h-3.5 shrink-0" />
-                <span>Editează</span>
               </button>
 
               <button
@@ -495,7 +496,9 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                   setPanelMode('view');
                   setConfirmDelete((prev) => !prev);
                 }}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition ${
+                title="Șterge document"
+                aria-label="Șterge document"
+                className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition ${
                   confirmDelete
                     ? 'bg-red-600 border border-red-500 text-white'
                     : 'tahoe-btn-secondary text-red-400 hover:text-red-500'
@@ -506,9 +509,6 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                   className="w-3.5 h-3.5 shrink-0"
                   style={confirmDelete ? { color: '#ffffff' } : undefined}
                 />
-                <span style={confirmDelete ? { color: '#ffffff' } : undefined}>
-                  Șterge
-                </span>
               </button>
 
               <a
@@ -524,7 +524,9 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
               <a
                 href={activeDoc.url}
                 download={activeDoc.fileName}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
+                title="Descarcă document"
+                aria-label="Descarcă document"
+                className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition ${
                   panelMode === 'view'
                     ? 'tahoe-btn-primary text-white shadow-sm'
                     : 'tahoe-btn-secondary text-white/90'
@@ -535,9 +537,6 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                   className="w-3.5 h-3.5 shrink-0"
                   style={panelMode === 'view' ? { color: '#ffffff' } : undefined}
                 />
-                <span style={panelMode === 'view' ? { color: '#ffffff' } : undefined}>
-                  Descarcă
-                </span>
               </a>
             </div>
           )}
@@ -642,7 +641,7 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                   type="text"
                   value={draftCustomTitle}
                   onChange={(e) => setDraftCustomTitle(e.target.value)}
-                  placeholder="ex: Talon față-verso / Poliță RCA 2026"
+                  placeholder=""
                   className="w-full h-[38px] tahoe-card-inner rounded-xl px-3 text-xs font-semibold text-white border border-white/15 focus:outline-none focus:border-[#0A84FF]"
                 />
               </div>
@@ -671,7 +670,7 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                   type="text"
                   value={draftNote}
                   onChange={(e) => setDraftNote(e.target.value)}
-                  placeholder="ex: Omniasig #408897 / Anexă..."
+                  placeholder=""
                   className="w-full h-[38px] tahoe-card-inner rounded-xl px-3 text-xs font-semibold text-white border border-white/15 focus:outline-none focus:border-[#0A84FF]"
                 />
               </div>
@@ -706,8 +705,8 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                     {selectedFile
                       ? `${selectedFile.name} (${formatPdfSize(selectedFile.size)})`
                       : panelMode === 'add'
-                        ? 'Alege fișier PDF sau Poză (.pdf, .jpg, .png)'
-                        : 'Înlocuiește fișierul (opțional — PDF / Poză)'}
+                        ? 'Alege fișier'
+                        : 'Înlocuiește fișierul'}
                   </span>
                 </button>
 
@@ -717,7 +716,7 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                     onClick={() => setSelectedFile(null)}
                     className="tahoe-btn-secondary px-2.5 h-8 rounded-full text-[11px] font-semibold cursor-pointer"
                   >
-                    Elimină fișierul ales
+                    Elimină
                   </button>
                 )}
               </div>
@@ -741,9 +740,7 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                   <span style={{ color: '#ffffff' }}>
                     {busy
                       ? 'Se salvează...'
-                      : panelMode === 'add'
-                        ? 'Salvează documentul'
-                        : 'Salvează modificările'}
+                      : 'Salvează'}
                   </span>
                 </button>
               </div>
@@ -812,7 +809,7 @@ export const VehiclePdfViewerModal: React.FC<VehiclePdfViewerModalProps> = ({
                 >
                   <FilePlus2 className="w-4 h-4" style={{ color: '#ffffff' }} />
                   <span style={{ color: '#ffffff' }}>
-                    + Adaugă primul document pentru {plate}
+                    Adaugă primul document pentru {plate}
                   </span>
                 </button>
               )}

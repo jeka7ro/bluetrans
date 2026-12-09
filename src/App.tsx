@@ -38,6 +38,10 @@ import {
   PostSwapAction,
   GroupageCandidateVariant,
   CargoTransferOpportunity,
+  OrderDirectionKind,
+  OrderLoadType,
+  OrderStopPoint,
+  OrderTariffMode,
   formatCountryBadge,
 } from './data/mockData';
 import { PublicClientOfferView } from './components/PublicClientOfferView';
@@ -1454,6 +1458,89 @@ export function App() {
     );
   };
 
+  const releaseCardFromTrailers = (
+    prevTrailers: TrailerUnit[],
+    existing: HourlyPlanningCard,
+    loadIdToRemove?: string
+  ): TrailerUnit[] => {
+    const trailerKey = extractNormalizedPlate(existing.trailerId);
+    const cardLdm = Math.max(0, Number(existing.ldm) || 0);
+    const cardTons = Math.max(0, Number(existing.weightTons) || 0);
+    const orderNeedle = (loadIdToRemove || existing.clientName || '').trim().toLowerCase();
+    const proposalClientNeedle =
+      loadIdToRemove?.startsWith('OFT-') && existing.clientName
+        ? existing.clientName.trim().toLowerCase()
+        : '';
+    const matchesSegmentEntry = (entry: string) => {
+      const lower = entry.toLowerCase();
+      return (
+        (Boolean(orderNeedle) && lower.includes(orderNeedle)) ||
+        (Boolean(proposalClientNeedle) && lower.includes(proposalClientNeedle))
+      );
+    };
+
+    return prevTrailers.map((t) => {
+      const matchesTrailer =
+        t.id === existing.trailerId ||
+        (Boolean(trailerKey) && extractNormalizedPlate(t.id) === trailerKey);
+      if (!matchesTrailer) return t;
+
+      const nextOccupied = Math.max(0, +(t.occupiedLdm - cardLdm).toFixed(1));
+      const nextFree = Math.max(0, +(t.totalLdm - nextOccupied).toFixed(1));
+      const nextWeight = Math.max(0, +(t.currentWeightTons - cardTons).toFixed(1));
+
+      const startIdx = orderNeedle
+        ? t.segments.findIndex((seg) => seg.loadingOrders.some(matchesSegmentEntry))
+        : -1;
+      let endIdx = startIdx;
+      if (startIdx >= 0) {
+        for (let k = startIdx; k < t.segments.length; k++) {
+          if (t.segments[k].unloadingOrders.some(matchesSegmentEntry)) {
+            endIdx = k;
+            break;
+          }
+        }
+      }
+
+      const nextSegments =
+        startIdx >= 0
+          ? t.segments.map((seg, idx) => {
+              if (idx < startIdx || idx > endIdx) return seg;
+              const segNextOcc = Math.max(0, +(seg.occupiedLdm - cardLdm).toFixed(1));
+              const delta = Math.max(0, +(seg.occupiedLdm - segNextOcc).toFixed(1));
+              let z1Next = seg.zone1OccupiedLdm;
+              let z2Next = seg.zone2OccupiedLdm;
+              if (existing.tempCelsius < 0) {
+                const z1Sub = Math.min(seg.zone1OccupiedLdm, delta);
+                z1Next = +(seg.zone1OccupiedLdm - z1Sub).toFixed(1);
+                z2Next = Math.max(0, +(seg.zone2OccupiedLdm - (delta - z1Sub)).toFixed(1));
+              } else {
+                const z2Sub = Math.min(seg.zone2OccupiedLdm, delta);
+                z2Next = +(seg.zone2OccupiedLdm - z2Sub).toFixed(1);
+                z1Next = Math.max(0, +(seg.zone1OccupiedLdm - (delta - z2Sub)).toFixed(1));
+              }
+              return {
+                ...seg,
+                occupiedLdm: segNextOcc,
+                zone1OccupiedLdm: z1Next,
+                zone2OccupiedLdm: z2Next,
+                payloadTons: Math.max(0, +(seg.payloadTons - cardTons).toFixed(1)),
+                loadingOrders: seg.loadingOrders.filter((entry) => !matchesSegmentEntry(entry)),
+                unloadingOrders: seg.unloadingOrders.filter((entry) => !matchesSegmentEntry(entry)),
+              };
+            })
+          : t.segments;
+
+      return {
+        ...t,
+        occupiedLdm: nextOccupied,
+        freeLdm: nextFree,
+        currentWeightTons: nextWeight,
+        segments: nextSegments,
+      };
+    });
+  };
+
   const handleDeletePlanningCard = (cardId: string, linkedLoadId?: string) => {
     const existing = planningCards.find((c) => c.id === cardId);
     const loadIdToRemove = linkedLoadId || existing?.linkedLoadId;
@@ -1461,89 +1548,211 @@ export function App() {
       logAudit(
         `Cursă ștearsă din Calendar: ${existing.clientName} (${existing.routeLabel}, ${existing.ldm} LDM)`
       );
-      const trailerKey = extractNormalizedPlate(existing.trailerId);
-      const cardLdm = Math.max(0, Number(existing.ldm) || 0);
-      const cardTons = Math.max(0, Number(existing.weightTons) || 0);
-      const orderNeedle = (loadIdToRemove || existing.clientName || '').trim().toLowerCase();
-      const proposalClientNeedle =
-        loadIdToRemove?.startsWith('OFT-') && existing.clientName
-          ? existing.clientName.trim().toLowerCase()
-          : '';
-      const matchesSegmentEntry = (entry: string) => {
-        const lower = entry.toLowerCase();
-        return (
-          (Boolean(orderNeedle) && lower.includes(orderNeedle)) ||
-          (Boolean(proposalClientNeedle) && lower.includes(proposalClientNeedle))
-        );
-      };
-
-      setTrailers((prev) =>
-        prev.map((t) => {
-          const matchesTrailer =
-            t.id === existing.trailerId ||
-            (Boolean(trailerKey) && extractNormalizedPlate(t.id) === trailerKey);
-          if (!matchesTrailer) return t;
-
-          const nextOccupied = Math.max(0, +(t.occupiedLdm - cardLdm).toFixed(1));
-          const nextFree = Math.max(0, +(t.totalLdm - nextOccupied).toFixed(1));
-          const nextWeight = Math.max(0, +(t.currentWeightTons - cardTons).toFixed(1));
-
-          const startIdx = orderNeedle
-            ? t.segments.findIndex((seg) => seg.loadingOrders.some(matchesSegmentEntry))
-            : -1;
-          let endIdx = startIdx;
-          if (startIdx >= 0) {
-            for (let k = startIdx; k < t.segments.length; k++) {
-              if (t.segments[k].unloadingOrders.some(matchesSegmentEntry)) {
-                endIdx = k;
-                break;
-              }
-            }
-          }
-
-          const nextSegments =
-            startIdx >= 0
-              ? t.segments.map((seg, idx) => {
-                if (idx < startIdx || idx > endIdx) return seg;
-                const segNextOcc = Math.max(0, +(seg.occupiedLdm - cardLdm).toFixed(1));
-                const delta = Math.max(0, +(seg.occupiedLdm - segNextOcc).toFixed(1));
-                let z1Next = seg.zone1OccupiedLdm;
-                let z2Next = seg.zone2OccupiedLdm;
-                if (existing.tempCelsius < 0) {
-                  const z1Sub = Math.min(seg.zone1OccupiedLdm, delta);
-                  z1Next = +(seg.zone1OccupiedLdm - z1Sub).toFixed(1);
-                  z2Next = Math.max(0, +(seg.zone2OccupiedLdm - (delta - z1Sub)).toFixed(1));
-                } else {
-                  const z2Sub = Math.min(seg.zone2OccupiedLdm, delta);
-                  z2Next = +(seg.zone2OccupiedLdm - z2Sub).toFixed(1);
-                  z1Next = Math.max(0, +(seg.zone1OccupiedLdm - (delta - z2Sub)).toFixed(1));
-                }
-                return {
-                  ...seg,
-                  occupiedLdm: segNextOcc,
-                  zone1OccupiedLdm: z1Next,
-                  zone2OccupiedLdm: z2Next,
-                  payloadTons: Math.max(0, +(seg.payloadTons - cardTons).toFixed(1)),
-                  loadingOrders: seg.loadingOrders.filter((entry) => !matchesSegmentEntry(entry)),
-                  unloadingOrders: seg.unloadingOrders.filter((entry) => !matchesSegmentEntry(entry)),
-                };
-              })
-              : t.segments;
-
-          return {
-            ...t,
-            occupiedLdm: nextOccupied,
-            freeLdm: nextFree,
-            currentWeightTons: nextWeight,
-            segments: nextSegments,
-          };
-        })
-      );
+      setTrailers((prev) => releaseCardFromTrailers(prev, existing, loadIdToRemove));
     }
     setPlanningCards((prev) => prev.filter((c) => c.id !== cardId));
     if (loadIdToRemove) {
       setActiveLoads((prev) => prev.filter((l) => l.id !== loadIdToRemove));
     }
+  };
+
+  const pickOrderWoopExtras = (src: {
+    orderKind?: OrderDirectionKind;
+    loadType?: OrderLoadType;
+    tariffMode?: OrderTariffMode;
+    ratePerKm?: number;
+    routeKm?: number;
+    dislocationKm?: number;
+    currency?: 'EUR' | 'RON';
+    vatPct?: number;
+    paymentTermDays?: number;
+    dispatcherName?: string;
+    orderNotes?: string;
+    extraPickups?: OrderStopPoint[];
+    extraDeliveries?: OrderStopPoint[];
+    estimatedCostEur?: number;
+    deviationHours?: number;
+  }) => ({
+    ...(src.orderKind ? { orderKind: src.orderKind } : {}),
+    ...(src.loadType ? { loadType: src.loadType } : {}),
+    ...(src.tariffMode ? { tariffMode: src.tariffMode } : {}),
+    ...(src.ratePerKm !== undefined ? { ratePerKm: src.ratePerKm } : {}),
+    ...(src.routeKm !== undefined ? { routeKm: src.routeKm } : {}),
+    ...(src.dislocationKm !== undefined ? { dislocationKm: src.dislocationKm } : {}),
+    ...(src.currency ? { currency: src.currency } : {}),
+    ...(src.vatPct !== undefined ? { vatPct: src.vatPct } : {}),
+    ...(src.paymentTermDays !== undefined ? { paymentTermDays: src.paymentTermDays } : {}),
+    ...(src.dispatcherName ? { dispatcherName: src.dispatcherName } : {}),
+    ...(src.orderNotes ? { orderNotes: src.orderNotes } : {}),
+    ...(src.extraPickups?.length ? { extraPickups: src.extraPickups } : {}),
+    ...(src.extraDeliveries?.length ? { extraDeliveries: src.extraDeliveries } : {}),
+    ...(src.estimatedCostEur !== undefined ? { estimatedCostEur: src.estimatedCostEur } : {}),
+    ...(src.deviationHours !== undefined ? { deviationHours: src.deviationHours } : {}),
+  });
+
+  const buildWarehouseOrderFromCard = (
+    card: HourlyPlanningCard,
+    opts?: {
+      warehouseLocation?: string;
+      warehouseTrailerId?: string;
+      warehouseNote?: string;
+    }
+  ): CargoOrder => {
+    const routeParts = card.routeLabel.split('→').map((s) => s.trim());
+    const fromCity = routeParts[0] || card.pickupAddress || 'Depozit';
+    const toCity = routeParts[1] || card.deliveryAddress || 'Destinație';
+    const orderId = card.linkedLoadId || `DEP-${card.id.replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase()}`;
+    const palletsEst = card.pallets ?? Math.max(1, Math.round(card.ldm * 2.5));
+    const dayMeta =
+      getPlanningWeekMeta(card.weekOffset ?? 0, getRomaniaZonedNow()).days[card.dayIndex] ||
+      WEEK_DAYS[card.dayIndex];
+    return {
+      id: orderId,
+      client: card.clientName,
+      fromCity,
+      fromCountry: 'RO',
+      toCity,
+      toCountry: 'EU',
+      ldm: card.ldm,
+      weightTons: card.weightTons,
+      pallets: palletsEst,
+      tempReq: card.tempCelsius,
+      tempZone: card.tempCelsius < 0 ? 'Zona 1 (Față)' : 'Zona 2 (Spate)',
+      revenueEur: card.revenueEur ?? Math.round(card.ldm * 210 + 180),
+      status: 'În depozit',
+      warehouseLocation: opts?.warehouseLocation?.trim() || 'Depozit Oradea (Blue Trans)',
+      ...(opts?.warehouseTrailerId?.trim() ? { warehouseTrailerId: opts.warehouseTrailerId.trim() } : {}),
+      ...(opts?.warehouseNote?.trim() ? { warehouseNote: opts.warehouseNote.trim() } : {}),
+      warehouseMovedAt: new Date().toISOString(),
+      loadingWindow: dayMeta ? `${dayMeta.label} (${dayMeta.date}) ${card.hourSlot}` : card.hourSlot,
+      deliveryDeadline: 'Re-alocare din depozit',
+      stackable: Boolean(card.stackable),
+      palletExchange: Boolean(card.palletExchange),
+      ...(card.pickupAddress ? { pickupAddress: card.pickupAddress } : {}),
+      ...(card.deliveryAddress ? { deliveryAddress: card.deliveryAddress } : {}),
+      ...(card.clientRef ? { clientRef: card.clientRef } : {}),
+      ...(card.palletType ? { palletType: card.palletType } : {}),
+      ...(card.colli !== undefined ? { colli: card.colli } : {}),
+      ...(card.tempMin !== undefined ? { tempMin: card.tempMin } : {}),
+      ...(card.tempMax !== undefined ? { tempMax: card.tempMax } : {}),
+      ...(card.loadingRef ? { loadingRef: card.loadingRef } : {}),
+      ...(card.deliveryRef ? { deliveryRef: card.deliveryRef } : {}),
+      ...(card.crossingInfo ? { crossingInfo: card.crossingInfo } : {}),
+      ...(card.subcontractorInfo ? { subcontractorInfo: card.subcontractorInfo } : {}),
+      ...pickOrderWoopExtras(card),
+    };
+  };
+
+  const handleMovePlanningCardToWarehouse = (
+    cardId: string,
+    opts?: {
+      warehouseLocation?: string;
+      warehouseTrailerId?: string;
+      warehouseNote?: string;
+    }
+  ) => {
+    const existing = planningCards.find((c) => c.id === cardId);
+    if (!existing) return;
+    const loadIdToRemove = existing.linkedLoadId;
+    const warehouseOrder = buildWarehouseOrderFromCard(existing, opts);
+
+    setTrailers((prev) => releaseCardFromTrailers(prev, existing, loadIdToRemove));
+    setPlanningCards((prev) => prev.filter((c) => c.id !== cardId));
+    if (loadIdToRemove) {
+      setActiveLoads((prev) => prev.filter((l) => l.id !== loadIdToRemove));
+    }
+    setUnassignedOrders((prev) => [
+      warehouseOrder,
+      ...prev.filter((o) => o.id !== warehouseOrder.id),
+    ]);
+
+    const extraTr = warehouseOrder.warehouseTrailerId
+      ? ` · Remorcă garaj: ${warehouseOrder.warehouseTrailerId}`
+      : '';
+    logAudit(
+      `Marfă mutată în Depozit (${warehouseOrder.warehouseLocation}${extraTr}): ${existing.clientName} (${existing.routeLabel}, ${existing.ldm} LDM)`
+    );
+  };
+
+  const handleMoveOrderToWarehouse = (
+    orderId: string,
+    opts?: {
+      warehouseLocation?: string;
+      warehouseTrailerId?: string;
+      warehouseNote?: string;
+    }
+  ) => {
+    const existingUnassigned = unassignedOrders.find((o) => o.id === orderId);
+    if (existingUnassigned) {
+      const loc = opts?.warehouseLocation?.trim() || existingUnassigned.warehouseLocation || 'Depozit Oradea (Blue Trans)';
+      const whTr = opts?.warehouseTrailerId?.trim() || existingUnassigned.warehouseTrailerId;
+      const whNote = opts?.warehouseNote?.trim() || existingUnassigned.warehouseNote;
+      setUnassignedOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId
+            ? {
+                ...o,
+                status: 'În depozit',
+                warehouseLocation: loc,
+                ...(whTr ? { warehouseTrailerId: whTr } : { warehouseTrailerId: undefined }),
+                ...(whNote ? { warehouseNote: whNote } : {}),
+                warehouseMovedAt: new Date().toISOString(),
+              }
+            : o
+        )
+      );
+      logAudit(`Comanda ${orderId} (${existingUnassigned.client}) mutată în ${loc}`);
+      return;
+    }
+
+    const linkedCard = planningCards.find((c) => c.linkedLoadId === orderId);
+    if (linkedCard) {
+      handleMovePlanningCardToWarehouse(linkedCard.id, opts);
+      return;
+    }
+
+    const activeLoad = activeLoads.find((l) => l.id === orderId);
+    if (!activeLoad) return;
+    const routeParts = activeLoad.route.split('→').map((s) => s.trim());
+    const parsedTemp = parseFloat(String(activeLoad.temp || '').replace(',', '.'));
+    const warehouseOrder: CargoOrder = {
+      id: activeLoad.id,
+      client: activeLoad.client,
+      fromCity: routeParts[0]?.replace(/\s*\([A-Z]{2,3}\)\s*$/, '') || 'Depozit',
+      fromCountry: 'RO',
+      toCity: routeParts[1]?.replace(/\s*\([A-Z]{2,3}\)\s*$/, '') || 'Destinație',
+      toCountry: 'EU',
+      ldm: activeLoad.ldm,
+      weightTons: activeLoad.weightTons,
+      pallets: activeLoad.pallets ?? Math.max(1, Math.round(activeLoad.ldm * 2.5)),
+      tempReq: Number.isFinite(parsedTemp) ? parsedTemp : 4,
+      tempZone: Number.isFinite(parsedTemp) && parsedTemp < 0 ? 'Zona 1 (Față)' : 'Zona 2 (Spate)',
+      revenueEur: activeLoad.revenueEur,
+      status: 'În depozit',
+      warehouseLocation: opts?.warehouseLocation?.trim() || 'Depozit Oradea (Blue Trans)',
+      ...(opts?.warehouseTrailerId?.trim() ? { warehouseTrailerId: opts.warehouseTrailerId.trim() } : {}),
+      ...(opts?.warehouseNote?.trim() ? { warehouseNote: opts.warehouseNote.trim() } : {}),
+      warehouseMovedAt: new Date().toISOString(),
+      loadingWindow: 'Stocare depozit',
+      deliveryDeadline: 'Re-alocare din depozit',
+      stackable: Boolean(activeLoad.stackable),
+      palletExchange: Boolean(activeLoad.palletExchange),
+      ...(activeLoad.pickupAddress ? { pickupAddress: activeLoad.pickupAddress } : {}),
+      ...(activeLoad.deliveryAddress ? { deliveryAddress: activeLoad.deliveryAddress } : {}),
+      ...(activeLoad.clientRef ? { clientRef: activeLoad.clientRef } : {}),
+      ...(activeLoad.palletType ? { palletType: activeLoad.palletType } : {}),
+      ...(activeLoad.colli !== undefined ? { colli: activeLoad.colli } : {}),
+      ...(activeLoad.tempMin !== undefined ? { tempMin: activeLoad.tempMin } : {}),
+      ...(activeLoad.tempMax !== undefined ? { tempMax: activeLoad.tempMax } : {}),
+      ...(activeLoad.loadingRef ? { loadingRef: activeLoad.loadingRef } : {}),
+      ...(activeLoad.deliveryRef ? { deliveryRef: activeLoad.deliveryRef } : {}),
+      ...(activeLoad.crossingInfo ? { crossingInfo: activeLoad.crossingInfo } : {}),
+      ...(activeLoad.subcontractorInfo ? { subcontractorInfo: activeLoad.subcontractorInfo } : {}),
+      ...pickOrderWoopExtras(activeLoad),
+    };
+    setActiveLoads((prev) => prev.filter((l) => l.id !== orderId));
+    setUnassignedOrders((prev) => [warehouseOrder, ...prev.filter((o) => o.id !== orderId)]);
+    logAudit(`Partida ${orderId} (${activeLoad.client}) mutată în Depozit (${warehouseOrder.warehouseLocation})`);
   };
 
   const handleReassignCardTrailer = (
@@ -1627,6 +1836,7 @@ export function App() {
           deliveryRef: updatedCard.deliveryRef,
           crossingInfo: updatedCard.crossingInfo,
           subcontractorInfo: updatedCard.subcontractorInfo,
+          ...pickOrderWoopExtras(updatedCard),
           temp: nextTemp,
         };
       })
@@ -1654,6 +1864,7 @@ export function App() {
           deliveryRef: updatedLoad.deliveryRef,
           crossingInfo: updatedLoad.crossingInfo,
           subcontractorInfo: updatedLoad.subcontractorInfo,
+          ...pickOrderWoopExtras(updatedLoad),
           ...(Number.isFinite(parsedTemp) ? { tempCelsius: parsedTemp } : {}),
         };
       })
@@ -1714,6 +1925,7 @@ export function App() {
           ...(newOrder.deliveryRef ? { deliveryRef: newOrder.deliveryRef } : {}),
           ...(newOrder.crossingInfo ? { crossingInfo: newOrder.crossingInfo } : {}),
           ...(newOrder.subcontractorInfo ? { subcontractorInfo: newOrder.subcontractorInfo } : {}),
+          ...pickOrderWoopExtras(newOrder),
           pickupAddress: newOrder.pickupAddress,
           deliveryAddress: newOrder.deliveryAddress,
           clientRef: newOrder.clientRef,
@@ -1763,6 +1975,7 @@ export function App() {
           ...(newOrder.deliveryRef ? { deliveryRef: newOrder.deliveryRef } : {}),
           ...(newOrder.crossingInfo ? { crossingInfo: newOrder.crossingInfo } : {}),
           ...(newOrder.subcontractorInfo ? { subcontractorInfo: newOrder.subcontractorInfo } : {}),
+          ...pickOrderWoopExtras(newOrder),
           pickupAddress: newOrder.pickupAddress,
           deliveryAddress: newOrder.deliveryAddress,
           clientRef: newOrder.clientRef,
@@ -1794,7 +2007,11 @@ export function App() {
       return;
     }
 
-    logAudit(`Comandă nouă ${newOrder.id}: ${newOrder.client}, ${newOrder.fromCity} → ${newOrder.toCity}, ${newOrder.ldm} LDM`);
+    logAudit(
+      newOrder.status === 'În depozit'
+        ? `Comandă ${newOrder.id} plasată în Depozit (${newOrder.warehouseLocation || 'Depozit Oradea'}): ${newOrder.client}, ${newOrder.fromCity} → ${newOrder.toCity}, ${newOrder.ldm} LDM`
+        : `Comandă nouă în așteptare ${newOrder.id}: ${newOrder.client}, ${newOrder.fromCity} → ${newOrder.toCity}, ${newOrder.ldm} LDM`
+    );
     setUnassignedOrders((prev) => [newOrder, ...prev]);
   };
 
@@ -1874,6 +2091,7 @@ export function App() {
           ...(order.deliveryRef ? { deliveryRef: order.deliveryRef } : {}),
           ...(order.crossingInfo ? { crossingInfo: order.crossingInfo } : {}),
           ...(order.subcontractorInfo ? { subcontractorInfo: order.subcontractorInfo } : {}),
+          ...pickOrderWoopExtras(order),
           pickupAddress: order.pickupAddress,
           deliveryAddress: order.deliveryAddress,
           clientRef: order.clientRef,
@@ -1969,6 +2187,7 @@ export function App() {
         ...(order.deliveryRef ? { deliveryRef: order.deliveryRef } : {}),
         ...(order.crossingInfo ? { crossingInfo: order.crossingInfo } : {}),
         ...(order.subcontractorInfo ? { subcontractorInfo: order.subcontractorInfo } : {}),
+        ...pickOrderWoopExtras(order),
         pickupAddress: order.pickupAddress,
         deliveryAddress: order.deliveryAddress,
         clientRef: order.clientRef,
@@ -2995,7 +3214,7 @@ export function App() {
         id: 'clients',
         label: 'Clienți',
         shortLabel: 'Clienți',
-        sub: 'Contracte · Tarife · Coridoare',
+        sub: 'Bază clienți · CUI · Contact',
         icon: Building2,
         roles: ['ADMIN', 'DISPECER', 'FINANCIAR'] as UserRoleType[],
       },
@@ -3114,7 +3333,7 @@ export function App() {
     SOFER: {
       title: `Șofer Camion (${activeDriverUnit?.id || driverTrailerId || 'Cabină'})`,
       userName: `${activeDriverUnit?.driver1?.name || 'Șofer'} (${activeDriverUnit?.tractorId || activeDriverUnit?.id || 'Flotă'})`,
-      badgeColor: 'bg-purple-500/20 text-purple-300 border-purple-400/40',
+      badgeColor: 'bg-[#0A84FF]/20 text-[#64D2FF] border-[#0A84FF]/40',
       desc: 'Vede EXCLUSIV ruta atribuită lui, fișa tehnică a camionului și Adminul acelei curse',
     },
   };
@@ -3705,7 +3924,7 @@ export function App() {
                       required
                       value={driverPinInput}
                       onChange={(e) => setDriverPinInput(e.target.value)}
-                      placeholder="Introdu cod PIN cabină (ex: 4667)"
+                      placeholder="Cod PIN cabină"
                       data-testid="driver-pin-input"
                       className="w-full rounded-2xl pl-10 pr-4 py-3 text-sm font-bold tracking-widest bg-black/35 border border-white/20 text-white"
                     />
@@ -4113,6 +4332,7 @@ export function App() {
                 onAssignOrderToTrailer={handleAssignOrderToTrailer}
                 onCreateDirectTrip={handleCreateDirectTrip}
                 onDeletePlanningCard={handleDeletePlanningCard}
+                onMovePlanningCardToWarehouse={handleMovePlanningCardToWarehouse}
                 onMoveScheduleBlock={() => { }}
                 onUpdateBulkhead={handleUpdateBulkhead}
                 onReassignCardTrailer={handleReassignCardTrailer}
@@ -4129,6 +4349,7 @@ export function App() {
                 onCreateOrder={handleCreateOrder}
                 onImportOrders={handleImportOrders}
                 onAssignOrderToTrailer={handleAssignOrderToTrailer}
+                onMoveOrderToWarehouse={handleMoveOrderToWarehouse}
                 focusAllocationNonce={ordersFocusNonce}
                 tripDocs={tripDocs}
                 authToken={authToken}
@@ -4136,6 +4357,7 @@ export function App() {
                 onUploadTripDoc={handleUploadTripDoc}
                 onDeleteTripDoc={handleDeleteTripDoc}
                 onUpdateActiveLoadSync={handleUpdateActiveLoadSync}
+                currentUserName={loggedUserName}
               />
             )}
 

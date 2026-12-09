@@ -24,6 +24,7 @@ export interface AuthUserRecord {
   inviteToken?: string;
   inviteExpiresAt?: string;
   invitedBy?: string;
+  bnrCurrencies?: string[];
 }
 
 export interface InvitePreviewInfo {
@@ -82,6 +83,17 @@ export function loadStoredAuthSession(): StoredAuthSession | null {
   return null;
 }
 
+export const AUTH_SESSION_UPDATED_EVENT = 'bluetrans:auth-session-updated';
+
+function emitAuthSessionUpdated() {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(AUTH_SESSION_UPDATED_EVENT));
+  } catch {
+    // ignore
+  }
+}
+
 export function saveStoredAuthSession(session: StoredAuthSession): void {
   try {
     const serialized = JSON.stringify(session);
@@ -91,6 +103,7 @@ export function saveStoredAuthSession(session: StoredAuthSession): void {
     } else {
       localStorage.removeItem(PERSISTED_AUTH_KEY);
     }
+    emitAuthSessionUpdated();
   } catch {
     // ignore
   }
@@ -101,6 +114,7 @@ export function clearStoredAuthSession(): void {
     sessionStorage.removeItem(PERSISTED_AUTH_KEY);
     localStorage.removeItem(PERSISTED_AUTH_KEY);
     localStorage.removeItem('bluetrans_tms_auth_v1');
+    emitAuthSessionUpdated();
   } catch {
     // ignore
   }
@@ -368,4 +382,27 @@ export async function apiDeleteUser(
     throw new Error(data.error || 'Nu s-a putut șterge contul.');
   }
   return data.users;
+}
+
+export async function apiSaveUserBnrCurrencies(
+  authToken: string,
+  bnrCurrencies: string[]
+): Promise<AuthUserRecord> {
+  const res = await fetch('/api/auth/me/preferences', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${authToken}`,
+    },
+    body: JSON.stringify({ bnrCurrencies }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    user?: AuthUserRecord;
+    error?: string;
+  };
+  if (!res.ok || !data.ok || !data.user) {
+    throw new Error(data.error || 'Nu s-au putut salva valutele preferate.');
+  }
+  return data.user;
 }

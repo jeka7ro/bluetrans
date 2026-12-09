@@ -157,7 +157,7 @@ export const BtsCorridorNavIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' 
   </svg>
 );
 
-/** Emblemă stilizată Blue Trans: Prioritate Operativă & Focus Azi (înlocuiește Sparkles ✨) */
+/** Emblemă stilizată Blue Trans: Prioritate Operativă & Focus Azi */
 export const BtsPriorityTargetIcon: React.FC<IconProps> = ({ className = 'w-4 h-4' }) => (
   <svg
     viewBox="0 0 24 24"

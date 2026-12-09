@@ -13,6 +13,19 @@ import {
   lookupHubCountry,
   scanExchangeOpportunitiesForFleet,
 } from './sharedLogisticsCore.mjs'
+import {
+  parseOrderPdfStructured,
+  sanitizeParsedOrderItem,
+} from './sharedOrderPdfParser.mjs'
+import {
+  ensureOnrcSyncInBackground,
+  getGooglePlacesUsageStatus,
+  getOnrcSyncStatus,
+  importOnrcCsvIntoCache,
+  normalizeCompanyIdentifiers,
+  runFullClientVerification,
+  syncOnrcFromDataGovRo,
+} from './clientVerificationEngine.mjs'
 
 const ALLOWED_POD_EXTS = new Set(['.pdf', '.jpg', '.jpeg', '.png', '.webp'])
 const MAX_POD_BYTES = 12 * 1024 * 1024
@@ -34,7 +47,8 @@ let serverWeatherInFlight = null
 const SERVER_BNR_TTL_MS = 15 * 60 * 1000
 const SERVER_BNR_BACKOFF_MS = 5 * 60 * 1000
 const SERVER_BNR_REFRESH_COOLDOWN_MS = 60 * 1000
-const BNR_FEED_CURRENCIES = ['EUR', 'USD', 'GBP', 'CHF', 'MDL', 'PLN', 'HUF']
+let activeTmsDataDir = ''
+const BNR_PRIORITY_CURRENCIES = ['EUR', 'USD', 'GBP', 'CHF', 'MDL', 'PLN', 'HUF', 'CZK', 'SEK', 'DKK', 'NOK', 'RSD', 'UAH', 'TRY']
 const FALLBACK_BNR_SNAPSHOT = {
   ok: true,
   source: 'fallback',
@@ -49,6 +63,13 @@ const FALLBACK_BNR_SNAPSHOT = {
     MDL: { code: 'MDL', rate: 0.2654, prevRate: 0.2658, delta: -0.0004, multiplier: 1 },
     PLN: { code: 'PLN', rate: 1.1967, prevRate: 1.1967, delta: 0, multiplier: 1 },
     HUF: { code: 'HUF', rate: 0.014442, prevRate: 0.014442, delta: 0, multiplier: 100 },
+    CZK: { code: 'CZK', rate: 0.2115, prevRate: 0.2115, delta: 0, multiplier: 1 },
+    SEK: { code: 'SEK', rate: 0.4648, prevRate: 0.4648, delta: 0, multiplier: 1 },
+    DKK: { code: 'DKK', rate: 0.7165, prevRate: 0.7165, delta: 0, multiplier: 1 },
+    NOK: { code: 'NOK', rate: 0.4572, prevRate: 0.4572, delta: 0, multiplier: 1 },
+    RSD: { code: 'RSD', rate: 0.0456, prevRate: 0.0456, delta: 0, multiplier: 1 },
+    UAH: { code: 'UAH', rate: 0.1178, prevRate: 0.1178, delta: 0, multiplier: 1 },
+    TRY: { code: 'TRY', rate: 0.1408, prevRate: 0.1408, delta: 0, multiplier: 1 },
   },
 }
 let serverBnrCache = null
@@ -68,7 +89,6 @@ function parseBnrRatesXml(xmlText) {
     let rateMatch = null
     while ((rateMatch = rateRegex.exec(body)) !== null) {
       const code = rateMatch[1].toUpperCase()
-      if (!BNR_FEED_CURRENCIES.includes(code)) continue
       const multiplier = Math.max(1, Number(rateMatch[2] || 1))
       const rawValue = Number(rateMatch[3])
       if (!Number.isFinite(rawValue) || rawValue <= 0) continue
@@ -83,11 +103,24 @@ function parseBnrRatesXml(xmlText) {
   cubes.sort((a, b) => b.date.localeCompare(a.date))
   const latest = cubes[0]
   const previous = cubes[1] || latest
+  const allCodesSet = new Set([
+    ...BNR_PRIORITY_CURRENCIES,
+    ...Object.keys(latest.entries),
+  ])
+  const allCodes = Array.from(allCodesSet).sort((a, b) => {
+    const ia = BNR_PRIORITY_CURRENCIES.indexOf(a)
+    const ib = BNR_PRIORITY_CURRENCIES.indexOf(b)
+    if (ia !== -1 && ib !== -1) return ia - ib
+    if (ia !== -1) return -1
+    if (ib !== -1) return 1
+    return a.localeCompare(b)
+  })
   const rates = {}
-  for (const code of BNR_FEED_CURRENCIES) {
+  for (const code of allCodes) {
     const cur = latest.entries[code] || FALLBACK_BNR_SNAPSHOT.rates[code]
+    if (!cur) continue
     const prev = previous.entries[code] || cur
-    const deltaDecimals = cur.multiplier > 1 ? 6 : 4
+    const deltaDecimals = cur.multiplier > 1 || cur.rate < 0.1 ? 6 : 4
     rates[code] = {
       code,
       rate: cur.rate,
@@ -248,6 +281,11 @@ async function fetchEuropeWeatherCached(dataDir, lats, lngs) {
   })()
 
   return serverWeatherInFlight
+}
+
+export function initTmsBackgroundServices(rootDir) {
+  const dataDir = resolveTmsDataDir(rootDir)
+  ensureOnrcSyncInBackground(dataDir)
 }
 
 export function closeAllTmsSseClients() {
@@ -715,6 +753,7 @@ function createEmptyWorkspace(tenantId) {
     offerLinks: [],
     exchangeMatches: [],
     outbox: [],
+    clientVerifications: {},
     lastCargoTrackSyncAt: '',
     lastExchangeScanAt: '',
     integrationSecrets: {
@@ -737,6 +776,13 @@ function createEmptyWorkspace(tenantId) {
       anafCompanyAddress: 'Calea Borșului nr. 45, Oradea, Jud. Bihor, România',
       anafCompanyIban: 'RO49 BTRL EURC RT04 8291 0401 (Banca Transilvania)',
       anafCompanySwift: 'BTRLRO22',
+      firmeApiKey: '',
+      openApiRoKey: '',
+      googleMapsApiKey: '',
+      termeneUser: '',
+      termenePass: '',
+      termeneSchemaKey: '',
+      infoCuiKey: '',
     },
   }
 }
@@ -744,6 +790,58 @@ function createEmptyWorkspace(tenantId) {
 function workspacePath(dataDir, tenantId) {
   const safeId = sanitizeSafeSlug(tenantId)
   return path.join(dataDir, `tenant_${safeId}.json`)
+}
+
+const LEGACY_FAKE_CLIENT_VATS = {
+  ATU19482105: { name: 'AGRANA Beteiligungs-AG', vatCode: 'ATU37811007', countryCode: 'AT' },
+  NL001492811B01: { name: 'Unilever Nederland Services B.V.', vatCode: 'NL001868457B01', countryCode: 'NL' },
+  NL810294812B01: { name: 'Americold Urk B.V. (Coldstore)', vatCode: 'NL803038951B01', countryCode: 'NL' },
+  NL823910442B01: { name: 'Coöperatie Royal FloraHolland U.A.', vatCode: 'NL818516094B01', countryCode: 'NL' },
+  RO14829104: { name: 'Napolact S.A.', vatCode: 'RO199125', countryCode: 'RO' },
+  HU10948215: { name: 'Food & Dairy Magyarország Kft.', vatCode: 'HU25924624', countryCode: 'HU' },
+  RO9812410: { name: 'Danone Producție și Distribuție SRL', vatCode: 'RO8961927', countryCode: 'RO' },
+  NL004192831B01: { name: 'FrieslandCampina Nederland B.V.', vatCode: 'NL803378580B01', countryCode: 'NL' },
+  RO6519284: { name: 'Caroli Foods Group SRL', vatCode: 'RO6543790', countryCode: 'RO' },
+  DE129384102: { name: 'Bayernland eG', vatCode: 'DE133546954', countryCode: 'DE' },
+  NL812491023B01: { name: 'Bakker Barendrecht Transport B.V.', vatCode: 'NL003481293B01', countryCode: 'NL' },
+  DE128749104: { name: 'Hochland Deutschland GmbH', vatCode: 'DE811176642', countryCode: 'DE' },
+}
+
+function upgradeLegacyPlaceholderClients(ws) {
+  if (!ws || !Array.isArray(ws.clients)) return ws
+  let changed = false
+  const nextClients = ws.clients.map((c) => {
+    if (!c) return c
+    const cleanVat = String(c.vatCode || '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+    const upg = LEGACY_FAKE_CLIENT_VATS[cleanVat]
+    if (!upg) return c
+    changed = true
+    const { verificationSummary: _dropSummary, ...rest } = c
+    return {
+      ...rest,
+      name: upg.name,
+      vatCode: upg.vatCode,
+      countryCode: upg.countryCode,
+    }
+  })
+  const verMap =
+    ws.clientVerifications && typeof ws.clientVerifications === 'object'
+      ? { ...ws.clientVerifications }
+      : null
+  if (verMap) {
+    for (const oldKey of Object.keys(LEGACY_FAKE_CLIENT_VATS)) {
+      if (oldKey in verMap) {
+        delete verMap[oldKey]
+        changed = true
+      }
+    }
+  }
+  if (!changed) return ws
+  return {
+    ...ws,
+    clients: nextClients,
+    ...(verMap ? { clientVerifications: verMap } : {}),
+  }
 }
 
 function loadWorkspace(dataDir, tenantId) {
@@ -754,7 +852,7 @@ function loadWorkspace(dataDir, tenantId) {
     return createEmptyWorkspace(safeId)
   }
   const def = createEmptyWorkspace(safeId)
-  return {
+  const loaded = {
     ...def,
     ...raw,
     tenantId: safeId,
@@ -771,10 +869,16 @@ function loadWorkspace(dataDir, tenantId) {
       ...(raw.integrationSecrets || {}),
     },
   }
+  const upgraded = upgradeLegacyPlaceholderClients(loaded)
+  if (upgraded !== loaded) {
+    saveWorkspace(dataDir, upgraded)
+  }
+  return upgraded
 }
 
-function buildPublicIntegrationStatus(ws) {
+function buildPublicIntegrationStatus(ws, dataDir = activeTmsDataDir) {
   const s = ws.integrationSecrets || {}
+  const googlePlacesUsage = getGooglePlacesUsageStatus(dataDir)
   const envCargo = Boolean(process.env.CARGO_TRACK_API_TOKEN)
   const envResend = Boolean(process.env.RESEND_API_KEY)
   const envWhatsapp = Boolean(process.env.WHATSAPP_TOKEN)
@@ -833,6 +937,29 @@ function buildPublicIntegrationStatus(ws) {
       ublVersion: 'UBL 2.1 CIUS-RO ANAF',
     },
     legalProfile,
+    clientIntel: {
+      justRoEnabled: true,
+      anafPublicEnabled: true,
+      viesEnabled: true,
+      gleifEnabled: true,
+      firmeApiConfigured: Boolean(s.firmeApiKey || process.env.FIRMEAPI_KEY),
+      maskedFirmeApi: maskSecret(s.firmeApiKey || process.env.FIRMEAPI_KEY || ''),
+      openApiRoConfigured: Boolean(s.openApiRoKey || process.env.OPENAPI_RO_KEY),
+      maskedOpenApiRo: maskSecret(s.openApiRoKey || process.env.OPENAPI_RO_KEY || ''),
+      googleMapsConfigured: Boolean(s.googleMapsApiKey || process.env.GOOGLE_MAPS_API_KEY),
+      maskedGoogleMaps: maskSecret(s.googleMapsApiKey || process.env.GOOGLE_MAPS_API_KEY || ''),
+      googleMapsDailyUsed: googlePlacesUsage.usedToday,
+      googleMapsDailyLimit: googlePlacesUsage.dailyLimit,
+      googleMapsCacheEntries: googlePlacesUsage.cacheEntriesCount,
+      termeneConfigured: Boolean(
+        (s.termeneUser || process.env.TERMENE_API_USER) &&
+          (s.termenePass || process.env.TERMENE_API_PASS)
+      ),
+      maskedTermeneUser: maskSecret(s.termeneUser || process.env.TERMENE_API_USER || ''),
+      infoCuiConfigured: Boolean(s.infoCuiKey || process.env.INFOCUI_API_KEY),
+      maskedInfoCui: maskSecret(s.infoCuiKey || process.env.INFOCUI_API_KEY || ''),
+      onrcSync: getOnrcSyncStatus(dataDir),
+    },
   }
 }
 
@@ -1086,7 +1213,11 @@ function stripRevenueFromItem(item) {
 }
 
 function toClientWorkspacePayload(ws, userRole = 'ADMIN', driverTrailerId = '') {
-  const { integrationSecrets: _hidden, ...rest } = ws
+  const {
+    integrationSecrets: _hidden,
+    clientVerifications: _hiddenVerifications,
+    ...rest
+  } = ws
   if (userRole === 'SOFER') {
     const scopeKey = normalizeTrailerKey(driverTrailerId)
     const matchedTrailers = scopeKey
@@ -1380,6 +1511,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
   }
 
   const dataDir = resolveTmsDataDir(rootDir)
+  activeTmsDataDir = dataDir
   const queryParams = new URLSearchParams(rawQuery)
 
   if (req.method === 'GET' && isPublicBnrApi) {
@@ -3030,7 +3162,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
     const tenantAccess = validateTenantAccess(dataDir, requestedTenantId, session, res)
     if (!tenantAccess) return true
     const ws = loadWorkspace(dataDir, requestedTenantId)
-    sendJson(res, 200, { ok: true, integrationStatus: buildPublicIntegrationStatus(ws) })
+    sendJson(res, 200, { ok: true, integrationStatus: buildPublicIntegrationStatus(ws, dataDir) })
     return true
   }
 
@@ -3068,10 +3200,26 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           'anafCompanyAddress',
           'anafCompanyIban',
           'anafCompanySwift',
+          'firmeApiKey',
+          'openApiRoKey',
+          'googleMapsApiKey',
+          'termeneUser',
+          'termenePass',
+          'termeneSchemaKey',
+          'infoCuiKey',
         ]
         for (const f of editableFields) {
           if (body[f] !== undefined && String(body[f]).trim() !== '' && !String(body[f]).startsWith('••••')) {
-            nextSecrets[f] = String(body[f]).trim()
+            const val = String(body[f]).trim()
+            if (f === 'googleMapsApiKey' && !/^AIza[0-9A-Za-z_-]{25,}$/.test(val)) {
+              sendJson(res, 400, {
+                ok: false,
+                error:
+                  'Cheia Google Maps API Key introdusă este invalidă (trebuie să înceapă cu AIza..., nu URL Signing Secret). Copiază cheia din Google Cloud Credentials → API key.',
+              })
+              return
+            }
+            nextSecrets[f] = val
           }
         }
         ws.integrationSecrets = nextSecrets
@@ -3081,7 +3229,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
 
         sendJson(res, 200, {
           ok: true,
-          integrationStatus: buildPublicIntegrationStatus(ws),
+          integrationStatus: buildPublicIntegrationStatus(ws, dataDir),
         })
       } catch (err) {
         sendJson(res, err?.statusCode || 500, {
@@ -3495,7 +3643,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
         sendJson(res, 200, {
           ok: true,
           entry: outboxEntry,
-          integrationStatus: buildPublicIntegrationStatus(ws),
+          integrationStatus: buildPublicIntegrationStatus(ws, dataDir),
         })
       } catch (err) {
         sendJson(res, err?.statusCode || 500, {
@@ -3507,6 +3655,589 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
     return true
   }
 
+  // 12. Universal Multi-Model Transport Order PDF Parser (+ optional AI Vision/LLM fallback)
+  if (req.method === 'POST' && reqPath === '/api/tms/parse-order-pdf') {
+    if (session.user.role === 'SOFER') {
+      sendJson(res, 403, { ok: false, error: 'Acces restricționat.' })
+      return true
+    }
+    void (async () => {
+      try {
+        const body = await readJsonBody(req, 6 * 1024 * 1024)
+        const fileName = String(body.fileName || 'comanda.pdf').slice(0, 140)
+        const rawText = String(body.rawText || '').slice(0, 200000)
+        const pages = Array.isArray(body.pages) ? body.pages.slice(0, 25) : []
+        const pageImages = Array.isArray(body.pageImages)
+          ? body.pageImages
+              .filter(
+                (u) =>
+                  typeof u === 'string' &&
+                  /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(u) &&
+                  u.length <= 1_800_000
+              )
+              .slice(0, 3)
+          : []
+
+        const heuristic = parseOrderPdfStructured({ fileName, pages, rawText })
+        const geminiKey = String(process.env.GEMINI_API_KEY || '').trim()
+        const openaiKey = String(process.env.OPENAI_API_KEY || '').trim()
+        const anthropicKey = String(process.env.ANTHROPIC_API_KEY || '').trim()
+        const groqKey = String(process.env.GROQ_API_KEY || '').trim()
+        const aiAvailable = Boolean(geminiKey || openaiKey || anthropicKey || groqKey)
+
+        const shouldUseAi =
+          aiAvailable &&
+          (heuristic.isScannedLikely ||
+            heuristic.confidence !== 'high' ||
+            pageImages.length > 0)
+
+        let aiResult = null
+        if (shouldUseAi) {
+          aiResult = await tryExtractOrderPdfWithAi({
+            fileName,
+            textContext: heuristic.rawTextPreview || rawText.slice(0, 12000),
+            pageImages,
+            geminiKey,
+            openaiKey,
+            anthropicKey,
+            groqKey,
+          })
+        }
+
+        if (aiResult && Array.isArray(aiResult.orders) && aiResult.orders.length > 0) {
+          const cleanOrders = aiResult.orders.map((o, idx) =>
+            sanitizeParsedOrderItem(o, idx + 1)
+          )
+          const mergedPrimary = cleanOrders[0]
+          const basePrimary = heuristic.orders?.[0]
+          const mergedResult = {
+            ...heuristic,
+            detectedTemplate:
+              String(aiResult.detectedTemplate || '').trim() ||
+              `${heuristic.detectedTemplate} (AI)`,
+            language: String(aiResult.language || heuristic.language || 'EU'),
+            confidence: 'high',
+            parseSource: 'ai+heuristic',
+            aiAvailable,
+            orders:
+              heuristic.orders && heuristic.orders.length > cleanOrders.length
+                ? heuristic.orders
+                : cleanOrders.map((aiOrder, i) => {
+                    const hOrder = heuristic.orders?.[i] || basePrimary
+                    if (!hOrder) return aiOrder
+                    return sanitizeParsedOrderItem(
+                      {
+                        ...hOrder,
+                        ...Object.fromEntries(
+                          Object.entries(aiOrder).filter(
+                            ([, v]) => v !== '' && v !== null && v !== undefined
+                          )
+                        ),
+                      },
+                      i + 1
+                    )
+                  }),
+            combinedSummary:
+              heuristic.combinedSummary ||
+              (cleanOrders.length > 1 ? mergedPrimary : null),
+          }
+          sendJson(res, 200, mergedResult)
+          return
+        }
+
+        sendJson(res, 200, {
+          ...heuristic,
+          parseSource: 'heuristic',
+          aiAvailable,
+        })
+      } catch (err) {
+        sendJson(res, err?.statusCode || 500, {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Nu am putut analiza fișierul PDF.',
+        })
+      }
+    })()
+    return true
+  }
+
+  // 13. Client Official Intelligence & Risk Verification (portal.just.ro + ANAF v9 + Bilanț + VIES + GLEIF + commercial adapters)
+  if (req.method === 'GET' && reqPath === '/api/tms/clients/verify') {
+    if (!['ADMIN', 'DISPECER', 'FINANCIAR'].includes(session.user.role)) {
+      sendJson(res, 403, { ok: false, error: 'Acces restricționat la verificarea oficială a clienților.' })
+      return true
+    }
+    const tenantAccess = validateTenantAccess(dataDir, requestedTenantId, session, res)
+    if (!tenantAccess) return true
+    const ws = loadWorkspace(dataDir, requestedTenantId)
+    const keyParam = String(queryParams.get('key') || '').trim()
+    const map =
+      ws.clientVerifications && typeof ws.clientVerifications === 'object'
+        ? ws.clientVerifications
+        : {}
+    let report = keyParam && map[keyParam] ? map[keyParam] : null
+    if (!report && keyParam) {
+      const normIds = normalizeCompanyIdentifiers({ vatCode: keyParam, name: keyParam })
+      const altKey = normIds.numericCui ? `RO${normIds.numericCui}` : normIds.vatCode
+      report = (altKey && map[altKey]) || Object.values(map).find((r) => r?.clientId === keyParam) || null
+    }
+    if (report?.justRo?.queried && !report?.justRo?.strictPartyFilterV2) {
+      report = null
+    }
+    sendJson(res, 200, { ok: true, report })
+    return true
+  }
+
+  if (req.method === 'POST' && reqPath === '/api/tms/clients/verify') {
+    if (!['ADMIN', 'DISPECER', 'FINANCIAR'].includes(session.user.role)) {
+      sendJson(res, 403, { ok: false, error: 'Acces restricționat la verificarea oficială a clienților.' })
+      return true
+    }
+    void (async () => {
+      try {
+        const body = await readJsonBody(req)
+        const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+        const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+        if (!tenantAccess) return
+
+        const ws = loadWorkspace(dataDir, tenantId)
+        const clientId = String(body.clientId || '').trim()
+        const name = String(body.name || '').trim()
+        const vatCode = String(body.vatCode || '').trim()
+        const countryCode = String(body.countryCode || '').trim()
+        const justSearchName = String(body.justSearchName || '').trim()
+        const courtFilter = String(body.courtFilter || '').trim()
+        const forceRefresh = Boolean(body.forceRefresh)
+        const skipJustRo = Boolean(body.skipJustRo)
+        const anafOnly = Boolean(body.anafOnly)
+
+        if (!name && !vatCode) {
+          sendJson(res, 400, { ok: false, error: 'Introdu denumirea firmei sau codul CUI/VAT pentru verificare.' })
+          return
+        }
+
+        const normIds = normalizeCompanyIdentifiers({ vatCode, countryCode, name })
+        const expectedCacheKey = normIds.numericCui
+          ? `RO${normIds.numericCui}`
+          : normIds.vatCode || `NAME_${name.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`
+
+        const verMap =
+          ws.clientVerifications && typeof ws.clientVerifications === 'object'
+            ? { ...ws.clientVerifications }
+            : {}
+
+        const cached = verMap[expectedCacheKey]
+        const CACHE_TTL_MS = 12 * 60 * 60 * 1000
+        const cachedValidFilter = !cached?.justRo?.queried || Boolean(cached?.justRo?.strictPartyFilterV2)
+        if (
+          cached &&
+          cachedValidFilter &&
+          !forceRefresh &&
+          !anafOnly &&
+          !justSearchName &&
+          !courtFilter &&
+          cached.verifiedAt &&
+          Date.now() - new Date(cached.verifiedAt).getTime() < CACHE_TTL_MS
+        ) {
+          sendJson(res, 200, {
+            ok: true,
+            report: { ...cached, cached: true },
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+          return
+        }
+
+        const clientsArr = Array.isArray(ws.clients) ? [...ws.clients] : []
+        const byIdCandidate = clientId ? clientsArr.find((c) => c && c.id === clientId) : null
+        const candidateMatchesIdentity = (c) => {
+          if (!c) return false
+          const cVat = String(c.vatCode || '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+          const qVat = String(normIds.vatCode || vatCode || '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+          if (cVat && qVat) {
+            return cVat === qVat || cVat.endsWith(qVat) || qVat.endsWith(cVat)
+          }
+          const cName = String(c.name || '').trim().toLowerCase()
+          const qName = String(name || '').trim().toLowerCase()
+          return Boolean(cName && qName && cName === qName)
+        }
+        const matchedClient =
+          (byIdCandidate && candidateMatchesIdentity(byIdCandidate) ? byIdCandidate : null) ||
+          clientsArr.find((c) => candidateMatchesIdentity(c)) ||
+          null
+
+        const searchToken = (name || matchedClient?.name || '').split(/\s+/)[0]?.toLowerCase() || ''
+        const invoicesArr = Array.isArray(ws.invoices) ? ws.invoices : []
+        const internalInvoices =
+          searchToken.length >= 3
+            ? invoicesArr.filter((inv) =>
+                String(inv?.client || '').toLowerCase().includes(searchToken)
+              )
+            : []
+
+        const savedAdministrator = String(
+          matchedClient?.administrator ||
+            (Array.isArray(matchedClient?.administrators)
+              ? matchedClient.administrators.join(', ')
+              : '') ||
+            ''
+        ).trim()
+
+        const report = await runFullClientVerification({
+          clientId: matchedClient?.id || clientId,
+          name: name || matchedClient?.name || '',
+          vatCode: vatCode || matchedClient?.vatCode || '',
+          countryCode: countryCode || matchedClient?.countryCode || '',
+          justSearchName,
+          courtFilter,
+          savedAdministrator,
+          existingPhone: String(matchedClient?.phone || '').trim(),
+          existingWebsite: String(matchedClient?.website || '').trim(),
+          existingEmail: String(matchedClient?.email || '').trim(),
+          secrets: ws.integrationSecrets || {},
+          dataDir,
+          internalInvoices,
+          skipJustRo: skipJustRo || anafOnly,
+          anafOnly,
+        })
+
+        // Store full report in cache & sync workspace when complete check ran (including foreign EU checks where RO just.ro is cleanly skipped)
+        let responseWs = ws
+        if (!anafOnly && (!skipJustRo || report.justRo?.queried || report.justRo?.skippedForeign)) {
+          // Reload latest workspace after async HTTP lookups so concurrent client row refreshes do not overwrite each other
+          const latestWs = loadWorkspace(dataDir, tenantId)
+          const latestVerMap =
+            latestWs.clientVerifications && typeof latestWs.clientVerifications === 'object'
+              ? { ...latestWs.clientVerifications }
+              : {}
+          latestVerMap[report.cacheKey] = report
+          const verEntries = Object.entries(latestVerMap)
+          if (verEntries.length > 200) {
+            verEntries.sort((a, b) =>
+              String(b[1]?.verifiedAt || '').localeCompare(String(a[1]?.verifiedAt || ''))
+            )
+            latestWs.clientVerifications = Object.fromEntries(verEntries.slice(0, 200))
+          } else {
+            latestWs.clientVerifications = latestVerMap
+          }
+
+          const latestClientsArr = Array.isArray(latestWs.clients) ? [...latestWs.clients] : []
+          const matchedInLatest = matchedClient
+            ? latestClientsArr.find((c) => c && c.id === matchedClient.id)
+            : latestClientsArr.find((c) => candidateMatchesIdentity(c))
+          if (matchedInLatest) {
+            const resolvedName =
+              report.anafGeneral?.denumire ||
+              report.vies?.name ||
+              report.euRegistry?.legalName ||
+              report.gleif?.legalName ||
+              ''
+            const resolvedReg =
+              report.anafGeneral?.nrRegCom ||
+              report.euRegistry?.regNumber ||
+              report.summary?.regCom ||
+              report.gleif?.registeredAs ||
+              ''
+            const resolvedCaen =
+              report.anafGeneral?.codCaen ||
+              report.euRegistry?.caenCode ||
+              report.summary?.caenCode ||
+              ''
+            const resolvedCaenDesc = report.euRegistry?.caenDesc || report.summary?.caenDesc || ''
+            const resolvedAddress = String(
+              report.anafGeneral?.adresaCompleta ||
+                report.anafGeneral?.sediuSocialAdresa ||
+                report.euRegistry?.address ||
+                report.vies?.address ||
+                report.gleif?.fullAddress ||
+                ''
+            )
+              .replace(/\s*\n+\s*/g, ', ')
+              .replace(/\s+/g, ' ')
+              .trim()
+            const resolvedPhone = String(
+              report.contactInfo?.phone || report.anafGeneral?.telefon || report.euRegistry?.phone || ''
+            ).trim()
+            const resolvedEmail = String(
+              report.contactInfo?.email || report.euRegistry?.email || ''
+            ).trim()
+            const resolvedWebsite = String(
+              report.contactInfo?.website || report.euRegistry?.website || ''
+            ).trim()
+
+            latestWs.clients = latestClientsArr.map((c) => {
+              if (!c || c.id !== matchedInLatest.id) return c
+              const nextAdmins =
+                report.administrators?.length > 0
+                  ? report.administrators.map((a) => a.name).filter(Boolean)
+                  : c.administrators
+              const adminsStr =
+                Array.isArray(nextAdmins) && nextAdmins.length > 0 ? nextAdmins.join(', ') : ''
+              const unifiedContact = String(
+                c.contactPerson || c.administrator || adminsStr || ''
+              ).trim()
+              const prevCat = String(c.cargoCategory || '').trim()
+              return {
+                ...c,
+                name: String(c.name || '').trim() ? c.name : resolvedName || c.name,
+                regCom: resolvedReg || c.regCom || '',
+                caenCode: resolvedCaen || c.caenCode || '',
+                cargoCategory:
+                  (!prevCat || prevCat.startsWith('CAEN ')) && resolvedCaen
+                    ? `CAEN ${resolvedCaen}${resolvedCaenDesc ? ` · ${resolvedCaenDesc}` : ''}`
+                    : c.cargoCategory,
+                address: resolvedAddress || c.address || '',
+                phone: String(c.phone || '').trim() || resolvedPhone,
+                email: String(c.email || '').trim() || resolvedEmail,
+                website: String(c.website || '').trim() || resolvedWebsite,
+                administrators: nextAdmins,
+                contactPerson: unifiedContact,
+                administrator: unifiedContact,
+                paymentTermDays: c.paymentTermDays ?? report.summary?.recommendedPaymentDays,
+                verificationSummary: report.summary,
+              }
+            })
+          }
+
+          latestWs.rev = Number(latestWs.rev || 0) + 1
+          latestWs.updatedBy = session.user.name
+          saveWorkspace(dataDir, latestWs)
+          broadcastTenantUpdate(tenantId, {
+            type: 'workspace-updated',
+            rev: latestWs.rev,
+            updatedBy: session.user.name,
+          })
+          responseWs = latestWs
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          report,
+          workspace: toClientWorkspacePayload(responseWs, session.user.role, session.user.driverTrailerId),
+        })
+      } catch (err) {
+        sendJson(res, err?.statusCode || 500, {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Nu am putut finaliza verificarea oficială a clientului.',
+        })
+      }
+    })()
+    return true
+  }
+
+  // 14. Import free ONRC CSV (data.gov.ro) into local client-intel cache
+  if (req.method === 'POST' && reqPath === '/api/tms/clients/import-onrc-csv') {
+    if (session.user.role === 'SOFER') {
+      sendJson(res, 403, { ok: false, error: 'Acces restricționat.' })
+      return true
+    }
+    void (async () => {
+      try {
+        const body = await readJsonBody(req, 12 * 1024 * 1024)
+        const csvText = String(body.csvText || '')
+        const resImport = importOnrcCsvIntoCache(dataDir, csvText)
+        sendJson(res, resImport.ok ? 200 : 400, resImport)
+      } catch (err) {
+        sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare la importul CSV ONRC.',
+        })
+      }
+    })()
+    return true
+  }
+
+  // 15. Trigger streaming ONRC Open Data (data.gov.ro) sync for ALL Romanian companies (administrators + web)
+  if (req.method === 'POST' && reqPath === '/api/tms/clients/sync-onrc') {
+    if (session.user.role === 'SOFER') {
+      sendJson(res, 403, { ok: false, error: 'Acces restricționat.' })
+      return true
+    }
+    void (async () => {
+      try {
+        const body = await readJsonBody(req).catch(() => ({}))
+        const force = Boolean(body?.force)
+        const wait = Boolean(body?.wait)
+        if (wait) {
+          const result = await syncOnrcFromDataGovRo(dataDir, { force })
+          sendJson(res, result.ok ? 200 : 500, {
+            ...result,
+            onrcSync: getOnrcSyncStatus(dataDir),
+          })
+          return
+        }
+        void syncOnrcFromDataGovRo(dataDir, { force }).catch(() => {})
+        sendJson(res, 202, {
+          ok: true,
+          started: true,
+          onrcSync: getOnrcSyncStatus(dataDir),
+        })
+      } catch (err) {
+        sendJson(res, 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Eroare la pornirea sincronizării ONRC.',
+        })
+      }
+    })()
+    return true
+  }
+
   sendJson(res, 404, { ok: false, error: 'Endpoint TMS necunoscut.' })
   return true
+}
+
+async function tryExtractOrderPdfWithAi({
+  fileName,
+  textContext,
+  pageImages,
+  geminiKey,
+  openaiKey,
+  anthropicKey,
+  groqKey,
+}) {
+  const prompt = [
+    'Extract European refrigerated transport order details from this freight PDF into strict JSON.',
+    `Filename: ${fileName}`,
+    'Never return Blue Trans Spedition SRL as the client (Blue Trans is the carrier/subcontractor).',
+    'Return ONLY valid JSON with shape:',
+    '{"detectedTemplate":"string","language":"string","orders":[{"client":"string","fromCity":"string","fromCountry":"2-letter ISO","pickupAddress":"string","toCity":"string","toCountry":"2-letter ISO","deliveryAddress":"string","loadingDateTime":"string","deliveryDateTime":"string","ldm":number|null,"weightTons":number|null,"pallets":number|null,"palletType":"Europallet|Blokpallet|Eenmalige|CC TAG 6","colli":number|null,"tempCelsius":number|null,"revenueEur":number|null,"clientRef":"string","cargoDesc":"string","notes":"string"}]}',
+    textContext ? `\nDocument text:\n${textContext.slice(0, 10000)}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
+
+  try {
+    if (geminiKey) {
+      const parts = [{ text: prompt }]
+      for (const dataUrl of pageImages) {
+        const m = /^data:(image\/[a-z]+);base64,(.+)$/.exec(dataUrl)
+        if (m) parts.push({ inline_data: { mime_type: m[1], data: m[2] } })
+      }
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts }],
+            generationConfig: { responseMimeType: 'application/json', temperature: 0.1 },
+          }),
+          signal: AbortSignal.timeout(20000),
+        }
+      )
+      if (!res.ok) return null
+      const json = await res.json()
+      const txt = json?.candidates?.[0]?.content?.parts?.[0]?.text || ''
+      return parseAiJsonResponse(txt)
+    }
+
+    if (openaiKey) {
+      const content = [{ type: 'text', text: prompt }]
+      for (const dataUrl of pageImages) {
+        content.push({ type: 'image_url', image_url: { url: dataUrl } })
+      }
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${openaiKey}`,
+        },
+        body: JSON.stringify({
+          model: 'gpt-4o-mini',
+          temperature: 0.1,
+          response_format: { type: 'json_object' },
+          messages: [{ role: 'user', content }],
+        }),
+        signal: AbortSignal.timeout(20000),
+      })
+      if (!res.ok) return null
+      const json = await res.json()
+      const txt = json?.choices?.[0]?.message?.content || ''
+      return parseAiJsonResponse(txt)
+    }
+
+    if (anthropicKey) {
+      const content = []
+      for (const dataUrl of pageImages) {
+        const m = /^data:(image\/[a-z]+);base64,(.+)$/.exec(dataUrl)
+        if (m) {
+          content.push({
+            type: 'image',
+            source: { type: 'base64', media_type: m[1], data: m[2] },
+          })
+        }
+      }
+      content.push({ type: 'text', text: prompt })
+      const res = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': anthropicKey,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model: 'claude-3-5-sonnet-latest',
+          max_tokens: 2000,
+          messages: [{ role: 'user', content }],
+        }),
+        signal: AbortSignal.timeout(20000),
+      })
+      if (!res.ok) return null
+      const json = await res.json()
+      const txt = json?.content?.[0]?.text || ''
+      return parseAiJsonResponse(txt)
+    }
+
+    if (groqKey) {
+      const hasImages = Array.isArray(pageImages) && pageImages.length > 0
+      const useVision = hasImages && (!textContext || textContext.trim().length < 40)
+      const content = useVision
+        ? [
+            { type: 'text', text: prompt },
+            ...pageImages.slice(0, 2).map((url) => ({ type: 'image_url', image_url: { url } })),
+          ]
+        : prompt
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${groqKey}`,
+        },
+        body: JSON.stringify({
+          model: useVision
+            ? 'meta-llama/llama-4-scout-17b-16e-instruct'
+            : 'llama-3.3-70b-versatile',
+          temperature: 0.1,
+          ...(!useVision ? { response_format: { type: 'json_object' } } : {}),
+          messages: [{ role: 'user', content }],
+        }),
+        signal: AbortSignal.timeout(20000),
+      })
+      if (!res.ok) return null
+      const json = await res.json()
+      const txt = json?.choices?.[0]?.message?.content || ''
+      return parseAiJsonResponse(txt)
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+function parseAiJsonResponse(raw = '') {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/```$/i, '')
+    .trim()
+  try {
+    return JSON.parse(cleaned)
+  } catch {
+    return null
+  }
 }

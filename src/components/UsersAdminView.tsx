@@ -824,7 +824,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
             className="hidden sm:flex px-4 py-2.5 rounded-full tahoe-btn-primary text-xs font-extrabold text-white items-center gap-2 cursor-pointer"
           >
             <UserPlus className="w-4 h-4" />
-            <span>+ Invită utilizator</span>
+            <span>Invită utilizator</span>
           </button>
         )}
       </div>
@@ -874,7 +874,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
                 className="sm:hidden px-3 py-2 rounded-full tahoe-btn-primary text-[11px] font-extrabold text-white flex items-center gap-1 cursor-pointer shrink-0"
               >
                 <UserPlus className="w-3.5 h-3.5 shrink-0" />
-                <span>+ Invită</span>
+                <span>Invită</span>
               </button>
             </div>
 
@@ -1861,7 +1861,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
                 required
                 value={invName}
                 onChange={(e) => setInvName(e.target.value)}
-                placeholder="Ex: Ion Popescu"
+                placeholder=""
                 className="w-full min-h-[44px] tahoe-card-inner rounded-full px-4 py-2 text-xs font-semibold text-white border border-white/15 focus:outline-none focus:border-[#0A84FF]"
               />
             </div>
@@ -1880,7 +1880,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
                   required
                   value={invEmail}
                   onChange={(e) => setInvEmail(e.target.value)}
-                  placeholder="calin@bluetrans.ro"
+                  placeholder=""
                   className="w-full min-h-[44px] tahoe-card-inner rounded-full px-4 py-2 text-xs font-semibold text-white border border-white/15 focus:outline-none focus:border-[#0A84FF]"
                 />
               </div>
@@ -1902,7 +1902,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
                   spellCheck={false}
                   value={invUsername}
                   onChange={(e) => setInvUsername(e.target.value)}
-                  placeholder="ion.popescu"
+                  placeholder=""
                   className="w-full min-h-[44px] tahoe-card-inner rounded-full px-4 py-2 text-xs font-semibold text-white border border-white/15 focus:outline-none focus:border-[#0A84FF]"
                 />
               </div>

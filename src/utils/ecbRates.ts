@@ -1,4 +1,10 @@
 import { useEffect, useState } from 'react';
+import {
+  AUTH_SESSION_UPDATED_EVENT,
+  apiSaveUserBnrCurrencies,
+  loadStoredAuthSession,
+  saveStoredAuthSession,
+} from '../data/authClient';
 
 export type SupportedCurrency =
   | 'EUR'
@@ -249,7 +255,7 @@ export function useEcbRates(): EcbRatesSnapshot {
   return snapshot;
 }
 
-export type BnrCurrencyCode = 'EUR' | 'USD' | 'GBP' | 'CHF' | 'MDL';
+export type BnrCurrencyCode = string;
 
 export interface BnrRateItem {
   code: BnrCurrencyCode;
@@ -268,7 +274,8 @@ export interface BnrRatesSnapshot {
   rates: Record<BnrCurrencyCode, BnrRateItem>;
 }
 
-const BNR_CACHE_KEY = 'bluetrans:bnrRates:v1';
+const BNR_CACHE_KEY = 'bluetrans:bnrRates:v2';
+const BNR_USER_PREF_PREFIX = 'bluetrans:bnrUserCurrencies:v1:';
 const BNR_CACHE_TTL_MS = 30 * 60 * 1000;
 
 export const BNR_DISPLAY_CURRENCIES: BnrCurrencyCode[] = [
@@ -279,12 +286,78 @@ export const BNR_DISPLAY_CURRENCIES: BnrCurrencyCode[] = [
   'MDL',
 ];
 
+export const BNR_PRIORITY_CURRENCIES: BnrCurrencyCode[] = [
+  'EUR',
+  'USD',
+  'GBP',
+  'CHF',
+  'MDL',
+  'PLN',
+  'HUF',
+  'CZK',
+  'SEK',
+  'DKK',
+  'NOK',
+  'RSD',
+  'UAH',
+  'TRY',
+];
+
+export const BNR_CURRENCY_NAMES: Record<string, string> = {
+  EUR: 'Euro',
+  USD: 'Dolar SUA',
+  GBP: 'Liră Sterlină',
+  CHF: 'Franc Elvețian',
+  MDL: 'Leu Moldovenesc',
+  PLN: 'Zlot Polonez',
+  HUF: 'Forint Maghiar',
+  CZK: 'Coroană Cehă',
+  SEK: 'Coroană Suedeză',
+  DKK: 'Coroană Daneză',
+  NOK: 'Coroană Norvegiană',
+  RSD: 'Dinar Sârbesc',
+  UAH: 'Hrivnă Ucraineană',
+  TRY: 'Liră Turcească',
+  AUD: 'Dolar Australian',
+  BRL: 'Real Brazilian',
+  CAD: 'Dolar Canadian',
+  CNY: 'Yuan Chinezesc',
+  AED: 'Dirham EAU',
+  EGP: 'Liră Egipteană',
+  HKD: 'Dolar Hong Kong',
+  IDR: 'Rupie Indoneziană',
+  ILS: 'Shekel Israeli',
+  INR: 'Rupie Indiană',
+  ISK: 'Coroană Islandeză',
+  JPY: 'Yen Japonez',
+  KRW: 'Won Sud-Coreean',
+  MXN: 'Peso Mexican',
+  MYR: 'Ringgit Malaezian',
+  NZD: 'Dolar Neozeelandez',
+  PHP: 'Peso Filipinez',
+  RUB: 'Rublă Rusă',
+  SGD: 'Dolar Singapore',
+  THB: 'Baht Thailandez',
+  XAU: 'Aur (gram)',
+  XDR: 'DST (FMI)',
+  ZAR: 'Rand Sud-African',
+};
+
 const FALLBACK_BNR_RATES: Record<BnrCurrencyCode, BnrRateItem> = {
   EUR: { code: 'EUR', rate: 5.3434, prevRate: 5.3431, delta: 0.0003, multiplier: 1 },
   USD: { code: 'USD', rate: 4.8743, prevRate: 4.8682, delta: 0.0061, multiplier: 1 },
   GBP: { code: 'GBP', rate: 6.3985, prevRate: 6.3833, delta: 0.0152, multiplier: 1 },
   CHF: { code: 'CHF', rate: 5.8334, prevRate: 5.8417, delta: -0.0083, multiplier: 1 },
   MDL: { code: 'MDL', rate: 0.2654, prevRate: 0.2658, delta: -0.0004, multiplier: 1 },
+  PLN: { code: 'PLN', rate: 1.1967, prevRate: 1.1967, delta: 0, multiplier: 1 },
+  HUF: { code: 'HUF', rate: 0.014442, prevRate: 0.014442, delta: 0, multiplier: 100 },
+  CZK: { code: 'CZK', rate: 0.2115, prevRate: 0.2115, delta: 0, multiplier: 1 },
+  SEK: { code: 'SEK', rate: 0.4648, prevRate: 0.4648, delta: 0, multiplier: 1 },
+  DKK: { code: 'DKK', rate: 0.7165, prevRate: 0.7165, delta: 0, multiplier: 1 },
+  NOK: { code: 'NOK', rate: 0.4572, prevRate: 0.4572, delta: 0, multiplier: 1 },
+  RSD: { code: 'RSD', rate: 0.0456, prevRate: 0.0456, delta: 0, multiplier: 1 },
+  UAH: { code: 'UAH', rate: 0.1178, prevRate: 0.1178, delta: 0, multiplier: 1 },
+  TRY: { code: 'TRY', rate: 0.1408, prevRate: 0.1408, delta: 0, multiplier: 1 },
 };
 
 function readBnrCache(): { savedAt: number; snapshot: BnrRatesSnapshot } | null {
@@ -337,16 +410,17 @@ export function getBnrRatesSnapshot(): BnrRatesSnapshot {
 
 function normalizeBnrPayload(data: any): BnrRatesSnapshot | null {
   if (!data?.rates?.EUR?.rate) return null;
-  const rates = { ...FALLBACK_BNR_RATES };
-  for (const code of BNR_DISPLAY_CURRENCIES) {
-    const item = data.rates[code];
-    if (item && Number.isFinite(Number(item.rate)) && Number(item.rate) > 0) {
+  const rates: Record<BnrCurrencyCode, BnrRateItem> = { ...FALLBACK_BNR_RATES };
+  for (const [rawCode, rawItem] of Object.entries(data.rates as Record<string, any>)) {
+    const code = String(rawCode || '').trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(code)) continue;
+    if (rawItem && Number.isFinite(Number(rawItem.rate)) && Number(rawItem.rate) > 0) {
       rates[code] = {
         code,
-        rate: Number(item.rate),
-        prevRate: Number(item.prevRate || item.rate),
-        delta: Number(item.delta || 0),
-        multiplier: Math.max(1, Number(item.multiplier || 1)),
+        rate: Number(rawItem.rate),
+        prevRate: Number(rawItem.prevRate || rawItem.rate),
+        delta: Number(rawItem.delta || 0),
+        multiplier: Math.max(1, Number(rawItem.multiplier || 1)),
       };
     }
   }
@@ -364,7 +438,11 @@ export async function refreshBnrRates(force = false): Promise<BnrRatesSnapshot> 
   const current = getBnrRatesSnapshot();
   if (!force) {
     const cached = readBnrCache();
-    if (cached && Date.now() - cached.savedAt < BNR_CACHE_TTL_MS) {
+    if (
+      cached &&
+      Date.now() - cached.savedAt < BNR_CACHE_TTL_MS &&
+      Object.keys(cached.snapshot.rates || {}).length >= 10
+    ) {
       bnrMemorySnapshot = { ...cached.snapshot, isLoading: false };
       return bnrMemorySnapshot;
     }
@@ -425,4 +503,127 @@ export function useBnrRates(): BnrRatesSnapshot {
   }, []);
 
   return snapshot;
+}
+
+function normalizeUserCurrencyList(raw?: unknown): BnrCurrencyCode[] {
+  if (!Array.isArray(raw)) return [...BNR_DISPLAY_CURRENCIES];
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const item of raw) {
+    const code = String(item || '').trim().toUpperCase();
+    if (/^[A-Z]{3}$/.test(code) && !seen.has(code)) {
+      seen.add(code);
+      clean.push(code);
+      if (clean.length >= 25) break;
+    }
+  }
+  return clean.length > 0 ? clean : [...BNR_DISPLAY_CURRENCIES];
+}
+
+export function getActiveUserBnrCurrencies(): BnrCurrencyCode[] {
+  const sess = typeof window !== 'undefined' ? loadStoredAuthSession() : null;
+  const userId = sess?.user?.id || 'guest';
+  if (sess?.user?.bnrCurrencies && Array.isArray(sess.user.bnrCurrencies) && sess.user.bnrCurrencies.length > 0) {
+    const clean = normalizeUserCurrencyList(sess.user.bnrCurrencies);
+    try {
+      window.localStorage.setItem(`${BNR_USER_PREF_PREFIX}${userId}`, JSON.stringify(clean));
+    } catch {
+      // ignore storage errors
+    }
+    return clean;
+  }
+  try {
+    const raw = window.localStorage.getItem(`${BNR_USER_PREF_PREFIX}${userId}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return normalizeUserCurrencyList(parsed);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return [...BNR_DISPLAY_CURRENCIES];
+}
+
+const bnrUserPrefListeners = new Set<(list: BnrCurrencyCode[]) => void>();
+
+function notifyUserBnrPrefListeners(nextList: BnrCurrencyCode[]) {
+  bnrUserPrefListeners.forEach((cb) => cb(nextList));
+}
+
+export function saveActiveUserBnrCurrencies(nextList: BnrCurrencyCode[]): BnrCurrencyCode[] {
+  const clean = normalizeUserCurrencyList(nextList);
+  const sess = typeof window !== 'undefined' ? loadStoredAuthSession() : null;
+  const userId = sess?.user?.id || 'guest';
+  try {
+    window.localStorage.setItem(`${BNR_USER_PREF_PREFIX}${userId}`, JSON.stringify(clean));
+  } catch {
+    // ignore storage errors
+  }
+  if (sess?.token && sess?.user) {
+    saveStoredAuthSession({
+      ...sess,
+      user: { ...sess.user, bnrCurrencies: clean },
+    });
+    void apiSaveUserBnrCurrencies(sess.token, clean)
+      .then((updatedUser) => {
+        const curSess = loadStoredAuthSession();
+        if (curSess?.token && curSess.user?.id === updatedUser.id) {
+          saveStoredAuthSession({
+            ...curSess,
+            user: { ...curSess.user, ...updatedUser },
+          });
+        }
+      })
+      .catch(() => {
+        // păstrăm localStorage per user dacă serverul este temporar inaccesibil
+      });
+  }
+  notifyUserBnrPrefListeners(clean);
+  return clean;
+}
+
+export function useUserBnrCurrencies(): {
+  currencies: BnrCurrencyCode[];
+  saveCurrencies: (next: BnrCurrencyCode[]) => void;
+  resetCurrencies: () => void;
+  isDefault: boolean;
+} {
+  const [currencies, setCurrencies] = useState<BnrCurrencyCode[]>(() =>
+    getActiveUserBnrCurrencies()
+  );
+
+  useEffect(() => {
+    const syncFromActiveUser = () => {
+      setCurrencies(getActiveUserBnrCurrencies());
+    };
+    const onPrefChange = (next: BnrCurrencyCode[]) => {
+      setCurrencies(next);
+    };
+    bnrUserPrefListeners.add(onPrefChange);
+    window.addEventListener(AUTH_SESSION_UPDATED_EVENT, syncFromActiveUser);
+    syncFromActiveUser();
+    return () => {
+      bnrUserPrefListeners.delete(onPrefChange);
+      window.removeEventListener(AUTH_SESSION_UPDATED_EVENT, syncFromActiveUser);
+    };
+  }, []);
+
+  const isDefault =
+    currencies.length === BNR_DISPLAY_CURRENCIES.length &&
+    currencies.every((c, idx) => c === BNR_DISPLAY_CURRENCIES[idx]);
+
+  return {
+    currencies,
+    saveCurrencies: (next) => {
+      const saved = saveActiveUserBnrCurrencies(next);
+      setCurrencies(saved);
+    },
+    resetCurrencies: () => {
+      const saved = saveActiveUserBnrCurrencies([...BNR_DISPLAY_CURRENCIES]);
+      setCurrencies(saved);
+    },
+    isDefault,
+  };
 }

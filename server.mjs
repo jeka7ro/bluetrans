@@ -8,10 +8,24 @@ import {
   handleAuthApiRequest,
   resolveDefaultAuthDbPath,
 } from './authServer.mjs'
-import { closeAllTmsSseClients, handleTmsApiRequest } from './tmsServer.mjs'
+import {
+  closeAllTmsSseClients,
+  handleTmsApiRequest,
+  initTmsBackgroundServices,
+} from './tmsServer.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
 const ROOT_DIR = path.dirname(__filename)
+
+try {
+  const envFilePath = path.join(ROOT_DIR, '.env')
+  if (fs.existsSync(envFilePath) && typeof process.loadEnvFile === 'function') {
+    process.loadEnvFile(envFilePath)
+  }
+} catch {
+  // Ignore missing or unreadable local .env in containerized production
+}
+
 const DIST_DIR = path.resolve(ROOT_DIR, 'dist')
 const BUNDLED_ACTE_DIR = path.resolve(ROOT_DIR, 'public', 'acte-flota')
 const ACTE_FLOTA_DIR = process.env.ACTE_FLOTA_DIR
@@ -744,13 +758,11 @@ const server = http.createServer((req, res) => {
     const mime = MIME_BY_EXT[ext] || 'application/octet-stream'
     const isHashedAsset = decodedPath.startsWith('/assets/')
     const cacheControl =
-      decodedPath === '/sw.js'
+      decodedPath === '/sw.js' || ext === '.html'
         ? 'no-cache, no-store, must-revalidate'
         : isHashedAsset
           ? 'public, max-age=31536000, immutable'
-          : ext === '.html'
-            ? 'no-cache'
-            : 'public, max-age=3600'
+          : 'public, max-age=3600'
     streamFileWithRange(req, res, candidatePath, mime, cacheControl)
     return
   }
@@ -759,7 +771,13 @@ const server = http.createServer((req, res) => {
   if (!decodedPath.startsWith('/api/') && !path.extname(decodedPath)) {
     const indexHtmlPath = path.join(DIST_DIR, 'index.html')
     if (fs.existsSync(indexHtmlPath)) {
-      streamFileWithRange(req, res, indexHtmlPath, 'text/html; charset=utf-8', 'no-cache')
+      streamFileWithRange(
+        req,
+        res,
+        indexHtmlPath,
+        'text/html; charset=utf-8',
+        'no-cache, no-store, must-revalidate'
+      )
       return
     }
   }
@@ -774,6 +792,7 @@ server.listen(PORT, HOST, () => {
   console.log(
     `[Blue Trans Spedition] Server pornit pe http://${HOST}:${PORT} · acte-flota: ${ACTE_FLOTA_DIR} (${initialIndex.files.length} documente)`
   )
+  initTmsBackgroundServices(ROOT_DIR)
 })
 
 let isShuttingDown = false

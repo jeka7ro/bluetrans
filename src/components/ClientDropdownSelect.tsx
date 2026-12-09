@@ -1,6 +1,17 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Building2, ChevronDown, Plus, Check } from 'lucide-react';
-import { formatCountryBadge } from '../data/mockData';
+import { Building2, ChevronDown, Plus, Check, ShieldCheck, AlertTriangle } from 'lucide-react';
+import { CountryFlagBadge } from './CountryFlagBadge';
+import type { ClientVerificationSummary } from '../data/tmsSyncClient';
+
+export interface ClientWorkLocation {
+  id: string;
+  label: string;
+  address: string;
+  city?: string;
+  countryCode?: string;
+  lat?: number;
+  lng?: number;
+}
 
 export interface SavedClientRecord {
   id: string;
@@ -16,9 +27,17 @@ export interface SavedClientRecord {
   contactPerson?: string;
   email?: string;
   phone?: string;
+  website?: string;
   rateEurPerKm?: number;
   rateEurPerLdm?: number;
   paymentTermDays?: number;
+  regCom?: string;
+  caenCode?: string;
+  address?: string;
+  administrator?: string;
+  administrators?: string[];
+  workLocations?: ClientWorkLocation[];
+  verificationSummary?: ClientVerificationSummary;
 }
 
 const CLIENTS_STORAGE_KEY = 'bluetrans_tms_saved_clients_v1';
@@ -27,9 +46,9 @@ export const CLIENTS_DB_SYNC_EVENT = 'bluetrans:clients-updated';
 export const DEFAULT_SAVED_CLIENTS: SavedClientRecord[] = [
   {
     id: 'cli-1',
-    name: 'Agrana Fruit Central',
+    name: 'AGRANA Beteiligungs-AG',
     countryCode: 'AT',
-    vatCode: 'ATU19482105',
+    vatCode: 'ATU37811007',
     defaultFromCity: 'Viena',
     defaultToCity: 'Rotterdam',
     defaultTemp: 4,
@@ -39,9 +58,9 @@ export const DEFAULT_SAVED_CLIENTS: SavedClientRecord[] = [
   },
   {
     id: 'cli-2',
-    name: 'Unilever Frozen',
+    name: 'Unilever Nederland Services B.V.',
     countryCode: 'NL',
-    vatCode: 'NL001492811B01',
+    vatCode: 'NL001868457B01',
     defaultFromCity: 'Oradea',
     defaultToCity: 'Rotterdam',
     defaultTemp: -18,
@@ -51,9 +70,9 @@ export const DEFAULT_SAVED_CLIENTS: SavedClientRecord[] = [
   },
   {
     id: 'cli-3',
-    name: 'TERASSA FRIGO',
+    name: 'Americold Urk B.V. (Coldstore)',
     countryCode: 'NL',
-    vatCode: 'NL810294812B01',
+    vatCode: 'NL803038951B01',
     defaultFromCity: 'Viena',
     defaultToCity: 'Rotterdam',
     defaultTemp: -1,
@@ -63,9 +82,9 @@ export const DEFAULT_SAVED_CLIENTS: SavedClientRecord[] = [
   },
   {
     id: 'cli-4',
-    name: 'LEMMER FLORA',
+    name: 'Coöperatie Royal FloraHolland U.A.',
     countryCode: 'NL',
-    vatCode: 'NL823910442B01',
+    vatCode: 'NL818516094B01',
     defaultFromCity: 'Rotterdam',
     defaultToCity: 'Stockholm',
     defaultTemp: 4,
@@ -75,9 +94,9 @@ export const DEFAULT_SAVED_CLIENTS: SavedClientRecord[] = [
   },
   {
     id: 'cli-5',
-    name: 'Transilvania Lactate',
+    name: 'Napolact S.A.',
     countryCode: 'RO',
-    vatCode: 'RO14829104',
+    vatCode: 'RO199125',
     defaultFromCity: 'Cluj-Napoca',
     defaultToCity: 'München',
     defaultTemp: 4,
@@ -87,21 +106,21 @@ export const DEFAULT_SAVED_CLIENTS: SavedClientRecord[] = [
   },
   {
     id: 'cli-6',
-    name: 'MeatPack Hungary',
+    name: 'Food & Dairy Magyarország Kft.',
     countryCode: 'HU',
-    vatCode: 'HU10948215',
+    vatCode: 'HU25924624',
     defaultFromCity: 'Szolnok',
     defaultToCity: 'Almere',
     defaultTemp: -20,
     defaultLdm: 6.8,
     defaultWeightTons: 12.4,
-    cargoCategory: 'Carne Congelată (-20°C)',
+    cargoCategory: 'Carne & Produse Frigo (-20°C)',
   },
   {
     id: 'cli-7',
-    name: 'Danone Fresh RO',
+    name: 'Danone Producție și Distribuție SRL',
     countryCode: 'RO',
-    vatCode: 'RO9812410',
+    vatCode: 'RO8961927',
     defaultFromCity: 'Oradea',
     defaultToCity: 'Köln',
     defaultTemp: 4,
@@ -111,9 +130,9 @@ export const DEFAULT_SAVED_CLIENTS: SavedClientRecord[] = [
   },
   {
     id: 'cli-8',
-    name: 'FrieslandCampina',
+    name: 'FrieslandCampina Nederland B.V.',
     countryCode: 'NL',
-    vatCode: 'NL004192831B01',
+    vatCode: 'NL803378580B01',
     defaultFromCity: 'Szolnok',
     defaultToCity: 'Frankfurt',
     defaultTemp: 2,
@@ -123,9 +142,9 @@ export const DEFAULT_SAVED_CLIENTS: SavedClientRecord[] = [
   },
   {
     id: 'cli-9',
-    name: 'Caroli Foods Bi-Temp',
+    name: 'Caroli Foods Group SRL',
     countryCode: 'RO',
-    vatCode: 'RO6519284',
+    vatCode: 'RO6543790',
     defaultFromCity: 'Oradea',
     defaultToCity: 'Stuttgart',
     defaultTemp: 2,
@@ -137,7 +156,7 @@ export const DEFAULT_SAVED_CLIENTS: SavedClientRecord[] = [
     id: 'cli-10',
     name: 'Bayernland eG',
     countryCode: 'DE',
-    vatCode: 'DE129384102',
+    vatCode: 'DE133546954',
     defaultFromCity: 'München',
     defaultToCity: 'Almere',
     defaultTemp: 4,
@@ -147,9 +166,9 @@ export const DEFAULT_SAVED_CLIENTS: SavedClientRecord[] = [
   },
   {
     id: 'cli-11',
-    name: "Nature's Pride Holland",
+    name: 'Bakker Barendrecht Transport B.V.',
     countryCode: 'NL',
-    vatCode: 'NL812491023B01',
+    vatCode: 'NL003481293B01',
     defaultFromCity: 'Rotterdam',
     defaultToCity: 'Göteborg',
     defaultTemp: 6,
@@ -159,7 +178,7 @@ export const DEFAULT_SAVED_CLIENTS: SavedClientRecord[] = [
   },
   {
     id: 'cli-12',
-    name: 'Arla Foods SE',
+    name: 'Arla Foods AB',
     countryCode: 'SE',
     vatCode: 'SE556579440001',
     defaultFromCity: 'Stockholm',
@@ -173,7 +192,7 @@ export const DEFAULT_SAVED_CLIENTS: SavedClientRecord[] = [
     id: 'cli-13',
     name: 'Hochland Deutschland GmbH',
     countryCode: 'DE',
-    vatCode: 'DE128749104',
+    vatCode: 'DE811176642',
     defaultFromCity: 'München',
     defaultToCity: 'Oradea',
     defaultTemp: 4,
@@ -282,10 +301,8 @@ export const ClientDropdownSelect: React.FC<ClientDropdownSelectProps> = ({
     (c) =>
       !searchFilter.trim() ||
       c.name.toLowerCase().includes(searchFilter.toLowerCase()) ||
-      c.cargoCategory.toLowerCase().includes(searchFilter.toLowerCase()) ||
-      c.countryCode.toLowerCase().includes(searchFilter.toLowerCase()) ||
-      c.defaultFromCity.toLowerCase().includes(searchFilter.toLowerCase()) ||
-      c.defaultToCity.toLowerCase().includes(searchFilter.toLowerCase())
+      c.vatCode.toLowerCase().includes(searchFilter.toLowerCase()) ||
+      c.countryCode.toLowerCase().includes(searchFilter.toLowerCase())
   );
 
   const handleSaveNewClient = () => {
@@ -335,11 +352,11 @@ export const ClientDropdownSelect: React.FC<ClientDropdownSelectProps> = ({
           <Building2 className="w-3.5 h-3.5 text-[#0284c7] shrink-0" />
           <span className="truncate">{value || 'Selectează client din listă...'}</span>
           {currentClient && (
-            <span
-              className="px-2 py-0.5 rounded-full text-[9.5px] font-extrabold shrink-0"
-              style={{ backgroundColor: '#e0f2fe', color: '#0369a1' }}
-            >
-              {formatCountryBadge(currentClient.countryCode)} · {currentClient.defaultFromCity} → {currentClient.defaultToCity}
+            <span className="inline-flex items-center gap-1 shrink-0">
+              <CountryFlagBadge code={currentClient.countryCode} className="text-[9.5px]" />
+              <span className="text-[10px] font-extrabold text-white/80 tabular-nums">
+                {currentClient.vatCode}
+              </span>
             </span>
           )}
         </div>
@@ -349,6 +366,47 @@ export const ClientDropdownSelect: React.FC<ClientDropdownSelectProps> = ({
           }`}
         />
       </button>
+
+      {currentClient?.verificationSummary && (() => {
+        const vs = currentClient.verificationSummary;
+        const isHighRisk =
+          vs.riskLevel === 'CRITIC' ||
+          vs.riskLevel === 'RIDICAT' ||
+          Boolean(vs.inactiveFiscal) ||
+          vs.justInsolvencyCount > 0;
+        const isModerate = vs.riskLevel === 'MODERAT';
+        return (
+          <div
+            className={`mt-1.5 rounded-xl px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2 border ${
+              isHighRisk
+                ? 'bg-rose-500/12 border-rose-500/35 text-rose-300'
+                : isModerate
+                  ? 'bg-amber-500/12 border-amber-500/35 text-amber-300'
+                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              {isHighRisk || isModerate ? (
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="font-bold truncate">
+                {isHighRisk
+                  ? `Atenție Risc ${vs.riskLevel} · Rating ${vs.ratingGrade} (${vs.riskScore}/100)`
+                  : `Client Verificat · Rating ${vs.ratingGrade} (${vs.riskScore}/100)`}
+              </span>
+            </div>
+            <span className="font-bold tabular-nums shrink-0 text-[10px]">
+              {vs.justInsolvencyCount > 0
+                ? `${vs.justInsolvencyCount} insolvență just.ro`
+                : vs.justCasesTotal > 0
+                  ? `${vs.justCasesTotal} dosare just.ro`
+                  : `Limită ${vs.recommendedLimitEur.toLocaleString('ro-RO')} €`}
+            </span>
+          </div>
+        );
+      })()}
 
       {/* Dropdown Menu */}
       {isOpen && (
@@ -397,7 +455,7 @@ export const ClientDropdownSelect: React.FC<ClientDropdownSelectProps> = ({
                   type="text"
                   value={newClientName}
                   onChange={(e) => setNewClientName(e.target.value)}
-                  placeholder="Denumire firmă (ex: Kaufland Frigo RO)"
+                  placeholder="Denumire firmă"
                   className="flex-1 rounded-full px-3 py-1.5 text-xs font-bold border border-slate-300"
                   style={{ backgroundColor: '#ffffff', color: '#0f172a' }}
                 />
@@ -442,12 +500,7 @@ export const ClientDropdownSelect: React.FC<ClientDropdownSelectProps> = ({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <span
-                        className="px-1.5 py-0.5 rounded text-[9px] font-black shrink-0"
-                        style={{ backgroundColor: '#003399', color: '#ffffff' }}
-                      >
-                        {formatCountryBadge(client.countryCode)}
-                      </span>
+                      <CountryFlagBadge code={client.countryCode} className="text-[9.5px]" />
                       <span
                         className="text-xs font-extrabold truncate"
                         style={{ color: '#0f172a' }}
@@ -460,14 +513,29 @@ export const ClientDropdownSelect: React.FC<ClientDropdownSelectProps> = ({
                       >
                         ({client.vatCode})
                       </span>
-                    </div>
-                    <div
-                      className="text-[10.5px] font-semibold truncate mt-0.5"
-                      style={{ color: '#0284c7' }}
-                    >
-                      {client.defaultFromCity} → {client.defaultToCity} · {client.defaultLdm} LDM ·{' '}
-                      {client.defaultTemp > 0 ? `+${client.defaultTemp}` : client.defaultTemp}°C ·{' '}
-                      <span style={{ color: '#475569' }}>{client.cargoCategory}</span>
+                      {client.verificationSummary && (
+                        <span
+                          className="px-1.5 py-0.5 rounded text-[9px] font-extrabold shrink-0 tabular-nums"
+                          style={{
+                            backgroundColor:
+                              client.verificationSummary.riskLevel === 'CRITIC' ||
+                              client.verificationSummary.riskLevel === 'RIDICAT'
+                                ? '#fee2e2'
+                                : client.verificationSummary.riskLevel === 'MODERAT'
+                                  ? '#fef3c7'
+                                  : '#dcfce7',
+                            color:
+                              client.verificationSummary.riskLevel === 'CRITIC' ||
+                              client.verificationSummary.riskLevel === 'RIDICAT'
+                                ? '#b91c1c'
+                                : client.verificationSummary.riskLevel === 'MODERAT'
+                                  ? '#b45309'
+                                  : '#15803d',
+                          }}
+                        >
+                          {client.verificationSummary.ratingGrade}
+                        </span>
+                      )}
                     </div>
                   </div>
                   {isSelected && (

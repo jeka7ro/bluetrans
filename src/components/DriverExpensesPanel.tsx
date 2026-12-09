@@ -390,7 +390,7 @@ export const DriverExpensesPanel: React.FC<DriverExpensesPanelProps> = ({
           >
             <Plus className="w-3.5 h-3.5 shrink-0" />
             <span>
-              {formOpen ? 'Ascunde Formular Bon' : 'Adaugă Bon / Factură'}
+              {formOpen ? 'Ascunde formular' : 'Adaugă bon'}
             </span>
           </button>
         )}
@@ -444,7 +444,7 @@ export const DriverExpensesPanel: React.FC<DriverExpensesPanelProps> = ({
                 type="text"
                 value={vendorName}
                 onChange={(e) => setVendorName(e.target.value)}
-                placeholder="ex: OMV Oradea / Shell / ASFINAG"
+                placeholder=""
                 className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-semibold border border-white/15 focus:outline-none focus:border-[#0A84FF]"
                 required
               />
@@ -466,7 +466,7 @@ export const DriverExpensesPanel: React.FC<DriverExpensesPanelProps> = ({
                   inputMode="decimal"
                   value={amountStr}
                   onChange={(e) => setAmountStr(e.target.value)}
-                  placeholder="ex: 485.50"
+                  placeholder=""
                   className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-bold tabular-nums border border-white/15 focus:outline-none focus:border-[#0A84FF]"
                   required
                 />
@@ -581,7 +581,7 @@ export const DriverExpensesPanel: React.FC<DriverExpensesPanelProps> = ({
                   inputMode="decimal"
                   value={litersStr}
                   onChange={(e) => setLitersStr(e.target.value)}
-                  placeholder="ex: 320"
+                  placeholder=""
                   className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-semibold tabular-nums border border-white/15 focus:outline-none focus:border-[#0A84FF]"
                 />
               </div>
@@ -601,7 +601,7 @@ export const DriverExpensesPanel: React.FC<DriverExpensesPanelProps> = ({
                 inputMode="numeric"
                 value={odometerStr}
                 onChange={(e) => setOdometerStr(e.target.value)}
-                placeholder="ex: 412890"
+                placeholder=""
                 className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-semibold tabular-nums border border-white/15 focus:outline-none focus:border-[#0A84FF]"
               />
             </div>
@@ -618,7 +618,7 @@ export const DriverExpensesPanel: React.FC<DriverExpensesPanelProps> = ({
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="ex: Alimentare 320L cu card DKV / Bon nr. 8812"
+                placeholder=""
                 className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-medium border border-white/15 focus:outline-none focus:border-[#0A84FF]"
               />
             </div>
@@ -722,7 +722,7 @@ export const DriverExpensesPanel: React.FC<DriverExpensesPanelProps> = ({
               className="px-5 py-2.5 rounded-full tahoe-btn-primary disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer transition"
             >
               <Upload className="w-4 h-4" />
-              <span>{submitting ? 'Se încarcă bonul...' : 'Trimite Bon / Factură Cheltuială'}</span>
+              <span>{submitting ? 'Se încarcă...' : 'Trimite bon'}</span>
             </button>
           </div>
         </form>

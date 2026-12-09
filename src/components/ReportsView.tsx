@@ -533,23 +533,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => window.print()}
-              className="tahoe-btn-secondary min-h-[44px] sm:min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+              title="Printează"
+              aria-label="Printează raport"
+              className="tahoe-btn-secondary w-11 h-11 sm:w-9 sm:h-9 rounded-full inline-flex items-center justify-center cursor-pointer transition"
             >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Printează</span>
+              <Printer className="w-4 h-4" />
             </button>
             <button
               type="button"
               onClick={handleExportCurrentReport}
               data-testid="reports-export-excel"
-              className="tahoe-btn-primary min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+              title="Export Excel (.xlsx)"
+              aria-label="Export Excel (.xlsx)"
+              className="tahoe-btn-primary w-11 h-11 sm:w-9 sm:h-9 rounded-full inline-flex items-center justify-center cursor-pointer transition"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>Export Excel (.xlsx)</span>
+              <Download className="w-4 h-4" />
             </button>
           </div>
         </div>

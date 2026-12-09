@@ -1,6 +1,15 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
+
+try {
+  const envPath = path.resolve(process.cwd(), '.env')
+  if (fs.existsSync(envPath) && typeof process.loadEnvFile === 'function') {
+    process.loadEnvFile(envPath)
+  }
+} catch {
+  // Safe no-op if .env absent
+}
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 // @ts-expect-error shared Node ESM auth handler
@@ -650,6 +659,7 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined
+          if (id.includes('/pdfjs-dist/')) return 'vendor-pdfjs'
           if (id.includes('/three/')) return 'vendor-three'
           if (id.includes('/leaflet/')) return 'vendor-leaflet'
           if (id.includes('/temporal-polyfill/')) return 'vendor-temporal'

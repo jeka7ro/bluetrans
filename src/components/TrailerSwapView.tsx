@@ -848,7 +848,7 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
                     className="w-full py-1.5 rounded-full text-[11px] font-semibold text-white/60 hover:text-white flex items-center justify-center gap-1 cursor-pointer"
                   >
                     <RotateCcw className="w-3 h-3" />
-                    Anulează aprobarea (modifică)
+                    Anulează aprobarea
                   </button>
                 </div>
               ) : (
@@ -863,8 +863,8 @@ export const TrailerSwapView: React.FC<TrailerSwapViewProps> = ({
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   {bothDriversConfirmed
-                    ? 'Aprobă schimbul de remorci'
-                    : 'Așteaptă confirmarea șoferilor'}
+                    ? 'Aprobă schimbul'
+                    : 'Așteaptă confirmarea'}
                 </button>
               )}
             </div>

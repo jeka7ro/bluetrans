@@ -1,14 +1,6 @@
 import React, { useState, useEffect, useRef, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
-import {
-  MapPin,
-  ExternalLink,
-  Navigation,
-  Check,
-  LocateFixed,
-  Loader2,
-  AlertCircle,
-} from 'lucide-react';
+import { MapPin } from 'lucide-react';
 import { formatCountryBadge } from '../data/mockData';
 
 export interface GoogleMapsPlaceSuggestion {
@@ -127,7 +119,7 @@ export const EUROPEAN_LOGISTICS_PLACES: GoogleMapsPlaceSuggestion[] = [
     id: 'de-stuttgart-1',
     city: 'Stuttgart',
     countryCode: 'DE',
-    fullAddress: 'kornwestheimer Str. 44, 70825 Korntal-Münchingen (Stuttgart), Germania',
+    fullAddress: 'Kornwestheimer Str. 44, 70825 Korntal-Münchingen (Stuttgart), Germania',
     hubName: 'GVZ Region Stuttgart · Terminal Refrigerate',
     highwayExit: 'A81 Exit 17 Stuttgart-Zuffenhausen',
     lat: 48.8354,
@@ -325,184 +317,16 @@ export function lookupLearnedPlaceCoords(rawText: string): [number, number] | nu
   return null;
 }
 
-export interface DetectedUserGpsLocation extends GoogleMapsPlaceSuggestion {
-  accuracyMeters: number;
-}
-
-function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
-/**
- * Identifies the user's current physical location using the browser Geolocation API
- * (must be invoked from an explicit user click gesture) and reverse-geocodes it
- * to a street/city address in Romanian.
- */
-export async function detectCurrentUserGpsPlace(): Promise<DetectedUserGpsLocation> {
-  if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
-    throw new Error(
-      'Browserul curent nu suportă localizarea GPS (navigator.geolocation).'
-    );
-  }
-
-  const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
-    navigator.geolocation.getCurrentPosition(resolve, reject, {
-      enableHighAccuracy: true,
-      timeout: 10000,
-      maximumAge: 60000,
-    });
-  }).catch((err: unknown) => {
-    const geoErr = err as { code?: number };
-    if (geoErr?.code === 1) {
-      throw new Error(
-        'Accesul la locație este blocat în browser. Permite „Locație” din pictograma din stânga barei de adresă pentru a te localiza automat.'
-      );
-    }
-    if (geoErr?.code === 2) {
-      throw new Error(
-        'Poziția GPS / Wi-Fi nu a putut fi determinată momentan (verifică Serviciile de Localizare din sistem).'
-      );
-    }
-    if (geoErr?.code === 3) {
-      throw new Error(
-        'Timpul de identificare GPS a expirat. Apasă din nou pe „Unde sunt”.'
-      );
-    }
-    throw new Error('Nu am putut prelua poziția GPS curentă.');
-  });
-
-  const lat = pos.coords.latitude;
-  const lng = pos.coords.longitude;
-  const accuracyMeters = Math.max(5, Math.round(pos.coords.accuracy || 25));
-
-  // 1. Primary Reverse Geocoding via OpenStreetMap Nominatim (Romanian labels)
-  try {
-    const res = await fetch(
-      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1&accept-language=ro`,
-      { signal: AbortSignal.timeout(4000) }
-    );
-    if (res.ok) {
-      const data: any = await res.json();
-      const addr = data?.address || {};
-      const city =
-        addr.city ||
-        addr.town ||
-        addr.municipality ||
-        addr.village ||
-        addr.suburb ||
-        addr.county ||
-        'Locația mea';
-      const countryCode = String(addr.country_code || 'RO').toUpperCase();
-      const roadPart = addr.road
-        ? `${addr.road}${addr.house_number ? ` ${addr.house_number}` : ''}`
-        : '';
-      const postcodePart = addr.postcode ? `${addr.postcode} ` : '';
-      const countryName = addr.country || countryCode;
-      const fullAddress = [
-        roadPart,
-        `${postcodePart}${city}`.trim(),
-        countryName,
-      ]
-        .filter(Boolean)
-        .join(', ');
-
-      const resolved: DetectedUserGpsLocation = {
-        id: `gps-${lat.toFixed(4)}-${lng.toFixed(4)}`,
-        city,
-        countryCode,
-        fullAddress: fullAddress || `${city} (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
-        hubName: data?.name || roadPart || 'Locația ta curentă (GPS Live)',
-        highwayExit: `GPS: ${lat.toFixed(5)}, ${lng.toFixed(5)} (±${accuracyMeters}m)`,
-        lat,
-        lng,
-        accuracyMeters,
-      };
-      registerLearnedPlaceCoords(resolved);
-      return resolved;
-    }
-  } catch {
-    // Fall through to Photon reverse geocoder
-  }
-
-  // 2. Secondary Reverse Geocoding via Photon Komoot
-  try {
-    const res = await fetch(
-      `https://photon.komoot.io/reverse?lon=${lng}&lat=${lat}`,
-      { signal: AbortSignal.timeout(3500) }
-    );
-    if (res.ok) {
-      const data: any = await res.json();
-      const feat = data?.features?.[0];
-      if (feat?.properties) {
-        const p = feat.properties;
-        const city = p.city || p.town || p.locality || p.name || 'Locația mea';
-        const countryCode = String(p.countrycode || 'RO').toUpperCase();
-        const street = p.street
-          ? `${p.street}${p.housenumber ? ` ${p.housenumber}` : ''}, `
-          : '';
-        const fullAddress = `${street}${p.postcode ? `${p.postcode} ` : ''}${city}, ${p.country || countryCode}`;
-        const resolved: DetectedUserGpsLocation = {
-          id: `gps-photon-${lat.toFixed(4)}-${lng.toFixed(4)}`,
-          city,
-          countryCode,
-          fullAddress,
-          hubName: p.name || 'Locația ta curentă (GPS Live)',
-          highwayExit: `GPS: ${lat.toFixed(5)}, ${lng.toFixed(5)} (±${accuracyMeters}m)`,
-          lat,
-          lng,
-          accuracyMeters,
-        };
-        registerLearnedPlaceCoords(resolved);
-        return resolved;
-      }
-    }
-  } catch {
-    // Fall through to nearest European city + raw GPS coordinates
-  }
-
-  // 3. Offline Fallback: nearest known hub + exact GPS coordinates
-  let nearest = EUROPEAN_LOGISTICS_PLACES[0];
-  let bestDist = Infinity;
-  for (const hub of EUROPEAN_LOGISTICS_PLACES) {
-    const d = haversineKm(lat, lng, hub.lat, hub.lng);
-    if (d < bestDist) {
-      bestDist = d;
-      nearest = hub;
-    }
-  }
-  const cityLabel =
-    bestDist <= 35 ? nearest.city : `GPS ${lat.toFixed(3)}, ${lng.toFixed(3)}`;
-  const fallback: DetectedUserGpsLocation = {
-    id: `gps-offline-${lat.toFixed(4)}-${lng.toFixed(4)}`,
-    city: cityLabel,
-    countryCode: bestDist <= 120 ? nearest.countryCode : 'RO',
-    fullAddress:
-      bestDist <= 35
-        ? `Lângă ${nearest.city} · GPS ${lat.toFixed(5)}, ${lng.toFixed(5)} (±${accuracyMeters}m)`
-        : `Coordonate GPS ${lat.toFixed(5)}, ${lng.toFixed(5)} (±${accuracyMeters}m)`,
-    hubName: 'Poziție GPS identificată local',
-    highwayExit: `GPS: ${lat.toFixed(5)}, ${lng.toFixed(5)}`,
-    lat,
-    lng,
-    accuracyMeters,
-  };
-  registerLearnedPlaceCoords(fallback);
-  return fallback;
-}
-
 interface GoogleMapsAddressInputProps {
   label?: string;
   value: string;
   onChange: (newValue: string) => void;
   onSelectPlace?: (place: GoogleMapsPlaceSuggestion) => void;
   placeholder?: string;
+  inputName?: string;
+  inputTestId?: string;
   useFullAddress?: boolean;
+  preferFullAddressOnly?: boolean;
   required?: boolean;
   className?: string;
 }
@@ -512,46 +336,25 @@ export const GoogleMapsAddressInput: React.FC<GoogleMapsAddressInputProps> = ({
   value,
   onChange,
   onSelectPlace,
-  placeholder = 'Caută oraș, stradă, cod poștal sau hub (Google Maps)...',
+  placeholder = '',
+  inputName,
+  inputTestId,
   useFullAddress = false,
+  preferFullAddressOnly = false,
   required = false,
   className = '',
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [remoteSuggestions, setRemoteSuggestions] = useState<GoogleMapsPlaceSuggestion[]>([]);
-  const [selectedAddressDetail, setSelectedAddressDetail] = useState<string>('');
-  const [isLocatingGps, setIsLocatingGps] = useState(false);
-  const [gpsError, setGpsError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputWrapRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const [dropdownBox, setDropdownBox] = useState<{ left: number; top: number; width: number } | null>(null);
 
-  const handleDetectMyLocation = async (e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (isLocatingGps) return;
-    setIsLocatingGps(true);
-    setGpsError(null);
-    setIsOpen(false);
-    try {
-      const place = await detectCurrentUserGpsPlace();
-      const nextVal = useFullAddress
-        ? `${place.city} (${place.fullAddress})`
-        : place.city;
-      onChange(nextVal);
-      setSelectedAddressDetail(`${place.fullAddress} · ±${place.accuracyMeters}m GPS`);
-      onSelectPlace?.(place);
-    } catch (err) {
-      setGpsError(
-        err instanceof Error
-          ? err.message
-          : 'Nu am putut identifica poziția curentă.'
-      );
-    } finally {
-      setIsLocatingGps(false);
-    }
-  };
+  useEffect(() => {
+    if (value.trim().length >= 2) return;
+    setRemoteSuggestions([]);
+  }, [value]);
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -569,16 +372,20 @@ export const GoogleMapsAddressInput: React.FC<GoogleMapsAddressInputProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Lista de sugestii se afișează deasupra ferestrei (portal), ca să nu fie tăiată sau să acopere alte câmpuri
+  const query = value.trim().toLowerCase();
+  const normalizedQuery = normalizePlaceKey(query);
+
+  // Lista de sugestii se afișează doar după >= 2 caractere tastate (niciodată la click pe câmp gol)
   useLayoutEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || query.length < 2) return;
     const update = () => {
       const el = inputWrapRef.current;
       if (!el) return;
       const r = el.getBoundingClientRect();
-      const width = Math.max(r.width, 340);
+      const width = Math.min(Math.max(r.width, 400), window.innerWidth - 16);
       const left = Math.min(Math.max(8, r.left), window.innerWidth - width - 8);
-      setDropdownBox({ left, top: r.bottom + 4, width });
+      const top = Math.min(r.bottom + 4, Math.max(8, window.innerHeight - 280));
+      setDropdownBox({ left, top, width });
     };
     update();
     window.addEventListener('resize', update);
@@ -587,18 +394,28 @@ export const GoogleMapsAddressInput: React.FC<GoogleMapsAddressInputProps> = ({
       window.removeEventListener('resize', update);
       window.removeEventListener('scroll', update, true);
     };
-  }, [isOpen, value]);
+  }, [isOpen, query]);
 
-  // Filter built-in European hubs immediately
-  const query = value.trim().toLowerCase();
-  const localMatches = EUROPEAN_LOGISTICS_PLACES.filter(
-    (p) =>
-      !query ||
-      p.city.toLowerCase().includes(query) ||
-      p.fullAddress.toLowerCase().includes(query) ||
-      p.hubName.toLowerCase().includes(query) ||
-      p.countryCode.toLowerCase().includes(query)
-  ).slice(0, 6);
+  const startsAnyWord = (text: string, q: string) =>
+    normalizePlaceKey(text)
+      .split(/[\s,.\-()/]+/)
+      .some((word) => word.startsWith(q));
+
+  const localMatches =
+    normalizedQuery.length < 2
+      ? []
+      : EUROPEAN_LOGISTICS_PLACES.filter(
+          (p) =>
+            startsAnyWord(p.city, normalizedQuery) ||
+            startsAnyWord(p.fullAddress, normalizedQuery) ||
+            normalizePlaceKey(p.countryCode) === normalizedQuery
+        )
+          .sort((a, b) => {
+            const aCity = normalizePlaceKey(a.city).startsWith(normalizedQuery) ? 0 : 1;
+            const bCity = normalizePlaceKey(b.city).startsWith(normalizedQuery) ? 0 : 1;
+            return aCity - bCity;
+          })
+          .slice(0, 5);
 
   // Live Geocoding fallback via Photon API for any arbitrary street/address in Europe
   useEffect(() => {
@@ -610,7 +427,7 @@ export const GoogleMapsAddressInput: React.FC<GoogleMapsAddressInputProps> = ({
     const timer = setTimeout(async () => {
       try {
         const res = await fetch(
-          `https://photon.komoot.io/api/?q=${encodeURIComponent(value)}&limit=6&bbox=${EUROPE_BBOX}`
+          `https://photon.komoot.io/api/?q=${encodeURIComponent(value)}&limit=5&bbox=${EUROPE_BBOX}`
         );
         if (!res.ok) return;
         const data = await res.json();
@@ -638,8 +455,8 @@ export const GoogleMapsAddressInput: React.FC<GoogleMapsAddressInputProps> = ({
               city,
               countryCode,
               fullAddress,
-              hubName: props.name || `Adresă verificată Google Maps`,
-              highwayExit: `GPS: ${coords[1].toFixed(4)}, ${coords[0].toFixed(4)}`,
+              hubName: props.name || city,
+              highwayExit: '',
               lat: coords[1],
               lng: coords[0],
             };
@@ -655,61 +472,25 @@ export const GoogleMapsAddressInput: React.FC<GoogleMapsAddressInputProps> = ({
     return () => clearTimeout(timer);
   }, [value, query]);
 
-  const combinedSuggestions = [
-    ...localMatches,
-    ...remoteSuggestions.filter(
-      (r) =>
-        !localMatches.some(
-          (l) => l.city.toLowerCase() === r.city.toLowerCase()
-        )
-    ),
-  ].slice(0, 7);
-
-  const matchedHub = EUROPEAN_LOGISTICS_PLACES.find(
-    (p) =>
-      p.city.toLowerCase() === query ||
-      p.fullAddress.toLowerCase() === query
-  );
-
-  const googleMapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-    matchedHub ? matchedHub.fullAddress : value || 'Oradea Romania'
-  )}`;
+  const combinedSuggestions =
+    query.length < 2
+      ? []
+      : [
+          ...localMatches,
+          ...remoteSuggestions.filter(
+            (r) =>
+              !localMatches.some(
+                (l) => l.city.toLowerCase() === r.city.toLowerCase()
+              )
+          ),
+        ].slice(0, 5);
 
   return (
-    <div ref={containerRef} className={`relative ${className}`}>
+    <div ref={containerRef} className={`relative min-w-0 w-full ${className}`}>
       {label && (
-        <div className="flex items-center justify-between gap-1 mb-1">
-          <label className="block font-bold text-white/80 text-xs shrink-0">
-            {label}
-          </label>
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={handleDetectMyLocation}
-              disabled={isLocatingGps}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#0A84FF]/15 hover:bg-[#0A84FF]/25 border border-[#0A84FF]/35 text-[9.5px] font-extrabold text-[#64D2FF] transition cursor-pointer disabled:opacity-60 whitespace-nowrap"
-              title="Identifică automat unde ești acum (GPS / Locația mea)"
-            >
-              {isLocatingGps ? (
-                <Loader2 className="w-2.5 h-2.5 animate-spin" />
-              ) : (
-                <LocateFixed className="w-2.5 h-2.5" />
-              )}
-              <span>{isLocatingGps ? 'GPS...' : 'Unde sunt'}</span>
-            </button>
-            <a
-              href={googleMapsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => e.stopPropagation()}
-              className="inline-flex items-center gap-0.5 text-[9.5px] font-bold text-[#0284c7] hover:underline shrink-0 whitespace-nowrap"
-              title="Deschide locația exactă în Google Maps"
-            >
-              <span>Harta</span>
-              <ExternalLink className="w-2.5 h-2.5" />
-            </a>
-          </div>
-        </div>
+        <label className="block font-bold text-white/80 text-xs leading-snug mb-1.5">
+          {label}
+        </label>
       )}
 
       <div className="relative flex items-center" ref={inputWrapRef}>
@@ -722,143 +503,88 @@ export const GoogleMapsAddressInput: React.FC<GoogleMapsAddressInputProps> = ({
 
         <input
           type="text"
+          name={inputName}
+          data-testid={inputTestId}
           required={required}
           value={value}
-          onFocus={() => setIsOpen(true)}
+          onFocus={() => {
+            if (value.trim().length >= 2) setIsOpen(true);
+          }}
           onChange={(e) => {
-            onChange(e.target.value);
-            setGpsError(null);
-            setIsOpen(true);
+            const nextVal = e.target.value;
+            const isFocused = document.activeElement === e.currentTarget;
+            onChange(nextVal);
+            setIsOpen(isFocused && nextVal.trim().length >= 2);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && isOpen) {
+              e.stopPropagation();
+              setIsOpen(false);
+            }
           }}
           placeholder={placeholder}
-          className="w-full tahoe-card-inner rounded-full pl-9 pr-14 py-2 text-xs text-white font-semibold border border-white/15 focus:outline-none focus:border-[#0A84FF]"
+          className="w-full min-w-0 tahoe-card-inner rounded-full pl-9 pr-3.5 py-2 text-xs text-white font-semibold border border-white/15 focus:outline-none focus:border-[#0A84FF]"
         />
-
-        <div className="absolute right-1.5 z-10 flex items-center gap-0.5">
-          <button
-            type="button"
-            onClick={handleDetectMyLocation}
-            disabled={isLocatingGps}
-            aria-label={`Identifică locația mea curentă pentru ${label || 'adresă'}`}
-            title="Identifică unde sunt acum (GPS)"
-            className="p-1 rounded-full hover:bg-[#0A84FF]/20 text-[#0A84FF] transition cursor-pointer disabled:opacity-50"
-          >
-            {isLocatingGps ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <LocateFixed className="w-3.5 h-3.5" />
-            )}
-          </button>
-          <a
-            href={googleMapsUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(e) => e.stopPropagation()}
-            className="p-1 rounded-full hover:bg-white/10 text-[#0284c7]"
-            title="Vezi pe Google Maps"
-          >
-            <Navigation className="w-3 h-3" />
-          </a>
-        </div>
       </div>
 
-      {/* GPS Error message if browser location permission is off */}
-      {gpsError && (
-        <div
-          role="alert"
-          className="mt-1 flex items-start gap-1 text-[10px] text-amber-400 font-semibold leading-snug"
-        >
-          <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" />
-          <span>{gpsError}</span>
-        </div>
-      )}
-
-      {/* Subtitle showing resolved street address / hub from Google Maps */}
-      {(matchedHub || selectedAddressDetail) && (
-        <div className="mt-1 flex items-center gap-1 text-[10px] text-white/60 truncate">
-          <Check className="w-3 h-3 text-[#16a34a] shrink-0" />
-          <span className="truncate">
-            {matchedHub ? matchedHub.fullAddress : selectedAddressDetail}
-          </span>
-        </div>
-      )}
-
-      {/* Autocomplete Suggestions Dropdown */}
-      {isOpen && combinedSuggestions.length > 0 && dropdownBox &&
+      {/* Autocomplete Suggestions Dropdown (doar la >= 2 caractere, 2 linii curate, fără scrollbar) */}
+      {isOpen && query.length >= 2 && combinedSuggestions.length > 0 && dropdownBox &&
         createPortal(
         <div
           ref={dropdownRef}
-          className="rounded-2xl border border-slate-300/80 shadow-2xl overflow-hidden max-h-60 overflow-y-auto"
+          data-testid="google-maps-suggestions"
+          className="tahoe-glass-elevated rounded-2xl shadow-2xl overflow-hidden"
           style={{
             position: 'fixed',
             left: dropdownBox.left,
             top: dropdownBox.top,
             width: dropdownBox.width,
             zIndex: 10050,
-            backgroundColor: '#ffffff',
-            color: '#0f172a',
+            margin: 0,
           }}
         >
-          <div
-            className="px-3 py-1.5 border-b border-slate-200 flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider"
-            style={{ backgroundColor: '#f1f5f9', color: '#475569' }}
-          >
-            <span className="flex items-center gap-1">
-              <MapPin className="w-3 h-3" style={{ color: '#EA4335' }} />
-              Sugestii Adrese & Hub-uri Google Maps
-            </span>
-            <span>UE · HGV</span>
-          </div>
-
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-[var(--ui-separator)]">
             {combinedSuggestions.map((place) => (
               <button
                 key={place.id}
                 type="button"
                 onClick={() => {
                   registerLearnedPlaceCoords(place);
-                  const nextVal = useFullAddress
-                    ? `${place.city} (${place.fullAddress})`
-                    : place.city;
+                  const nextVal = preferFullAddressOnly
+                    ? place.fullAddress
+                    : useFullAddress
+                      ? `${place.city} (${place.fullAddress})`
+                      : place.city;
                   onChange(nextVal);
-                  setSelectedAddressDetail(place.fullAddress);
                   if (onSelectPlace) {
                     onSelectPlace(place);
                   }
                   setIsOpen(false);
                 }}
-                className="w-full text-left px-3 py-2 hover:bg-sky-50 transition flex items-start gap-2 cursor-pointer"
+                className="w-full text-left px-3 py-2 hover:bg-[var(--ui-row-hover)] transition flex items-center gap-2.5 cursor-pointer"
               >
                 <span
-                  className="mt-0.5 px-1.5 py-0.5 rounded text-[9.5px] font-black shrink-0"
-                  style={{ backgroundColor: '#003399', color: '#ffffff' }}
+                  className="px-1.5 py-0.5 rounded-md text-[10px] font-bold shrink-0 border"
+                  style={{
+                    backgroundColor: 'var(--ui-surface-subtle)',
+                    borderColor: 'var(--ui-separator)',
+                    color: 'var(--ui-label-secondary)',
+                  }}
                 >
                   {formatCountryBadge(place.countryCode)}
                 </span>
                 <div className="min-w-0 flex-1">
                   <div
-                    className="text-xs font-extrabold truncate"
-                    style={{ color: '#0f172a' }}
+                    className="text-xs font-bold truncate"
+                    style={{ color: 'var(--ui-label)' }}
                   >
-                    {place.city} —{' '}
-                    <span
-                      className="font-semibold"
-                      style={{ color: '#0284c7' }}
-                    >
-                      {place.hubName}
-                    </span>
+                    {place.city}
                   </div>
                   <div
-                    className="text-[10.5px] truncate"
-                    style={{ color: '#475569' }}
+                    className="text-[11px] truncate"
+                    style={{ color: 'var(--ui-label-secondary)' }}
                   >
                     {place.fullAddress}
-                  </div>
-                  <div
-                    className="text-[9.5px] font-semibold"
-                    style={{ color: '#64748b' }}
-                  >
-                    {place.highwayExit}
                   </div>
                 </div>
               </button>

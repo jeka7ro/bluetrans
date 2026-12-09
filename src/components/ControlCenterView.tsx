@@ -476,7 +476,7 @@ export const ControlCenterView: React.FC<ControlCenterViewProps> = ({
         {/* Main Split Grid: Left = Smart Planning Cards (Active vs Trecute) | Right = Live Proposal + Top Groupage */}
         <div className="tps-cc-lower-split grid grid-cols-1 xl:grid-cols-12 gap-5 sm:gap-6">
           {/* Left Column (7 cols) */}
-          <div className="tps-cc-smart-planning xl:col-span-7 tahoe-glass rounded-[26px] p-4 sm:p-6 space-y-4">
+          <div className="tps-cc-smart-planning xl:col-span-7 tahoe-glass rounded-[26px] p-4 sm:p-5 flex flex-col gap-3.5 xl:max-h-[615px] xl:overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3.5">
               <div>
                 <div className="text-[11px] font-bold uppercase tracking-wider text-[#64D2FF]">
@@ -532,9 +532,9 @@ export const ControlCenterView: React.FC<ControlCenterViewProps> = ({
               </div>
             </div>
 
-            <div className="tps-cc-smart-list space-y-3.5">
+            <div className="tps-cc-smart-list grid grid-cols-1 md:grid-cols-2 gap-2.5 xl:flex-1 xl:min-h-0 xl:overflow-y-auto xl:pr-1 content-start">
               {displayedListTrips.length === 0 ? (
-                <div className="tahoe-card-inner rounded-[22px] p-6 text-center text-sm text-white/65">
+                <div className="md:col-span-2 tahoe-card-inner rounded-[18px] p-5 text-center text-sm text-white/65">
                   Nu există curse în această categorie.
                 </div>
               ) : (
@@ -548,94 +548,93 @@ export const ControlCenterView: React.FC<ControlCenterViewProps> = ({
                     (trailer.softReservedLdm / trailer.totalLdm) * 100
                   );
                   const isAlmostFull = trailer.freeLdm <= 2.5;
+                  const trPlate = trailer.tractorId.split(' (')[0];
+                  const isTwo = Boolean(trPlate && trPlate !== trailer.id);
+                  const routeChainText = trailer.routeSummary.join(' → ');
 
                   return (
                     <div
                       key={item.mapId}
                       onClick={() => onNavigate('planning', trailer.id)}
-                      className={`tahoe-card-inner hover:bg-white/10 rounded-[22px] p-4 sm:p-5 transition-colors duration-150 cursor-pointer ${item.lifecycle === 'past' ? 'opacity-90 border border-emerald-500/25' : ''
-                        }`}
+                      className={`tahoe-card-inner hover:bg-white/10 rounded-[18px] p-3 flex flex-col justify-between gap-2 transition-colors duration-150 cursor-pointer min-w-0 ${
+                        item.lifecycle === 'past' ? 'opacity-90 border border-emerald-500/25' : ''
+                      }`}
                     >
-                      {/* Top Row: Plate + Lifecycle Status + LDM */}
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2 min-w-0">
-                          {(() => {
-                            const trPlate = trailer.tractorId.split(' (')[0];
-                            const isTwo = Boolean(trPlate && trPlate !== trailer.id);
-                            return (
-                              <span className="inline-flex items-center gap-1">
-                                {isTwo && (
-                                  <>
-                                    {renderEuroRoPlate(trPlate)}
-                                    <span className="font-black text-white/80 text-xs">+</span>
-                                  </>
-                                )}
-                                {renderEuroRoPlate(trailer.id)}
-                              </span>
-                            );
-                          })()}
-
-                          {item.lifecycle === 'past' ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/35">
-                              <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
-                              <span>{item.badgeLabel}</span>
-                            </span>
-                          ) : item.lifecycle === 'planned' ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/35">
-                              <BtsTelemetryClockIcon className="w-3.5 h-3.5" />
-                              <span>{item.badgeLabel}</span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#30D158]/20 text-[#30D158] border border-[#30D158]/35">
-                              <Radio className="w-3 h-3" aria-hidden="true" />
-                              <span>În tranzit</span>
-                            </span>
+                      {/* Row 1: Plates + Free/Delivered LDM */}
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <span className="inline-flex items-center gap-1 min-w-0 shrink">
+                          {isTwo && (
+                            <>
+                              {renderEuroRoPlate(trPlate)}
+                              <span className="font-black text-white/75 text-[10px]">+</span>
+                            </>
                           )}
-
-                          <span className="hidden sm:inline-block px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-white/10 text-white/75">
-                            Șofer: {trailer.driver1.name}
-                          </span>
-                        </div>
+                          {renderEuroRoPlate(trailer.id)}
+                        </span>
 
                         {item.lifecycle === 'past' ? (
-                          <span className="inline-flex items-center gap-1 text-sm sm:text-base font-bold text-emerald-400 shrink-0 tabular-nums">
-                            <span>{trailer.occupiedLdm.toFixed(1)} LDM livrați</span>
-                            <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          <span className="inline-flex items-center gap-1 text-xs font-extrabold text-emerald-400 shrink-0 tabular-nums whitespace-nowrap">
+                            <span>{trailer.occupiedLdm.toFixed(1)} LDM</span>
+                            <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                           </span>
                         ) : (
                           <span
-                            className={`text-base sm:text-lg font-bold tracking-tight shrink-0 tabular-nums ${isAlmostFull ? 'text-[#FF9F0A]' : 'text-[#30D158]'
-                              }`}
+                            className={`text-xs font-extrabold tracking-tight shrink-0 tabular-nums whitespace-nowrap ${
+                              isAlmostFull ? 'text-[#FF9F0A]' : 'text-[#30D158]'
+                            }`}
                           >
                             {trailer.freeLdm.toFixed(1)} LDM liberi
                           </span>
                         )}
                       </div>
 
-                      {/* Client & Route Chain */}
-                      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs sm:text-sm text-white/85 font-medium">
-                        <MapPin className="w-3.5 h-3.5 text-[#64D2FF] shrink-0" aria-hidden="true" />
-                        {item.clientLabel && (
-                          <strong className="text-white mr-1">{item.clientLabel}:</strong>
+                      {/* Row 2: Lifecycle Badge + Driver */}
+                      <div className="flex items-center justify-between gap-1.5 min-w-0 text-[10.5px]">
+                        {item.lifecycle === 'past' ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/35 shrink-0">
+                            <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                            <span>{item.badgeLabel}</span>
+                          </span>
+                        ) : item.lifecycle === 'planned' ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold bg-amber-500/20 text-amber-400 border border-amber-500/35 shrink-0">
+                            <BtsTelemetryClockIcon className="w-3 h-3" />
+                            <span>{item.badgeLabel}</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold bg-[#30D158]/20 text-[#30D158] border border-[#30D158]/35 shrink-0">
+                            <Radio className="w-2.5 h-2.5" aria-hidden="true" />
+                            <span>În tranzit</span>
+                          </span>
                         )}
-                        {trailer.routeSummary.map((city, idx) => (
-                          <React.Fragment key={idx}>
-                            <span>{city}</span>
-                            {idx < trailer.routeSummary.length - 1 && (
-                              <span className="text-white/40">→</span>
-                            )}
-                          </React.Fragment>
-                        ))}
+
+                        <span className="px-2 py-0.5 rounded-full font-medium bg-white/8 text-white/75 truncate">
+                          {trailer.driver1.name}
+                        </span>
                       </div>
 
-                      {/* Progress Bar */}
-                      <div className="mt-3.5 w-full h-3 bg-[#30D158]/35 rounded-full overflow-hidden flex">
+                      {/* Row 3: Client + Route Chain (compact 1-line) */}
+                      <div
+                        title={item.clientLabel ? `${item.clientLabel}: ${routeChainText}` : routeChainText}
+                        className="flex items-center gap-1.5 text-[11.5px] text-white/85 font-medium min-w-0"
+                      >
+                        <MapPin className="w-3 h-3 text-[#64D2FF] shrink-0" aria-hidden="true" />
+                        <span className="truncate">
+                          {item.clientLabel && (
+                            <strong className="text-white mr-1">{item.clientLabel}:</strong>
+                          )}
+                          {routeChainText}
+                        </span>
+                      </div>
+
+                      {/* Row 4: Slim Progress Bar */}
+                      <div className="w-full h-1.5 bg-[#30D158]/30 rounded-full overflow-hidden flex">
                         <div
                           style={{
                             width: `${item.lifecycle === 'past' ? 100 : occupiedPct}%`,
                           }}
-                          className={`${item.lifecycle === 'past' ? 'bg-emerald-500' : 'bg-[#0A84FF]'
-                            } h-full rounded-l-full transition-all duration-300`}
+                          className={`${
+                            item.lifecycle === 'past' ? 'bg-emerald-500' : 'bg-[#0A84FF]'
+                          } h-full rounded-l-full transition-all duration-300`}
                         />
                         {item.lifecycle !== 'past' && trailer.softReservedLdm > 0 && (
                           <div
@@ -648,66 +647,33 @@ export const ControlCenterView: React.FC<ControlCenterViewProps> = ({
                         )}
                       </div>
 
-                      {/* Bottom Info Row */}
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <div className="flex items-center gap-2.5 text-white/70">
-                          <span>
-                            {item.lifecycle === 'past' ? 'Partidă:' : 'Ocupat:'}{' '}
-                            <strong className="text-white tabular-nums">
-                              {trailer.occupiedLdm.toFixed(1)} / {trailer.totalLdm.toFixed(1)} LDM
-                            </strong>
+                      {/* Row 5: Compact Footer (Occupied LDM · Temp · Current City & Km) */}
+                      <div className="flex items-center justify-between gap-2 text-[10.5px] pt-0.5 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0 shrink-0">
+                          <span className="font-bold text-white/90 tabular-nums">
+                            {trailer.occupiedLdm.toFixed(1)}/{trailer.totalLdm.toFixed(1)} m
                           </span>
                           {hasLiveCargoTrackTemp(trailer.id) ? (
                             <span
                               data-temp-sensor="live"
-                              title={`Senzor temperatură live activ CargoTrack pe ${trailer.id} (singura semiremorcă cu monitorizare termică live)`}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 text-[11px] font-bold tabular-nums"
+                              title={`Senzor temperatură live activ CargoTrack pe ${trailer.id}`}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 text-[10px] font-bold tabular-nums shrink-0"
                             >
                               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-                              <ThermometerSnowflake className="w-3 h-3 shrink-0" aria-hidden="true" />
-                              <span>Live {trailer.zone1Temp}°C / +{trailer.zone2Temp}°C</span>
+                              <span>{trailer.zone1Temp}°/+{trailer.zone2Temp}°C</span>
                             </span>
                           ) : (
                             <span
                               data-temp-sensor="setpoint"
-                              title={`Regim termic planificat (fără senzor temperatură live CargoTrack — activ doar pe ${tempSensorTrailerPlate})`}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/10 text-white/65 text-[11px] font-medium tabular-nums"
+                              title={`Regim termic planificat`}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-white/[0.06] border border-white/10 text-white/65 text-[10px] font-medium tabular-nums shrink-0"
                             >
-                              <ThermometerSnowflake className="w-3 h-3 opacity-75 shrink-0" aria-hidden="true" />
-                              <span>Setpoint {trailer.zone1Temp}°C / +{trailer.zone2Temp}°C</span>
+                              <span>{trailer.zone1Temp}°/+{trailer.zone2Temp}°C</span>
                             </span>
                           )}
                         </div>
 
-                        <span
-                          className={`font-semibold ${item.lifecycle === 'past'
-                              ? 'text-emerald-400'
-                              : item.lifecycle === 'planned'
-                                ? 'text-amber-400'
-                                : isAlmostFull
-                                  ? 'text-[#FF9F0A]'
-                                  : 'text-[#30D158]'
-                            }`}
-                        >
-                          {item.lifecycle === 'past'
-                            ? 'Cursă finalizată'
-                            : item.lifecycle === 'planned'
-                              ? `Plecare ${item.shortTimeBadge}`
-                              : isAlmostFull
-                                ? 'Aproape completă'
-                                : 'Spațiu disponibil'}
-                        </span>
-                      </div>
-
-                      <div className="mt-2.5 pt-2.5 border-t border-white/8 flex items-center justify-between text-xs text-[#64D2FF] font-medium">
-                        <span>
-                          {item.lifecycle === 'past'
-                            ? 'Destinație & program'
-                            : item.lifecycle === 'planned'
-                              ? 'Punct încărcare'
-                              : 'Locație actuală'}
-                        </span>
-                        <span className="text-white/55 tabular-nums text-[11px]">
+                        <span className="text-white/60 tabular-nums truncate text-right">
                           {trailer.currentLocation.city} ·{' '}
                           {item.routeDef.totalTechKm.toLocaleString('ro-RO')} km
                         </span>
