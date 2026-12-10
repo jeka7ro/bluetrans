@@ -94,6 +94,9 @@ const COUNTRY_NAME_TO_CODE = {
   luxemburg: 'LU',
   luxembourg: 'LU',
   'united kingdom': 'GB',
+  'great britain': 'GB',
+  'marea britanie': 'GB',
+  england: 'GB',
   uk: 'GB',
   engeland: 'GB',
 };
@@ -322,7 +325,14 @@ function parseCityAndCountryFromAddressLines(lines) {
       country = mapped;
       break;
     }
-    // Check last word on line (e.g. "Iernut, Romania" or "Rotterdam NL")
+    // Check last comma segment first (e.g. "Doncaster, United Kingdom" or "Iernut, Romania")
+    const commaSegs = token.split(/,+/).map((s) => s.trim()).filter(Boolean);
+    const commaMapped = commaSegs.length > 0 ? normalizeCountryCodeToken(commaSegs[commaSegs.length - 1]) : '';
+    if (commaMapped) {
+      country = commaMapped;
+      continue;
+    }
+    // Check last whitespace word (e.g. "Rotterdam NL")
     const parts = token.split(/[,\s]+/).filter(Boolean);
     const lastMapped = parts.length > 0 ? normalizeCountryCodeToken(parts[parts.length - 1]) : '';
     if (lastMapped) {
@@ -331,9 +341,25 @@ function parseCityAndCountryFromAddressLines(lines) {
   }
 
   // Search postal code + city patterns from bottom-to-top (city line sits below street)
-  for (let i = cleanedLines.length - 1; i >= 0; i--) {
-    const ln = cleanedLines[i]
-      .replace(/^(?:adresa(?:\s+descarcare|\s+incarcare)?|address|adresse|loc|city|ort|plaats)\s*:\s*/i, '')
+  const cleanAddrLines = [];
+  for (const rawLine of cleanedLines) {
+    const stripped = rawLine
+      .replace(/^(?:adresa(?:\s+(?:de\s+)?(?:desc[ăa]rcare|[îi]nc[ăa]rcare|livrare|preluare))?|address|adresse|loc|city|ort|plaats)\s*:\s*/i, '')
+      .trim();
+    if (
+      !stripped ||
+      /^(?:luni|mar[țt]i|miercuri|joi|vineri|s[âa]mb[ăa]t[ăa]|duminic[ăa]|mon|tue|wed|thu|fri|sat|sun)?\s*\d{1,2}[./-]\d{1,2}[./-]\d{2,4}(?:\s*[-–]\s*\d{1,2}:\d{2})?(?:\s*[-–]\s*BOOKING\s+REF.*)?$/i.test(stripped) ||
+      /^BOOKING\s+REF\b/i.test(stripped)
+    ) {
+      continue;
+    }
+    cleanAddrLines.push(stripped);
+  }
+
+  for (let i = cleanAddrLines.length - 1; i >= 0; i--) {
+    let ln = cleanAddrLines[i]
+      .replace(/^(?:tel|telefon|phone)\.?\s*[:#]?\s*[+\d\s().-]{6,}[,;]\s*/i, '')
+      .replace(/^(?:livrare|desc[ăa]rcare|descarcare)\s*(?::|->|→)\s*/i, '')
       .trim();
     if (
       !ln ||
@@ -346,67 +372,91 @@ function parseCityAndCountryFromAddressLines(lines) {
     // Skip single country name line
     if (normalizeCountryCodeToken(ln)) continue;
 
-    // Pattern 0: UK postcode at end of line ("Magnavale Easton LTD Burton Lane – Grantham NG35 5AU")
-    let m = /^(.+?)[,\s–—-]+([A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\s*$/i.exec(ln);
-    if (m && /[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}$/i.test(ln)) {
-      const beforePost = m[1].split(/[–—,-]/).pop() || '';
-      const cand = cleanCityDisplayName(beforePost);
-      if (cand) {
-        country = country || 'GB';
-        city = cand;
-        break;
+    // Inspect whole line and any comma-separated segments right-to-left (strips trailing country names first)
+    const segCandidates = ln.includes(',')
+      ? [
+          ln,
+          ...ln
+            .split(/,+/)
+            .map((s) => s.trim())
+            .filter((s) => s && !normalizeCountryCodeToken(s))
+            .reverse(),
+        ]
+      : [ln];
+
+    for (const seg of segCandidates) {
+      // Normalize "2718RV, Zoetermeer" or "32469, Petershagen" comma between postcode and city
+      const segNormPostComma = seg.replace(/\b(\d{4}\s?[A-Za-z]{2}|\d{4,6}|\d{2}-\d{3}),\s*([A-Za-zÀ-ž])/g, '$1 $2');
+
+      // Pattern 0: UK postcode inside/end of segment ("Magnavale Easton LTD Burton Lane – Grantham NG35 5AU" or "..., Corby NN17 5JF, UK")
+      const segNoUkTrail = segNormPostComma
+        .replace(/[,\s–—-]+(?:UK|United\s+Kingdom|Great\s+Britain|England|Scotland|Wales)\s*$/i, '')
+        .trim();
+      let m = /^(.+?)[,\s–—-]+([A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\s*$/i.exec(segNoUkTrail);
+      if (m && /[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}$/i.test(segNoUkTrail)) {
+        const beforePost = m[1].split(/[–—,-]/).pop() || '';
+        const cand = cleanCityDisplayName(beforePost);
+        if (cand) {
+          country = country || 'GB';
+          city = cand;
+          break;
+        }
+      }
+
+      // Pattern 0b: Romanian "comuna X, nr. Y, judetul Z, Post Code 417 315"
+      m = /\bcomuna\s+([A-Za-zÀ-ž][A-Za-zÀ-ž\s-]{2,28})(?:,|$)/i.exec(segNormPostComma);
+      if (m) {
+        country = country || 'RO';
+        city = cleanCityDisplayName(m[1]);
+        if (city) break;
+      }
+
+      // Pattern 1: Prefix Country + Postal + City ("D-81829 München", "NL-3087 BM Rotterdam", "RO-410605 Oradea")
+      m = /^([A-Z]{1,2})[-\s]+(\d{4,6}(?:\s?[A-Z]{2})?)[,\s]+(.+)$/.exec(segNormPostComma);
+      if (m) {
+        const cCode = normalizeCountryCodeToken(m[1]);
+        if (cCode) country = country || cCode;
+        city = cleanCityDisplayName(m[3]);
+        if (city) break;
+      }
+
+      // Pattern 2: Dutch 4-digits + 2-letters (+ City) ("2676 LV Maasdijk", "2718RV Zoetermeer", "2718RV")
+      m = /^(\d{4}\s?[A-Za-z]{2})(?:[,\s]+(.+))?$/.exec(segNormPostComma);
+      if (m) {
+        const letters = m[1].slice(-2).toUpperCase();
+        if (!['KG', 'KM', 'CM', 'MM', 'AM', 'PM'].includes(letters)) {
+          country = country || 'NL';
+          if (m[2]) city = cleanCityDisplayName(m[2]);
+          if (city) break;
+        }
+      }
+
+      // Pattern 3: Polish XX-XXX + City ("00-001 Warszawa", "04-078 Warszawa")
+      m = /^(\d{2}-\d{3})[,\s]+(.+)$/.exec(segNormPostComma);
+      if (m) {
+        country = country || 'PL';
+        city = cleanCityDisplayName(m[2]);
+        if (city) break;
+      }
+
+      // Pattern 4: Generic 4-6 digit postal code (or spaced 3+3 RO code) + City ("545100 Iernut", "417 315 ...", "81829 München", "32469 Petershagen")
+      m = /^(\d{4,6}|\d{3}\s\d{3})[,\s]+([A-Za-zÀ-ž].+)$/.exec(segNormPostComma);
+      if (m) {
+        const rawCity = m[2].replace(/^[A-Z]{2}\s+(?=[A-Z]{2,})/, '');
+        city = cleanCityDisplayName(rawCity);
+        if (city) break;
       }
     }
-
-    // Pattern 0b: Romanian "comuna X, nr. Y, judetul Z, Post Code 417 315"
-    m = /\bcomuna\s+([A-Za-zÀ-ž][A-Za-zÀ-ž\s-]{2,28})(?:,|$)/i.exec(ln);
-    if (m) {
-      country = country || 'RO';
-      city = cleanCityDisplayName(m[1]);
-      if (city) break;
-    }
-
-    // Pattern 1: Prefix Country + Postal + City ("D-81829 München", "NL-3087 BM Rotterdam", "RO-410605 Oradea")
-    m = /^([A-Z]{1,2})[-\s]+(\d{4,6}(?:\s?[A-Z]{2})?)[,\s]+(.+)$/.exec(ln);
-    if (m) {
-      const cCode = normalizeCountryCodeToken(m[1]);
-      if (cCode) country = country || cCode;
-      city = cleanCityDisplayName(m[3]);
-      if (city) break;
-    }
-
-    // Pattern 2: Dutch 4-digits + 2-letters + City ("2676 LV Maasdijk", "1424 CA De Kwakel", "3274 LH HEINENOORD")
-    m = /^(\d{4}\s?[A-Z]{2})[,\s]+(.+)$/.exec(ln);
-    if (m) {
-      country = country || 'NL';
-      city = cleanCityDisplayName(m[2]);
-      if (city) break;
-    }
-
-    // Pattern 3: Polish XX-XXX + City ("00-001 Warszawa", "04-078 Warszawa")
-    m = /^(\d{2}-\d{3})[,\s]+(.+)$/.exec(ln);
-    if (m) {
-      country = country || 'PL';
-      city = cleanCityDisplayName(m[2]);
-      if (city) break;
-    }
-
-    // Pattern 4: Generic 4-6 digit postal code (or spaced 3+3 RO code) + City ("545100 Iernut", "417 315 ...", "81829 München", "32469 Petershagen")
-    m = /^(\d{4,6}|\d{3}\s\d{3})[,\s]+([A-Za-zÀ-ž].+)$/.exec(ln);
-    if (m) {
-      const rawCity = m[2].replace(/^[A-Z]{2}\s+(?=[A-Z]{2,})/, '');
-      city = cleanCityDisplayName(rawCity);
-      if (city) break;
-    }
+    if (city) break;
   }
 
-  // Fallback: check known city hubs in cleanedLines if postal line wasn't formatted cleanly
+  // Fallback: check known city hubs in cleanAddrLines if postal line wasn't formatted cleanly
   if (!city) {
-    for (let i = cleanedLines.length - 1; i >= 0; i--) {
-      const ln = cleanedLines[i];
+    for (let i = cleanAddrLines.length - 1; i >= 0; i--) {
+      const ln = cleanAddrLines[i];
       if (/^(?:tel|fax|email|e-mail|str\.|strada|street)/i.test(ln)) continue;
       if (normalizeCountryCodeToken(ln)) continue;
-      const parts = ln.split(/[,/]/).map((s) => cleanCityDisplayName(s)).filter(Boolean);
+      const parts = ln.split(/[,/–—]/).map((s) => cleanCityDisplayName(s)).filter(Boolean);
       for (const p of parts) {
         const probeCountry = lookupHubCountry(p, '');
         if (probeCountry) {
@@ -418,6 +468,11 @@ function parseCityAndCountryFromAddressLines(lines) {
       if (city) break;
     }
   }
+
+  // Extract address cleanly without empty date/booking/tel/email fragments
+  const addressLines = (cleanAddrLines.length > 0 ? cleanAddrLines : cleanedLines).filter(
+    (l) => !/^(?:tel|fax|email|e-mail)\s*:/i.test(l)
+  );
 
   // Special Romanian county -> commune or dual city cleanup ("Dumbravita - Timisoara" -> "Timisoara" or keep clean main city)
   if (city.includes(' - ')) {
@@ -437,9 +492,7 @@ function parseCityAndCountryFromAddressLines(lines) {
     country = lookupHubCountry(city, '');
   }
 
-  const address = cleanedLines
-    .filter((l) => !/^(?:tel|fax|email|e-mail)\s*:/i.test(l))
-    .join(', ');
+  const address = addressLines.join(', ');
 
   return { city, country, address };
 }
@@ -459,15 +512,26 @@ function cleanCityDisplayName(raw = '') {
   return s;
 }
 
+function computeAutoLdmFromPallets(pallets, palletType) {
+  if (!Number.isFinite(pallets) || pallets < 1) return null;
+  const factor =
+    palletType === 'Blokpallet'
+      ? 0.5
+      : palletType === 'CC TAG 6'
+        ? 0.312
+        : 0.4;
+  return Number(Math.min(13.6, Math.max(0.4, pallets * factor)).toFixed(2));
+}
+
 function mapPalletTypeFromText(raw = '') {
   const lower = String(raw || '').toLowerCase();
   if (lower.includes('eenmalig') || lower.includes('disposable') || lower.includes('one-way')) {
     return 'Eenmalige';
   }
-  if (/\b(?:blok|block|industrial)\b/.test(lower)) {
+  if (/\b(?:blok|block|industrial)\b|blok-?pal/i.test(lower)) {
     return 'Blokpallet';
   }
-  if (/\b(?:cc\s*tag(?:\s*6)?|cc[-\s]?container|deense\s*kar|flower\s*trol|dk[-\s]*trol|trolleys?)\b/.test(lower)) {
+  if (/\b(?:cc\s*tag(?:\s*6)?|cc[-\s]?(?:container|trolley|kar(?:ren)?)|deense\s*kar|flower\s*trol|dk[-\s]*trol|trolleys?)\b/.test(lower)) {
     return 'CC TAG 6';
   }
   if (/\b(?:euro-?pal\w*|europal\w*|epal|ewp)\b/.test(lower)) {
@@ -488,6 +552,7 @@ function buildConfidenceFields(item) {
   if (item.client) fields.push('Client');
   if (item.fromCity) fields.push('Încărcare');
   if (item.toCity) fields.push('Descărcare');
+  if (item.deliveryDateTime) fields.push('Data descărcării');
   if (item.ldm != null) fields.push('LDM');
   if (item.weightTons != null) fields.push('Tonaj');
   if (item.pallets != null) fields.push('Paleți');
@@ -1076,9 +1141,9 @@ function parseUniversalEuropeanOrder(pages, rawFullText) {
   const loadingHeaderRx =
     /^(?:locatie\s+si\s+data\s+incarcare|înc[ăa]rcare|incarcare|loc(?:ul)?\s+(?:de\s+)?[îi]nc[ăa]rcare|adresa\s+[îi]nc[ăa]rcare|za[łl]adun(?:ek|ku)|miejsce\s+za[łl]adunku|expeditor|ridicare|beladestelle|ladestelle|ladeadresse|beladeadresse|abholung|absender|loading(?:\s+place|\s+address)?|pick-?up(?:\s+address|\s+place)?|collection(?:\s+address)?|shipper|origin|laad\s*adres|laad\s*plaats|afzender|lieu\s+d['’]?enl[èe]vement|chargement|exp[ée]diteur|lugar\s+de\s+carga|carico|mittente|from)\s*(?::|\b)/i;
   const deliveryHeaderRx =
-    /^(?:locatie\s+si\s+data\s+descarcare|desc[ăa]rcare|descarcare|loc(?:ul)?\s+(?:de\s+)?desc[ăa]rcare|adresa\s+desc[ăa]rcare|roz[łl]adun(?:ek|ku)|miejsce\s+roz[łl]adunku|livrare|destinatar|destina[țt]ie|entladestelle|entladeadresse|abladestelle|lieferadresse|zustellung|empf[äa]nger|unloading(?:\s+place|\s+address)?|delivery(?:\s+address|\s+place)?|consignee|destination|los\s*adres|los\s*plaats|ontvanger|livraison|destinataire|lugar\s+de\s+entrega|scarico|destinatario|to)\s*(?::|\b)/i;
+    /^(?:locatie\s+si\s+data\s+descarcare|desc[ăa]rcare|descarcare|loc(?:ul)?\s+(?:de\s+)?desc[ăa]rcare|adresa\s+desc[ăa]rcare|roz[łl]adun(?:ek|ku)|miejsce\s+roz[łl]adunku|livrare|destinatar|destina[țt]ie|entladestelle|entladeadresse|abladestelle|lieferadresse|zustellung|empf[äa]nger|unloading(?:\s+place|\s+address)?|delivery(?:\s+address|\s+place)?|consignee|destination|los\s*adres|los\s*plaats|ontvanger|livraison|destinataire|lugar\s+de\s+entrega|scarico|destinatario|to)\s*(?::|->|→|\b)/i;
   const stopSectionRx =
-    /^(?:locatie\s+si\s+data|adresa\s+desc[ăa]rcare|livrare\s*:|desc[ăa]rcare|descarcare|înc[ăa]rcare|incarcare|za[łl]adun|roz[łl]adun|data\s+(?:za|roz)[łl]adunku|nazwa\s+towaru|ilo[śs][ćc]|waga|odprawa|entladestelle|beladestelle|ladestelle|lieferadresse|delivery|unloading|loading|pick-?up|los\s*adres|laad\s*adres|laden\s+in\s+opdracht|lossen\s+in\s+opdracht|livraison|destinataire|chargement|enl[èe]vement|scarico|destinatario|descarga|marf[ăa]|m[ăa]rfuri|goods|cargo|ware|ladegut|tarif|pre[țt]|pret|freight|fracht|vrachtprijs|prix|precio|prezzo|agreed\s*rate|rate|total|ldm\b|lademeter|laadmeter|greutate|tonaj|weight|gewicht|brutto|pale[țt]i|pallets?|paletten|temp(?:eratur)?|numar\s+auto|tip\s+auto|\d{1,2}\s*(?:x\s*)?(?:europal|epal|blok|pal\b)|observa[țt]ii|note|remarks|bemerkungen|referin[țt]|ref\.|po\s|data\s+emitere|conditions|diagrama|booking\s+ref)/i;
+    /^(?:locatie\s+si\s+data|adresa\s+(?:de\s+)?desc[ăa]rcare|adresa\s+(?:de\s+)?livrare|livrare\s*:|desc[ăa]rcare|descarcare|înc[ăa]rcare|incarcare|za[łl]adun|roz[łl]adun|data\s+(?:za|roz)[łl]adunku|nazwa\s+towaru|ilo[śs][ćc]|waga|odprawa|entladestelle|beladestelle|ladestelle|lieferadresse|delivery|unloading|loading|pick-?up|los\s*adres|laad\s*adres|laden\s+in\s+opdracht|lossen\s+in\s+opdracht|livraison|destinataire|chargement|enl[èe]vement|scarico|destinatario|descarga|marf[ăa]|m[ăa]rfuri|goods|cargo|ware|ladegut|tarif|pre[țt]|pret|freight|fracht|vrachtprijs|prix|precio|prezzo|agreed\s*rate|rate|total|ldm\b|lademeter|laadmeter|greutate|tonaj|weight|gewicht|brutto|pale[țt]i|pallets?|paletten|temp(?:eratur)?|numar\s+auto|tip\s+auto|\d{1,2}\s*(?:x\s*)?(?:europal|euro-?pal|epal|blok|block|eenmalig|pal\b|pallet|palet|cc[\s-]*tag|cc[-\s]*(?:container|trolley|kar)|trolley|colli)|observa[țt]ii|note|remarks|bemerkungen|referin[țt]|ref\.|po\s|data\s+emitere|conditions|conditii|diagrama|booking\s+ref|mentiuni)/i;
 
   const tabularLoadStop = extractTabularStopAfterLabel(allRows, 'load');
   const tabularDelivStop = extractTabularStopAfterLabel(allRows, 'unload');
@@ -1094,9 +1159,17 @@ function parseUniversalEuropeanOrder(pages, rawFullText) {
   const pickupAddrOnly = pickupLines.filter(
     (l) => !/^(?:luni|mar[țt]i|miercuri|joi|vineri|s[âa]mb[ăa]t[ăa]|duminic[ăa]|mon|tue|wed|thu|fri|sat|sun)?\s*\d{1,2}[./-]\d{1,2}[./-]\d{2,4}/i.test(l)
   );
-  // Look ahead for "Adresa incarcare:" / "Adresa descarcare:" explicitly labeled blocks if block only had date
-  const explicitPickupAddr = extractBlockAfterLabel(linearLines, /^adresa\s+[îi]nc[ăa]rcare\s*:\s*/i, stopSectionRx);
-  const explicitDelivAddr = extractBlockAfterLabel(linearLines, /^adresa\s+desc[ăa]rcare\s*:\s*/i, stopSectionRx);
+  // Look ahead for explicit address labels (handling "Adresa descarcare:", "Adresa de descarcare:", "Adresa livrare:")
+  const explicitPickupAddr = extractBlockAfterLabel(
+    linearLines,
+    /^adresa\s+(?:de\s+)?(?:[îi]nc[ăa]rcare|preluare)\s*(?::|\b)\s*/i,
+    stopSectionRx
+  );
+  const explicitDelivAddr = extractBlockAfterLabel(
+    linearLines,
+    /^(?:adresa\s+(?:de\s+)?(?:desc[ăa]rcare|livrare)|loc(?:\s+de)?\s+desc[ăa]rcare)\s*(?::|->|→|\b)\s*|^(?:livrare)\s*(?:->|→)\s*/i,
+    stopSectionRx
+  );
 
   let deliveryLines = extractBlockAfterLabel(columnRightLines, deliveryHeaderRx, stopSectionRx);
   if (deliveryLines.length === 0) {
@@ -1109,20 +1182,46 @@ function parseUniversalEuropeanOrder(pages, rawFullText) {
     (l) => !/^(?:luni|mar[țt]i|miercuri|joi|vineri|s[âa]mb[ăa]t[ăa]|duminic[ăa]|mon|tue|wed|thu|fri|sat|sun)?\s*\d{1,2}[./-]\d{1,2}[./-]\d{2,4}/i.test(l) && !/\bBOOKING\s+REF\b/i.test(l)
   );
 
+  const chosenPickupBlock =
+    explicitPickupAddr.length > 0 ? explicitPickupAddr : pickupAddrOnly.length > 0 ? pickupAddrOnly : pickupLines;
+  const chosenDelivBlock =
+    explicitDelivAddr.length > 0 ? explicitDelivAddr : deliveryAddrOnly.length > 0 ? deliveryAddrOnly : deliveryLines;
+
   let pickupParsed = tabularLoadStop
     ? { city: tabularLoadStop.city, country: tabularLoadStop.country, address: tabularLoadStop.address }
-    : parseCityAndCountryFromAddressLines(
-        explicitPickupAddr.length > 0 ? explicitPickupAddr : pickupAddrOnly.length > 0 ? pickupAddrOnly : pickupLines
-      );
+    : parseCityAndCountryFromAddressLines(chosenPickupBlock);
   let deliveryParsed = tabularDelivStop
     ? { city: tabularDelivStop.city, country: tabularDelivStop.country, address: tabularDelivStop.address }
-    : parseCityAndCountryFromAddressLines(
-        explicitDelivAddr.length > 0 ? explicitDelivAddr : deliveryAddrOnly.length > 0 ? deliveryAddrOnly : deliveryLines
-      );
+    : parseCityAndCountryFromAddressLines(chosenDelivBlock);
 
-  // Strip Blue Trans carrier header/bank lines when falling back to inline postal detection
+  // If explicit delivery/pickup address block has lines but city extraction didn't match a known hub/postal pattern,
+  // extract a clean city/destination token directly from that block (excluding trailing country tokens & postal prefixes)
+  const extractFallbackCityFromSegments = (addr) => {
+    const segs = String(addr || '')
+      .split(/[,–—\-/\n]+/)
+      .map((s) => cleanCityDisplayName(s.replace(/^(?:[A-Z]{1,2}[-\s]+)?(?:\d{4,6}|\d{2}-\d{3}|\d{3}\s\d{3})\s+/, '')))
+      .filter(
+        (s) =>
+          s &&
+          !normalizeCountryCodeToken(s) &&
+          !/^(?:str\.?|strada|street|road|lane|nr\.?\s*\d+|unit\s+\d+|parc|park|sediu|srl|ltd|gmbh|bv)$/i.test(s) &&
+          !/^\d+$/.test(s)
+      );
+    return segs.length > 0 ? segs[segs.length - 1].slice(0, 48) : '';
+  };
+  if (!deliveryParsed.city && deliveryParsed.address) {
+    const fallbackCity = extractFallbackCityFromSegments(deliveryParsed.address);
+    if (fallbackCity) deliveryParsed.city = fallbackCity;
+  }
+  if (!pickupParsed.city && pickupParsed.address) {
+    const fallbackCity = extractFallbackCityFromSegments(pickupParsed.address);
+    if (fallbackCity) pickupParsed.city = fallbackCity;
+  }
+
+  // Strip Blue Trans carrier header & customer IBAN/bank branch lines when falling back to inline postal detection
   const nonCarrierLines = [];
   let skippingCarrierBlock = false;
+  let skippingBankBranchWrap = false;
   for (const ln of linearLines) {
     if (isOwnCarrierName(ln) || /^transportator\s*:/i.test(ln) || /^przewo[źz]nik/i.test(ln)) {
       skippingCarrierBlock = true;
@@ -1132,10 +1231,21 @@ function parseUniversalEuropeanOrder(pages, rawFullText) {
       continue;
     }
     skippingCarrierBlock = false;
+
+    if (/(?:cont\s+iban|banca\s+|raiffeisen|unicredit|ing\s+bank|brd\b|bcr\b|sucursala)\b/i.test(ln)) {
+      skippingBankBranchWrap = true;
+      continue;
+    }
+    if (skippingBankBranchWrap) {
+      skippingBankBranchWrap = false;
+      if (ln.trim().split(/\s+/).length <= 3) {
+        continue;
+      }
+    }
     nonCarrierLines.push(ln);
   }
 
-  // Fallback EU postal+city pairs in document order if still missing loading or delivery city
+  // Fallback EU postal+city pairs ONLY when address was NOT explicitly extracted above
   if (!pickupParsed.city || !deliveryParsed.city) {
     const detectedPlaces = [];
     for (const ln of nonCarrierLines) {
@@ -1145,12 +1255,20 @@ function parseUniversalEuropeanOrder(pages, rawFullText) {
         detectedPlaces.push(p);
       }
     }
-    if (!pickupParsed.city && detectedPlaces[0]) pickupParsed = detectedPlaces[0];
+    if (!pickupParsed.city && detectedPlaces[0]) {
+      pickupParsed = pickupParsed.address
+        ? { ...pickupParsed, city: detectedPlaces[0].city, country: pickupParsed.country || detectedPlaces[0].country }
+        : detectedPlaces[0];
+    }
     if (!deliveryParsed.city) {
       const alt = detectedPlaces.find(
         (x) => x.city.toLowerCase() !== (pickupParsed.city || '').toLowerCase()
       );
-      if (alt) deliveryParsed = alt;
+      if (alt) {
+        deliveryParsed = deliveryParsed.address
+          ? { ...deliveryParsed, city: alt.city, country: deliveryParsed.country || alt.country }
+          : alt;
+      }
     }
   }
 
@@ -1236,87 +1354,11 @@ function parseUniversalEuropeanOrder(pages, rawFullText) {
     if (clientRef) break;
   }
 
-  // LDM extraction (across formats including "6,80 LM" & FTL)
-  let ldm = null;
-  const ldmPatterns = [
-    /(?:ldm|lademeter|laadmeter|laadmeters?|loading\s*met(?:er|re)s?|metri(?:i)?\s*(?:de\s*)?(?:podea|incarcati|încărcați)|m\.?\s*l\.?)\s*[:\-=]?\s*(\d{1,2}(?:[.,]\d{1,2})?)/i,
-    /(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:ldm|lademeter|laadmeter|loading\s*met(?:er|re)s?|lm)\b/i,
-  ];
-  for (const rx of ldmPatterns) {
-    const m = rx.exec(rawFullText);
-    if (m) {
-      const val = parseSimpleDecimal(m[1]);
-      if (val != null && val >= 0.2 && val <= 13.8) {
-        ldm = Math.min(13.6, val);
-        break;
-      }
-    }
-  }
-  if (ldm == null && /\bFTL\b|\bfull\s*load\b|\bcamion\s+complet\b/i.test(rawFullText)) {
-    ldm = 13.6;
-  }
-
-  // Weight extraction (handle multiplied pallet weights like "26 paleti * 700 kg" & "2X 20T" FIRST!)
-  let weightTons = null;
-  const mMultKg =
-    /\b(\d{1,2})\s*(?:pal(?:eti|eți|lets?|etten)?)\s*[*x×]\s*(\d{2,5}(?:[.,]\d+)?)\s*kg\b/i.exec(
-      rawFullText
-    );
-  const mMultTon =
-    /\b(\d{1,2})\s*[*x×]\s*(\d{1,2}(?:[.,]\d+)?)\s*(?:t|to|tons?|tone)\b/i.exec(
-      rawFullText
-    );
-  if (mMultKg) {
-    const cnt = Number(mMultKg[1]);
-    const perKg = parseLocaleDecimal(mMultKg[2]);
-    if (cnt >= 1 && perKg != null && perKg > 0) {
-      weightTons = Number(Math.min(24.0, (cnt * perKg) / 1000).toFixed(2));
-    }
-  } else if (mMultTon) {
-    const unitT = parseSimpleDecimal(mMultTon[2]);
-    if (unitT != null && unitT >= 0.2 && unitT <= 24.0) {
-      weightTons = Number(unitT.toFixed(2));
-    }
-  }
-
-  if (weightTons == null) {
-    const weightLineCandidates = linearLines.filter((l) =>
-      /(?:greutate|tonaj|weight|gewicht|waga|brutto|nett|masa|kg\b|\bt\b|\bto\b|\btons?\b|\btone\b)/i.test(l)
-    );
-    for (const wl of [...weightLineCandidates, rawFullText]) {
-      if (/(?:camion|truck|lkw|ce\s*561|autovehicul|gvw)/i.test(wl) && /40\s*t/i.test(wl)) {
-        continue;
-      }
-      const mKg =
-        /(?:greutate|weight|gewicht|waga|brutto|payload|masa)?\s*[:\-]?\s*(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*kg\b/i.exec(
-          wl
-        );
-      if (mKg) {
-        const kgVal = parseLocaleDecimal(mKg[1]);
-        if (kgVal != null && kgVal >= 50 && kgVal <= 28000) {
-          weightTons = Number(Math.min(24.0, kgVal / 1000).toFixed(2));
-          break;
-        }
-      }
-      const mTon =
-        /(?:greutate|tonaj|weight|gewicht|waga|brutto|payload)?\s*[:\-]?\s*(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:t|to|ton(?:s|e|nen)?)\b/i.exec(
-          wl
-        );
-      if (mTon) {
-        const tVal = parseSimpleDecimal(mTon[1]);
-        if (tVal != null && tVal >= 0.1 && tVal <= 24.0) {
-          weightTons = Number(tVal.toFixed(2));
-          break;
-        }
-      }
-    }
-  }
-
-  // Pallets & PalletType
+  // Pallets & PalletType FIRST so per-pallet weight (e.g. "600kg/palet") & auto-LDM can multiply cleanly
   let pallets = null;
   let palletType = undefined;
   const mPalBefore =
-    /\b(\d{1,2})\s*(?:x\s*)?(europallet|euro-?palet(?:i|ten)?|epal|ewp|blokpallet|eenmalige\s+europal[a-z]*|stellpl[äa]tze|pallets?|pale[țt]i?|pal\b)/i.exec(
+    /\b(\d{1,2})\s*(?:x\s*)?(europallet|euro-?palet(?:i|ten)?|epal|ewp|blok-?pal(?:let(?:s|ten)?|et[aăi]?|s)?|block-?pallets?|eenmalige\s+europal[a-z]*|cc\s*tag(?:\s*6)?|cc[-\s]?(?:container|trolley|kar(?:ren)?)|deense\s*kar(?:ren)?|trolleys?|stellpl[äa]tze|pallets?|pale[țt]i?|pal\.?(?:\s|$|[,;]))/i.exec(
       rawFullText
     );
   const mPalAfter =
@@ -1335,6 +1377,104 @@ function parseUniversalEuropeanOrder(pages, rawFullText) {
   }
   if (!palletType) palletType = mapPalletTypeFromText(rawFullText);
 
+  // LDM extraction (across formats including "6,80 LM", FTL, or auto-computed from pallets × palletType)
+  let ldm = null;
+  const ldmPatterns = [
+    /(?:ldm|lademeter|laadmeter|laadmeters?|loading\s*met(?:er|re)s?|metri(?:i)?\s*(?:de\s*)?(?:podea|incarcati|încărcați)|m\.?\s*l\.?)\s*[:\-=]?\s*(\d{1,2}(?:[.,]\d{1,2})?)/i,
+    /(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:ldm|lademeter|laadmeter|loading\s*met(?:er|re)s?|lm)\b/i,
+  ];
+  for (const rx of ldmPatterns) {
+    const m = rx.exec(rawFullText);
+    if (m) {
+      const val = parseSimpleDecimal(m[1]);
+      if (val != null && val >= 0.2 && val <= 13.8) {
+        ldm = Math.min(13.6, val);
+        break;
+      }
+    }
+  }
+  if (ldm == null && /\bFTL\b|\bfull\s*load\b|\bcamion\s+complet\b/i.test(rawFullText)) {
+    ldm = 13.6;
+  }
+  if (ldm == null && pallets != null) {
+    ldm = computeAutoLdmFromPallets(pallets, palletType || 'Europallet');
+  }
+
+  // Weight extraction: handle multiplied ("26 paleti * 700 kg") & per-pallet ("600kg/palet" × 8 paleti = 4800 kg) FIRST!
+  let weightTons = null;
+  const mMultKg =
+    /\b(\d{1,2})\s*(?:pal(?:eti|eți|lets?|etten|\.)?)\s*[*x×]\s*(\d{2,5}(?:[.,]\d+)?)\s*kg\b/i.exec(
+      rawFullText
+    );
+  const mPerPalletKgA =
+    /(\d{2,4}(?:[.,]\d+)?)\s*kg\s*(?:\/|per|pro|pe)\s*(?:pal(?:et[aăi]?|let[ts]?|ette|\.)?|epal|eur)\b/i.exec(
+      rawFullText
+    );
+  const mPerPalletKgB =
+    /(?:greutate|weight|peso|gewicht)\s*(?:\/|per|pe)\s*(?:pal(?:et[aăi]?|let)?)\s*[:\-=]?\s*(\d{2,4}(?:[.,]\d+)?)\s*kg\b/i.exec(
+      rawFullText
+    );
+  const mMultTon =
+    /\b(\d{1,2})\s*[*x×]\s*(\d{1,2}(?:[.,]\d+)?)\s*(?:t|to|tons?|tone)\b/i.exec(
+      rawFullText
+    );
+  if (mMultKg) {
+    const cnt = Number(mMultKg[1]);
+    const perKg = parseLocaleDecimal(mMultKg[2]);
+    if (cnt >= 1 && perKg != null && perKg > 0) {
+      weightTons = Number(Math.min(24.0, (cnt * perKg) / 1000).toFixed(2));
+    }
+  } else if ((mPerPalletKgA || mPerPalletKgB) && pallets != null && pallets >= 1) {
+    const rawPerKg = (mPerPalletKgA || mPerPalletKgB)[1];
+    const perKg = parseLocaleDecimal(rawPerKg);
+    if (perKg != null && perKg > 0 && perKg <= 2500) {
+      weightTons = Number(Math.min(24.0, (pallets * perKg) / 1000).toFixed(2));
+    }
+  } else if (mMultTon) {
+    const unitT = parseSimpleDecimal(mMultTon[2]);
+    if (unitT != null && unitT >= 0.2 && unitT <= 24.0) {
+      weightTons = Number(unitT.toFixed(2));
+    }
+  }
+
+  if (weightTons == null) {
+    const weightLineCandidates = linearLines.filter((l) =>
+      /(?:greutate|tonaj|weight|gewicht|waga|brutto|nett|masa|kg\b|\bt\b|\bto\b|\btons?\b|\btone\b)/i.test(l)
+    );
+    for (const wl of [...weightLineCandidates, rawFullText]) {
+      if (/(?:camion|truck|lkw|ce\s*561|autovehicul|gvw)/i.test(wl) && /40\s*t/i.test(wl)) {
+        continue;
+      }
+      // Never mistake a standalone per-pallet unit like "600kg/palet" for total truck weight
+      const wlCleaned = wl.replace(
+        /\d{2,4}(?:[.,]\d+)?\s*kg\s*(?:\/|per|pro|pe)\s*(?:pal(?:et[aăi]?|let[ts]?|ette|\.)?|epal|eur)\b/gi,
+        ''
+      );
+      const mKg =
+        /(?:greutate|weight|gewicht|waga|brutto|payload|masa)?\s*[:\-]?\s*(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*kg\b/i.exec(
+          wlCleaned
+        );
+      if (mKg) {
+        const kgVal = parseLocaleDecimal(mKg[1]);
+        if (kgVal != null && kgVal >= 50 && kgVal <= 28000) {
+          weightTons = Number(Math.min(24.0, kgVal / 1000).toFixed(2));
+          break;
+        }
+      }
+      const mTon =
+        /(?:greutate|tonaj|weight|gewicht|waga|brutto|payload)?\s*[:\-]?\s*(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:t|to|ton(?:s|e|nen)?)\b/i.exec(
+          wlCleaned
+        );
+      if (mTon) {
+        const tVal = parseSimpleDecimal(mTon[1]);
+        if (tVal != null && tVal >= 0.1 && tVal <= 24.0) {
+          weightTons = Number(tVal.toFixed(2));
+          break;
+        }
+      }
+    }
+  }
+
   // Colli
   const mColli = /(?:colli|colete|cartons|packages|packst[üu]cke|kisten)\s*[:\-]\s*(\d{1,4})/i.exec(
     rawFullText
@@ -1351,10 +1491,13 @@ function parseUniversalEuropeanOrder(pages, rawFullText) {
   const mTempMinusWord =
     /\bminus\s+(\d{1,2})\s*(?:°\s*C|grade|celsius|c\b)/i.exec(rawFullText);
   const mTempLabeled =
-    /(?:temp(?:eratur[ăa]?|erature)?|regim(?:\s+termic)?|k[üu]hl[a-z]*|reefer)\s*[:\-]?\s*([+-]?\s*\d{1,2}(?:[.,]\d)?)\s*°?\s*C\b/i.exec(
+    /(?:temp(?:eratur[ăa]?|erature)?|regim(?:\s+termic)?|k[üu]hl[a-z]*|reefer)\s*[:\-]?\s*([+-]?\s*\d{1,2}(?:[.,]\d)?)\s*(?:°?\s*C|grade|celsius)\b/i.exec(
       rawFullText
     );
-  const mTempUnit = /([+-]?\s*\d{1,2}(?:[.,]\d)?)\s*°\s*C\b/i.exec(rawFullText);
+  const mTempSignedOrDegree =
+    /(?:([+-]\s*\d{1,2}(?:[.,]\d)?)\s*(?:°?\s*C|grade|celsius)|(\d{1,2}(?:[.,]\d)?)\s*°\s*C)\b/i.exec(
+      rawFullText
+    );
   if (mTempRangeC) {
     const t1 = parseSimpleDecimal(mTempRangeC[1].replace(/\s+/g, ''));
     const t2 = parseSimpleDecimal(mTempRangeC[2].replace(/\s+/g, ''));
@@ -1369,9 +1512,9 @@ function parseUniversalEuropeanOrder(pages, rawFullText) {
       tempRangeText = `${val}°C`;
     }
   } else {
-    const chosenTemp = mTempLabeled || mTempUnit;
-    if (chosenTemp) {
-      const parsedT = parseSimpleDecimal(chosenTemp[1].replace(/\s+/g, ''));
+    const rawSigned = mTempLabeled?.[1] || mTempSignedOrDegree?.[1] || mTempSignedOrDegree?.[2];
+    if (rawSigned) {
+      const parsedT = parseSimpleDecimal(rawSigned.replace(/\s+/g, ''));
       if (parsedT != null && parsedT >= -30 && parsedT <= 30) {
         tempCelsius = Math.round(parsedT);
         tempRangeText = `${tempCelsius > 0 ? '+' : ''}${tempCelsius}°C`;
@@ -1418,18 +1561,28 @@ function parseUniversalEuropeanOrder(pages, rawFullText) {
   // Dates (supports DD.MM.YYYY, DD/MM/YYYY, and YYYY-MM-DD with optional day names & hours)
   const dateToken = '(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[./-]\\d{1,2}[./-]\\d{2,4})';
   const timeToken = '(?:\\s*[-,]?\\s*(?:godz\\.?)?\\s*\\d{2}:\\d{2}(?:\\s*[-/]\\s*\\d{2}:\\d{2})?(?:\\s*(?:am|pm|uur))?)?';
-  const dayPrefix = '(?:(?:luni|mar[țt]i|miercuri|joi|vineri|s[âa]mb[ăa]t[ăa]|duminic[ăa]|mon|tue|wed|thu|fri|sat|sun)\\s+)?';
+  const dayPrefix = '(?:(?:luni|mar[țt]i|marti|miercuri|joi|vineri|s[âa]mb[ăa]t[ăa]|sambata|duminic[ăa]|duminica|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)[,\\s]+)?';
   const mLoadDt = new RegExp(
-    `(?:data\\s+za[łl]adunku|înc[ăa]rcare|incarcare|loading\\s*(?:date|time)?|beladedatum|laaddatum|abholung)\\s*[:\\-]?\\s*${dayPrefix}(${dateToken}${timeToken})`,
+    `(?:data\\s+(?:za[łl]adunku|(?:de\\s+)?[îi]nc[ăa]rcar[ei])|înc[ăa]rcare|incarcare|loading\\s*(?:date|time)?|beladedatum|laaddatum|abholung)\\s*[:\\-]?\\s*${dayPrefix}(${dateToken}${timeToken})`,
     'i'
   ).exec(rawFullText);
   const mDelivDt = new RegExp(
-    `(?:data\\s+roz[łl]adunku|desc[ăa]rcare|descarcare|delivery\\s*(?:date|time)?|unloading\\s*(?:date|time)?|entladedatum|losdatum|zustellung|livrare)\\s*[:\\-]?\\s*${dayPrefix}(${dateToken}${timeToken})`,
+    `(?:data\\s+(?:roz[łl]adunku|(?:de\\s+)?desc[ăa]rcar[ei]|(?:de\\s+)?livrare|estimat[ăa]\\s+(?:desc[ăa]rcare|livrare))|termin\\s+(?:de\\s+)?livrare|desc[ăa]rcare|descarcare|delivery\\s*(?:date|time)?|unloading\\s*(?:date|time)?|entlad(?:edatum|ung|etermin)|lieferdatum|losdatum|zustellung|livrare)\\s*[:\\-]?\\s*${dayPrefix}(${dateToken}${timeToken})`,
     'i'
   ).exec(rawFullText);
 
+  const fallbackDelivBlockDateLine = deliveryLines.find((l) =>
+    new RegExp(`^${dayPrefix}(${dateToken}${timeToken})`, 'i').test(cleanLineStr(l))
+  );
+  const mBlockDelivDt = fallbackDelivBlockDateLine
+    ? new RegExp(`^${dayPrefix}(${dateToken}${timeToken})`, 'i').exec(cleanLineStr(fallbackDelivBlockDateLine))
+    : null;
+
   const loadingDateTime = tabularLoadStop?.dateTime || (mLoadDt ? cleanLineStr(mLoadDt[1]) : '');
-  const deliveryDateTime = tabularDelivStop?.dateTime || (mDelivDt ? cleanLineStr(mDelivDt[1]) : '');
+  const deliveryDateTime =
+    tabularDelivStop?.dateTime ||
+    (mDelivDt ? cleanLineStr(mDelivDt[1]) : '') ||
+    (mBlockDelivDt ? cleanLineStr(mBlockDelivDt[1]) : '');
 
   // Cargo description (clean up AS Czech legal clause if empty after "Marfa:")
   let cargoDesc = '';

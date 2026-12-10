@@ -30,10 +30,21 @@ import type { HourlyPlanningCard } from '../components/Planning7DaysView';
 export const CITY_COORDS_FOR_ROAD_KM: Record<string, [number, number]> = {
   // România
   oradea: [47.0722, 21.9211],
+  'lugasu de jos': [47.064, 22.349],
+  lugasu: [47.064, 22.349],
+  alesd: [47.057, 22.396],
   bors: [47.1167, 21.8167],
   cluj: [46.7712, 23.6236],
   'cluj-napoca': [46.7712, 23.6236],
   turda: [46.5667, 23.7833],
+  'mihai viteazu': [46.5444, 23.7436],
+  iernut: [46.4539, 24.2333],
+  lugoj: [45.6867, 21.9033],
+  roman: [46.9244, 26.9267],
+  cordun: [46.9533, 26.8669],
+  'piatra neamt': [46.9275, 26.3708],
+  teghes: [44.3983, 25.8622],
+  'aricesti rahtivani': [44.9467, 25.8333],
   bistrita: [47.1333, 24.5],
   'baia mare': [47.6567, 23.585],
   'satu mare': [47.79, 22.8857],
@@ -58,6 +69,7 @@ export const CITY_COORDS_FOR_ROAD_KM: Record<string, [number, number]> = {
   iasi: [47.1585, 27.6014],
   suceava: [47.6514, 26.2556],
   // Ungaria
+  napkor: [47.9403, 21.8781],
   szolnok: [47.1621, 20.1825],
   szeged: [46.253, 20.1414],
   debrecen: [47.5316, 21.6273],
@@ -108,6 +120,10 @@ export const CITY_COORDS_FOR_ROAD_KM: Record<string, [number, number]> = {
   mainz: [49.9929, 8.2473],
   wiesbaden: [50.0782, 8.2398],
   kassel: [51.3127, 9.4797],
+  petershagen: [52.3833, 8.9667],
+  nettetal: [51.3167, 6.2833],
+  goch: [51.6808, 6.1619],
+  schongau: [47.8128, 10.8964],
   koln: [50.9375, 6.9603],
   cologne: [50.9375, 6.9603],
   bonn: [50.7374, 7.0982],
@@ -150,11 +166,20 @@ export const CITY_COORDS_FOR_ROAD_KM: Record<string, [number, number]> = {
   haga: [52.0705, 4.3007],
   utrecht: [52.0907, 5.1214],
   rotterdam: [51.9244, 4.4777],
+  zoetermeer: [52.0575, 4.4931],
+  bleiswijk: [52.0114, 4.5314],
+  maasdijk: [51.9589, 4.2122],
+  honselersdijk: [52.0086, 4.2256],
+  naaldwijk: [51.9936, 4.2097],
+  aalsmeer: [52.2639, 4.7606],
+  barendrecht: [51.8567, 4.5344],
+  reuver: [51.2844, 6.0789],
   breda: [51.5719, 4.7683],
   tilburg: [51.5555, 5.0913],
   eindhoven: [51.4416, 5.4697],
   venlo: [51.3704, 6.1724],
   maastricht: [50.8514, 5.691],
+  roeselare: [50.9465, 3.1227],
   antwerpen: [51.2194, 4.4025],
   anvers: [51.2194, 4.4025],
   bruxelles: [50.8503, 4.3517],
@@ -216,6 +241,11 @@ export const CITY_COORDS_FOR_ROAD_KM: Record<string, [number, number]> = {
   valencia: [39.4699, -0.3763],
   londra: [51.5072, -0.1276],
   london: [51.5072, -0.1276],
+  grantham: [52.9118, -0.6417],
+  wisbech: [52.6661, 0.1603],
+  doncaster: [53.5228, -1.1285],
+  peterborough: [52.5695, -0.2405],
+  corby: [52.4912, -0.6967],
   dover: [51.1279, 1.3134],
   felixstowe: [51.9617, 1.3513],
   // Danemarca, Suedia, Norvegia & Sud-Est
@@ -242,13 +272,112 @@ export const SORTED_CITY_COORD_ENTRIES = Object.entries(
   CITY_COORDS_FOR_ROAD_KM
 ).sort((a, b) => b[0].length - a[0].length);
 
-export function findCityCoords(rawText: string): [number, number] | null {
-  if (!rawText || !rawText.trim()) return null;
-  const learned = lookupLearnedPlaceCoords(rawText);
+export interface InferredAddressGeo {
+  coords: [number, number];
+  country: string;
+  display: string;
+}
+
+const NON_POSTAL_2LETTER_SUFFIXES = new Set([
+  'KG', 'KM', 'CM', 'MM', 'ML', 'LM', 'AM', 'PM', 'HR', 'ST', 'CC', 'KW', 'HP',
+]);
+
+/**
+ * Inferă țara și regiunea europeană din cod poștal (ex. NL `2718RV`, UK `PE13 2SY`, PL `04-078`)
+ * sau din sufixe/indicii de țară/firmă (ex. `B.V.`, `GmbH`, `Ltd`, `Nederland`, `judetul Bihor`).
+ */
+export function inferGeoFromAddressClues(text: string): InferredAddressGeo | null {
+  const raw = (text || '').trim();
+  if (!raw) return null;
+
+  // 1. Dutch 4-digits + 2-letters postcode (e.g. "2718RV" or "2676 LV")
+  const nlMatch = /\b([1-9]\d{3})\s?([A-Za-z]{2})\b(?=$|[\s,;.)])/g;
+  let m: RegExpExecArray | null;
+  while ((m = nlMatch.exec(raw)) !== null) {
+    const letters = m[2].toUpperCase();
+    if (NON_POSTAL_2LETTER_SUFFIXES.has(letters)) continue;
+    const prefix2 = parseInt(m[1].slice(0, 2), 10);
+    if (prefix2 >= 10 && prefix2 <= 12) return { coords: [52.3676, 4.9041], country: 'NL', display: 'Amsterdam (NL)' };
+    if (prefix2 >= 13 && prefix2 <= 19) return { coords: [52.2639, 4.7606], country: 'NL', display: 'Aalsmeer (NL)' };
+    if (prefix2 >= 20 && prefix2 <= 25) return { coords: [52.0705, 4.3007], country: 'NL', display: 'Den Haag (NL)' };
+    if (prefix2 === 26) return { coords: [51.98, 4.26], country: 'NL', display: 'Westland (NL)' };
+    if (prefix2 >= 27 && prefix2 <= 28) return { coords: [52.0575, 4.4931], country: 'NL', display: 'Zoetermeer (NL)' };
+    if (prefix2 >= 29 && prefix2 <= 32) return { coords: [51.9244, 4.4777], country: 'NL', display: 'Rotterdam (NL)' };
+    if (prefix2 >= 33 && prefix2 <= 49) return { coords: [51.83, 4.95], country: 'NL', display: 'Utrecht / Breda (NL)' };
+    if (prefix2 >= 50 && prefix2 <= 64) return { coords: [51.4, 5.82], country: 'NL', display: 'Venlo / Eindhoven (NL)' };
+    return { coords: [52.25, 6.0], country: 'NL', display: 'Olanda (NL)' };
+  }
+
+  // 2. UK postcode (e.g. "PE13 2SY", "NG35 5AU") or explicit UK keywords
+  if (
+    /\b[A-Za-z]{1,2}\d[A-Za-z\d]?\s*\d[A-Za-z]{2}\b/.test(raw) ||
+    /\b(?:United\s+Kingdom|Great\s+Britain|England|Scotland|Wales|UK)\b/i.test(raw)
+  ) {
+    return { coords: [52.6661, 0.1603], country: 'GB', display: 'UK' };
+  }
+
+  // 3. Explicit country prefixes & country names
+  if (/\bNL[-\s]?\d{4}/i.test(raw) || /\b(?:Nederland|Netherlands|Olanda|Holland)\b/i.test(raw)) {
+    return { coords: [52.0575, 4.4931], country: 'NL', display: 'Olanda (NL)' };
+  }
+  if (/\bDE[-\s]?\d{5}\b|\bD-\d{5}\b|\b(?:Deutschland|Germany|Germania)\b/i.test(raw)) {
+    return { coords: [50.1109, 8.6821], country: 'DE', display: 'Germania (DE)' };
+  }
+  if (/\bB-\d{4}\b|\b(?:Belgi[eë]|Belgium|Belgia|Belgique)\b/i.test(raw)) {
+    return { coords: [50.8503, 4.3517], country: 'BE', display: 'Belgia (BE)' };
+  }
+  if (/\bA-\d{4}\b|\b(?:Austria|[ÖO]sterreich)\b/i.test(raw)) {
+    return { coords: [48.2082, 16.3738], country: 'AT', display: 'Austria (AT)' };
+  }
+  if (/\b\d{2}-\d{3}\b/.test(raw) || /\b(?:Poland|Polonia|Polska)\b/i.test(raw)) {
+    return { coords: [52.2297, 21.0122], country: 'PL', display: 'Polonia (PL)' };
+  }
+  if (/\b(?:France|Fran[țt]a|Frankreich)\b/i.test(raw)) {
+    return { coords: [48.8566, 2.3522], country: 'FR', display: 'Franța (FR)' };
+  }
+  if (/\b(?:Italia|Italy|Italien)\b/i.test(raw)) {
+    return { coords: [45.4642, 9.19], country: 'IT', display: 'Italia (IT)' };
+  }
+  if (/\b(?:Hungary|Ungaria|Ungarn|Magyarorsz[aá]g)\b/i.test(raw)) {
+    return { coords: [47.4979, 19.0402], country: 'HU', display: 'Ungaria (HU)' };
+  }
+  if (/\b(?:Czech|Cehia|Czechia)\b/i.test(raw)) {
+    return { coords: [50.0755, 14.4378], country: 'CZ', display: 'Cehia (CZ)' };
+  }
+  if (/\b(?:Romania|Rom[âa]nia|judetul|jude[țt]ul|comuna|RO[-\s]?\d{6})\b/i.test(raw)) {
+    return { coords: [47.0722, 21.9211], country: 'RO', display: 'România (RO)' };
+  }
+
+  // 4. Legal entity clues when city & postal code weren't entered yet
+  if (/\bB\.?\s*V\.?\b|\bV\.?\s*O\.?\s*F\.?\b/i.test(raw)) {
+    return { coords: [52.0575, 4.4931], country: 'NL', display: 'Olanda (NL)' };
+  }
+  if (/\bGmbH\b|\bUG\b|\bAG\b/i.test(raw)) {
+    return { coords: [50.1109, 8.6821], country: 'DE', display: 'Germania (DE)' };
+  }
+  if (/\bKft\.?\b|\bZrt\.?\b/i.test(raw)) {
+    return { coords: [47.4979, 19.0402], country: 'HU', display: 'Ungaria (HU)' };
+  }
+  if (/\bSp\.?\s*z\s*o\.?\s*o\.?\b/i.test(raw)) {
+    return { coords: [52.2297, 21.0122], country: 'PL', display: 'Polonia (PL)' };
+  }
+  if (/\bs\.?\s*r\.?\s*o\.?\b/i.test(raw)) {
+    return { coords: [50.0755, 14.4378], country: 'CZ', display: 'Cehia (CZ)' };
+  }
+  if (/\b(?:Ltd|Limited|PLC)\b/i.test(raw)) {
+    return { coords: [52.4862, -1.8904], country: 'GB', display: 'UK' };
+  }
+
+  return null;
+}
+
+function findDirectCityCoords(candidate: string): [number, number] | null {
+  if (!candidate || !candidate.trim()) return null;
+  const learned = lookupLearnedPlaceCoords(candidate);
   if (learned) return learned;
 
-  const norm = normalizePlaceKey(rawText);
-  const head = normalizePlaceKey(rawText.split(/[,(→]/)[0] || '');
+  const norm = normalizePlaceKey(candidate);
+  const head = normalizePlaceKey(candidate.split(/[,(→]/)[0] || '');
   if (head && CITY_COORDS_FOR_ROAD_KM[head]) {
     return CITY_COORDS_FOR_ROAD_KM[head];
   }
@@ -259,6 +388,24 @@ export function findCityCoords(rawText: string): [number, number] | null {
     }
   }
   return null;
+}
+
+export function findCityCoords(
+  rawText: string,
+  fallbackAddressText?: string
+): [number, number] | null {
+  const directPrimary = findDirectCityCoords(rawText);
+  if (directPrimary) return directPrimary;
+
+  if (fallbackAddressText && fallbackAddressText.trim()) {
+    const directFallback = findDirectCityCoords(fallbackAddressText);
+    if (directFallback) return directFallback;
+  }
+
+  const clue = inferGeoFromAddressClues(
+    [rawText, fallbackAddressText].filter(Boolean).join(' ')
+  );
+  return clue ? clue.coords : null;
 }
 
 export function haversineDistanceKm(
@@ -274,9 +421,14 @@ export function haversineDistanceKm(
   return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-export function estimateHgvRoadKm(fromText: string, toText: string): number {
-  const c1 = findCityCoords(fromText);
-  const c2 = findCityCoords(toText);
+export function estimateHgvRoadKm(
+  fromText: string,
+  toText: string,
+  fromAddressText?: string,
+  toAddressText?: string
+): number {
+  const c1 = findCityCoords(fromText, fromAddressText);
+  const c2 = findCityCoords(toText, toAddressText);
   if (!c1 || !c2) return 0;
   const airKm = haversineDistanceKm(c1, c2);
   return airKm < 3 ? 15 : Math.max(25, Math.round((airKm * 1.24) / 5) * 5);

@@ -461,3 +461,89 @@ export const ExpiryCalendarField: React.FC<ExpiryCalendarFieldProps> = ({
     </div>
   );
 };
+
+/** Câmp unificat pentru Data descărcării: acceptă text/ferestre din PDF și selector calendar nativ neutru. */
+export const DeliveryDateInput: React.FC<{
+  id?: string;
+  name?: string;
+  value: string;
+  onChange: (nextVal: string) => void;
+  testId?: string;
+  compact?: boolean;
+}> = ({ id, name = 'deliveryDeadline', value, onChange, testId, compact = false }) => {
+  const autoId = useId();
+  const fieldId = id || autoId;
+  const pickerRef = useRef<HTMLInputElement>(null);
+
+  const extractedIso = (() => {
+    const raw = (value || '').trim();
+    const isoM = /\b(\d{4}-\d{2}-\d{2})\b/.exec(raw);
+    if (isoM && parseIsoPlainDate(isoM[1])) return isoM[1];
+    const euM = /\b(\d{1,2})[./-](\d{1,2})[./-](\d{4})\b/.exec(raw);
+    if (euM) {
+      const candidate = `${euM[3]}-${euM[2].padStart(2, '0')}-${euM[1].padStart(2, '0')}`;
+      if (parseIsoPlainDate(candidate)) return candidate;
+    }
+    return '';
+  })();
+
+  const handleOpenPicker = () => {
+    const el = pickerRef.current;
+    if (!el) return;
+    try {
+      if (typeof (el as HTMLInputElement & { showPicker?: () => void }).showPicker === 'function') {
+        (el as HTMLInputElement & { showPicker: () => void }).showPicker();
+      } else {
+        el.focus();
+        el.click();
+      }
+    } catch {
+      el.focus();
+    }
+  };
+
+  return (
+    <div className="relative flex items-center">
+      <input
+        id={fieldId}
+        name={name}
+        data-testid={testId}
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder=""
+        className={
+          compact
+            ? 'w-full tahoe-card-inner rounded-xl pl-2.5 pr-8 py-1.5 text-[11px] text-white font-semibold tabular-nums border border-white/15'
+            : 'w-full tahoe-card-inner rounded-full pl-3.5 pr-9 py-1.5 text-xs text-white font-semibold tabular-nums border border-white/15'
+        }
+      />
+      <input
+        ref={pickerRef}
+        type="date"
+        tabIndex={-1}
+        aria-hidden="true"
+        value={extractedIso}
+        onChange={(e) => {
+          const pickedIso = e.target.value;
+          if (!pickedIso) return;
+          const nextRo = isoToRoDate(pickedIso);
+          const timeSuffix = /\b(\d{1,2}:\d{2}(?:\s*(?:-|\/)\s*\d{1,2}:\d{2})?(?:\s*(?:am|pm|uur))?)/i.exec(
+            value || ''
+          )?.[1];
+          onChange(timeSuffix ? `${nextRo} - ${timeSuffix}` : nextRo);
+        }}
+        className="sr-only pointer-events-none"
+      />
+      <button
+        type="button"
+        onClick={handleOpenPicker}
+        title="Alege data descărcării din calendar"
+        aria-label="Alege data descărcării din calendar"
+        className="absolute right-1.5 top-1/2 -translate-y-1/2 tahoe-btn-secondary w-6 h-6 rounded-full flex items-center justify-center cursor-pointer transition"
+      >
+        <Calendar className="w-3 h-3 shrink-0" />
+      </button>
+    </div>
+  );
+};

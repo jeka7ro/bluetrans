@@ -77,6 +77,7 @@ export interface OrderStopPoint {
 export type OrderDirectionKind = 'Import' | 'Export' | 'Intracomunitar' | 'Național';
 export type OrderLoadType = 'FTL' | 'LTL';
 export type OrderTariffMode = 'FIXED' | 'PER_KM';
+export type CargoPalletType = 'Europallet' | 'Blokpallet' | 'CC TAG 6' | 'Eenmalige';
 
 export interface CargoOrder {
   id: string;
@@ -110,7 +111,7 @@ export interface CargoOrder {
   pickupAddress?: string;
   deliveryAddress?: string;
   clientRef?: string;
-  palletType?: 'Europallet' | 'Blokpallet' | 'CC TAG 6' | 'Eenmalige';
+  palletType?: CargoPalletType;
   colli?: number;
   tempMin?: number;
   tempMax?: number;

@@ -5,6 +5,7 @@ import {
   X,
 } from 'lucide-react';
 import { BnrCurrencyPanel } from './BnrCurrencyPanel';
+import { LdmReminderPanel } from './LdmReminderPanel';
 import { useBnrRates, useUserBnrCurrencies } from '../utils/ecbRates';
 import {
   BtsCommsIcon,
@@ -426,6 +427,8 @@ export const HeaderDynamicIsland: React.FC<HeaderDynamicIslandProps> = ({
             </div>
 
             <BnrCurrencyPanel />
+
+            <LdmReminderPanel variant="island" />
 
             <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
               <button

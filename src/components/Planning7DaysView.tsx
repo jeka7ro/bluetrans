@@ -3,10 +3,14 @@ import { OrderDecisionModal } from './OrderDecisionModal';
 import { EuroRoPlate } from './EuroRoPlate';
 import { getRealFleet } from './FleetVinAndDossierModal';
 import {
-  rankTrailersForOrder,
+  computeLdmFromPallets,
   evaluateAllocation,
+  MAX_TRAILER_LDM,
+  rankTrailersForOrder,
   type Evaluation,
 } from '../data/ldmEngine';
+import { LdmReminderPanel, PalletTypeSelectOptions } from './LdmReminderPanel';
+import { DeliveryDateInput } from './ExpiryCalendarField';
 import {
   findCityCoords,
   CITY_COORDS_FOR_ROAD_KM,
@@ -98,6 +102,7 @@ import {
 import {
   TrailerUnit,
   CargoOrder,
+  CargoPalletType,
   ClientShipmentProposal,
   OrderDirectionKind,
   OrderLoadType,
@@ -143,11 +148,7 @@ export const WEEK_DAYS = [
   { short: 'DUM', label: 'Duminică', date: '15 Noi' },
 ];
 
-export type CargoPalletType =
-  | 'Europallet'
-  | 'Blokpallet'
-  | 'CC TAG 6'
-  | 'Eenmalige';
+export type { CargoPalletType };
 
 type PrintableDocWithTripExtras = PrintableTripDocData & {
   palletType?: CargoPalletType;
@@ -201,6 +202,7 @@ export interface HourlyPlanningCard {
   routeLabel: string;
   pickupAddress?: string;
   deliveryAddress?: string;
+  deliveryDeadline?: string;
   clientRef?: string;
   kmDist: string;
   tempCelsius: number;
@@ -311,10 +313,12 @@ function formatRoKm(km: number): string {
 export function buildRoadDistanceWithDetourLabel(
   fromText: string,
   toText: string,
-  detourKm = 0
+  detourKm = 0,
+  fromAddressText?: string,
+  toAddressText?: string
 ): string {
-  const c1 = findCityCoords(fromText);
-  const c2 = findCityCoords(toText);
+  const c1 = findCityCoords(fromText, fromAddressText);
+  const c2 = findCityCoords(toText, toAddressText);
   if (!c1 || !c2) return '—';
 
   const toRad = (deg: number) => (deg * Math.PI) / 180;
@@ -1462,11 +1466,18 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
   const [qcTo, setQcTo] = useState('');
   const [qcPickupAddress, setQcPickupAddress] = useState('');
   const [qcDeliveryAddress, setQcDeliveryAddress] = useState('');
+  const [qcDeliveryDate, setQcDeliveryDate] = useState('');
   const [qcClientRef, setQcClientRef] = useState('');
   const [qcLdm, setQcLdm] = useState('');
+  const [qcLdmManual, setQcLdmManual] = useState(false);
   const [qcWeight, setQcWeight] = useState('');
   const [qcPallets, setQcPallets] = useState('');
   const [qcPalletType, setQcPalletType] = useState<CargoPalletType>('Europallet');
+
+  const computeQcLdmFromPallets = (palletsCount: number, palletType: CargoPalletType) => {
+    const raw = computeLdmFromPallets(palletsCount, palletType, false);
+    return raw > 0 ? String(Math.min(MAX_TRAILER_LDM, raw)) : '';
+  };
   const [qcTemp, setQcTemp] = useState('');
   const [qcRevenue, setQcRevenue] = useState('');
   const [qcTrailerId, setQcTrailerId] = useState(
@@ -1489,8 +1500,10 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
     setQcTo('');
     setQcPickupAddress('');
     setQcDeliveryAddress('');
+    setQcDeliveryDate('');
     setQcClientRef('');
     setQcLdm('');
+    setQcLdmManual(false);
     setQcWeight('');
     setQcPallets('');
     setQcPalletType('Europallet');
@@ -1515,16 +1528,32 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
 
   const handleApplyPdfToQuickCreate = (parsed: ParsedPdfOrderItem) => {
     setQcError(null);
+    const resolvedType: CargoPalletType = parsed.palletType || qcPalletType;
     if (parsed.client) setQcClient(parsed.client);
     if (parsed.fromCity) setQcFrom(parsed.fromCity);
     if (parsed.toCity) setQcTo(parsed.toCity);
     if (parsed.pickupAddress) setQcPickupAddress(parsed.pickupAddress);
     if (parsed.deliveryAddress) setQcDeliveryAddress(parsed.deliveryAddress);
+    if (parsed.deliveryDateTime) setQcDeliveryDate(parsed.deliveryDateTime);
     if (parsed.clientRef) setQcClientRef(parsed.clientRef);
-    if (parsed.ldm != null) setQcLdm(String(parsed.ldm));
-    if (parsed.weightTons != null) setQcWeight(String(parsed.weightTons));
-    if (parsed.pallets != null) setQcPallets(String(parsed.pallets));
     if (parsed.palletType) setQcPalletType(parsed.palletType);
+    if (parsed.pallets != null) {
+      setQcPallets(String(parsed.pallets));
+      if (parsed.ldm != null) {
+        setQcLdmManual(false);
+        setQcLdm(String(parsed.ldm));
+      } else {
+        const autoLdm = computeQcLdmFromPallets(parsed.pallets, resolvedType);
+        if (autoLdm) {
+          setQcLdmManual(false);
+          setQcLdm(autoLdm);
+        }
+      }
+    } else if (parsed.ldm != null) {
+      setQcLdmManual(false);
+      setQcLdm(String(parsed.ldm));
+    }
+    if (parsed.weightTons != null) setQcWeight(String(parsed.weightTons));
     if (parsed.tempCelsius != null) setQcTemp(String(parsed.tempCelsius));
     if (parsed.revenueEur != null) setQcRevenue(String(parsed.revenueEur));
   };
@@ -2092,7 +2121,13 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
 
     const fromShort = fromTrimmed.split(',')[0].trim() || fromTrimmed;
     const toShort = toTrimmed.split(',')[0].trim() || toTrimmed;
-    const computedDist = buildRoadDistanceWithDetourLabel(qcFrom, qcTo, 0);
+    const computedDist = buildRoadDistanceWithDetourLabel(
+      qcFrom,
+      qcTo,
+      0,
+      qcPickupAddress,
+      qcDeliveryAddress
+    );
     const roadKmNum =
       parseInt(computedDist.split(' km')[0].replace(/\./g, ''), 10) || 650;
     const autoTariff = Math.round(
@@ -2105,8 +2140,8 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
     const linkedLoadId = `LD-${stamp}`;
     const cardId = `card-${Date.now()}`;
 
-    const fromGeoResolved = resolveCityGeo(qcFrom);
-    const toGeoResolved = resolveCityGeo(qcTo);
+    const fromGeoResolved = resolveCityGeo(qcFrom, qcPickupAddress);
+    const toGeoResolved = resolveCityGeo(qcTo, qcDeliveryAddress);
 
     const createdBase: HourlyPlanningCard = {
       id: cardId,
@@ -2123,6 +2158,7 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
       routeLabel: `${fromShort} → ${toShort}`,
       ...(qcPickupAddress.trim() ? { pickupAddress: qcPickupAddress.trim() } : {}),
       ...(qcDeliveryAddress.trim() ? { deliveryAddress: qcDeliveryAddress.trim() } : {}),
+      ...(qcDeliveryDate.trim() ? { deliveryDeadline: qcDeliveryDate.trim() } : {}),
       ...(qcClientRef.trim() ? { clientRef: qcClientRef.trim() } : {}),
       kmDist: computedDist,
       tempCelsius: tempNum,
@@ -4039,6 +4075,7 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                     </strong>
                   </div>
                   {(selectedCardDetail.clientRef ||
+                    selectedCardDetail.deliveryDeadline ||
                     selectedCardDetail.pickupAddress ||
                     selectedCardDetail.deliveryAddress ||
                     selectedCardDetail.pallets ||
@@ -4049,6 +4086,11 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                         {selectedCardDetail.clientRef && (
                           <span className="tabular-nums">
                             Ref. client: <strong className="text-white">{selectedCardDetail.clientRef}</strong>
+                          </span>
+                        )}
+                        {selectedCardDetail.deliveryDeadline && (
+                          <span className="tabular-nums">
+                            Data descărcării: <strong className="text-white">{selectedCardDetail.deliveryDeadline}</strong>
                           </span>
                         )}
                         {typeof selectedCardDetail.pallets === 'number' &&
@@ -4301,7 +4343,22 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                       <select
                         value={
                           selectedCardDetail.tripType ||
-                          detectTripDirectionFromStops(modalStops)
+                          detectTripDirectionFromStops(
+                            modalStops.length >= 2
+                              ? [
+                                  [modalStops[0], selectedCardDetail.pickupAddress]
+                                    .filter(Boolean)
+                                    .join(' '),
+                                  ...modalStops.slice(1, -1),
+                                  [
+                                    modalStops[modalStops.length - 1],
+                                    selectedCardDetail.deliveryAddress,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' '),
+                                ]
+                              : modalStops
+                          )
                         }
                         onChange={(e) =>
                           applySelectedCardUpdate({
@@ -4416,21 +4473,7 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                         }
                         className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-bold border border-white/15"
                       >
-                        <option value="" className="bg-slate-900 text-white">
-                          Implicit (Europallet)
-                        </option>
-                        <option value="Europallet" className="bg-slate-900 text-white">
-                          Europallet
-                        </option>
-                        <option value="Blokpallet" className="bg-slate-900 text-white">
-                          Blokpallet
-                        </option>
-                        <option value="CC TAG 6" className="bg-slate-900 text-white">
-                          CC TAG 6
-                        </option>
-                        <option value="Eenmalige" className="bg-slate-900 text-white">
-                          Eenmalige
-                        </option>
+                        <PalletTypeSelectOptions includeDefaultOption />
                       </select>
                     </div>
                     <div>
@@ -4498,6 +4541,13 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                     </div>
                   </div>
 
+                  <LdmReminderPanel
+                    variant="inline"
+                    palletsCount={selectedCardDetail.pallets}
+                    palletType={selectedCardDetail.palletType ?? 'Europallet'}
+                    testId="card-detail-ldm-reminder"
+                  />
+
                   <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs pt-1">
                     <div>
                       <label className="block font-semibold text-white/70 mb-1">
@@ -4553,6 +4603,22 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                         }
                         placeholder=""
                         className="w-full tahoe-glass rounded-xl px-3 py-2 text-white font-semibold border border-white/15"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="block font-semibold text-white/70 mb-1">
+                        Data descărcării
+                      </label>
+                      <DeliveryDateInput
+                        compact
+                        testId="card-detail-delivery-date"
+                        value={selectedCardDetail.deliveryDeadline ?? ''}
+                        onChange={(val) =>
+                          applySelectedCardUpdate({ deliveryDeadline: val })
+                        }
                       />
                     </div>
                   </div>
@@ -5484,28 +5550,50 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                     </div>
                   </div>
 
-                  <div>
-                    <label
-                      htmlFor={`${qcFormId}-client-ref`}
-                      className="block text-[10.5px] font-semibold text-white/70 mb-1"
-                    >
-                      Ref. Comandă client
-                    </label>
-                    <input
-                      id={`${qcFormId}-client-ref`}
-                      name="clientRef"
-                      type="text"
-                      value={qcClientRef}
-                      onChange={(e) => setQcClientRef(e.target.value)}
-                      placeholder=""
-                      className="w-full tahoe-card-inner rounded-full px-3.5 py-1.5 text-xs text-white font-medium border border-white/15"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label
+                        htmlFor={`${qcFormId}-client-ref`}
+                        className="block text-[10.5px] font-semibold text-white/70 mb-1"
+                      >
+                        Ref. Comandă client
+                      </label>
+                      <input
+                        id={`${qcFormId}-client-ref`}
+                        name="clientRef"
+                        type="text"
+                        value={qcClientRef}
+                        onChange={(e) => setQcClientRef(e.target.value)}
+                        placeholder=""
+                        className="w-full tahoe-card-inner rounded-full px-3.5 py-1.5 text-xs text-white font-medium border border-white/15"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor={`${qcFormId}-delivery-date`}
+                        className="block text-[10.5px] font-semibold text-white/70 mb-1"
+                      >
+                        Data descărcării
+                      </label>
+                      <DeliveryDateInput
+                        id={`${qcFormId}-delivery-date`}
+                        testId="qc-delivery-date"
+                        value={qcDeliveryDate}
+                        onChange={setQcDeliveryDate}
+                      />
+                    </div>
                   </div>
                 </div>
 
                 {/* Live Road Distance & HGV 40T Drive Preview */}
                 {qcFrom.trim() && qcTo.trim() && (() => {
-                  const qcDistLabel = buildRoadDistanceWithDetourLabel(qcFrom, qcTo, 0);
+                  const qcDistLabel = buildRoadDistanceWithDetourLabel(
+                    qcFrom,
+                    qcTo,
+                    0,
+                    qcPickupAddress,
+                    qcDeliveryAddress
+                  );
                   const qcKmNum = parseInt(qcDistLabel.split(' km')[0].replace(/\./g, ''), 10) || 450;
                   const qcHgv = computeHgvRouteMetrics(qcKmNum, { isHgv: true });
                   return (
@@ -5538,7 +5626,11 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                       required
                       placeholder=""
                       value={qcLdm}
-                      onChange={(e) => setQcLdm(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setQcLdm(val);
+                        setQcLdmManual(Boolean(val.trim()));
+                      }}
                       className="w-full tahoe-card-inner rounded-full px-3 py-2 text-white tabular-nums font-bold border border-white/15"
                     />
                   </div>
@@ -5579,7 +5671,19 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                       required
                       placeholder=""
                       value={qcPallets}
-                      onChange={(e) => setQcPallets(e.target.value)}
+                      onChange={(e) => {
+                        const nextPallets = e.target.value;
+                        setQcPallets(nextPallets);
+                        if (!qcLdmManual) {
+                          const cnt = Math.max(0, Math.round(Number(nextPallets.replace(',', '.')) || 0));
+                          if (cnt > 0) {
+                            const auto = computeQcLdmFromPallets(cnt, qcPalletType);
+                            if (auto) setQcLdm(auto);
+                          } else {
+                            setQcLdm('');
+                          }
+                        }
+                      }}
                       className="w-full tahoe-card-inner rounded-full px-3 py-2 text-white tabular-nums font-bold border border-white/15"
                     />
                   </div>
@@ -5603,6 +5707,19 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                   </div>
                 </div>
 
+                <LdmReminderPanel
+                  variant="inline"
+                  palletsCount={Math.max(0, Math.round(Number(qcPallets.replace(',', '.')) || 0))}
+                  palletType={qcPalletType}
+                  currentLdm={Number(qcLdm.replace(',', '.')) || 0}
+                  isManualOverride={qcLdmManual}
+                  onApplyComputedLdm={(nextLdm) => {
+                    setQcLdmManual(false);
+                    setQcLdm(String(nextLdm));
+                  }}
+                  testId="qc-ldm-reminder"
+                />
+
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                   <div className="sm:col-span-4 min-w-0">
                     <label
@@ -5615,13 +5732,21 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                       id={`${qcFormId}-pallet-type`}
                       name="palletType"
                       value={qcPalletType}
-                      onChange={(e) => setQcPalletType(e.target.value as CargoPalletType)}
+                      onChange={(e) => {
+                        const nextType = e.target.value as CargoPalletType;
+                        setQcPalletType(nextType);
+                        const cnt = Math.max(0, Math.round(Number(qcPallets.replace(',', '.')) || 0));
+                        if (cnt > 0) {
+                          const auto = computeQcLdmFromPallets(cnt, nextType);
+                          if (auto) {
+                            setQcLdmManual(false);
+                            setQcLdm(auto);
+                          }
+                        }
+                      }}
                       className="w-full tahoe-card-inner rounded-full px-3.5 py-2 text-white font-bold border border-white/15"
                     >
-                      <option value="Europallet" className="bg-slate-900 text-white">Europallet</option>
-                      <option value="Blokpallet" className="bg-slate-900 text-white">Blokpallet</option>
-                      <option value="CC TAG 6" className="bg-slate-900 text-white">CC TAG 6</option>
-                      <option value="Eenmalige" className="bg-slate-900 text-white">Eenmalige</option>
+                      <PalletTypeSelectOptions />
                     </select>
                   </div>
                   <div className="sm:col-span-4 min-w-0">
@@ -6206,16 +6331,22 @@ export const Planning7DaysView: React.FC<Planning7DaysViewProps> = ({
                         <span>Hartă Circuit {trip.tripNumber} ({circuitMapItems.length} segmente)</span>
                       </span>
                       <span className="text-[10.5px] font-semibold text-white/65 tabular-nums">
-                        {(
-                          trip.cards.reduce(
-                            (acc, c) => acc + (c.routeKm || parseKmNumericFromLabel(c.kmDist) || 0),
-                            0
-                          ) ||
-                          circuitMapItems.reduce(
+                        {(() => {
+                          const circuitTechSum = circuitMapItems.reduce(
                             (acc, it) => acc + (it.routeDef.totalTechKm || 0),
                             0
-                          )
-                        ).toLocaleString('ro-RO')}{' '}
+                          );
+                          const storedCardKmSum = trip.cards.reduce(
+                            (acc, c) => acc + (c.routeKm || parseKmNumericFromLabel(c.kmDist) || 0),
+                            0
+                          );
+                          const effectiveSum =
+                            storedCardKmSum > 0 &&
+                            !(circuitTechSum > 250 && storedCardKmSum < circuitTechSum * 0.65)
+                              ? storedCardKmSum
+                              : circuitTechSum;
+                          return effectiveSum.toLocaleString('ro-RO');
+                        })()}{' '}
                         km cumulați pe traseu
                       </span>
                     </div>

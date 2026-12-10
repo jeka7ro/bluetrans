@@ -390,6 +390,7 @@ export async function apiSaveUserBnrCurrencies(
 ): Promise<AuthUserRecord> {
   const res = await fetch('/api/auth/me/preferences', {
     method: 'POST',
+    keepalive: true,
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${authToken}`,

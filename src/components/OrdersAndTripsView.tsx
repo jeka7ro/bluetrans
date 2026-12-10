@@ -54,7 +54,13 @@ import {
   TrailerUnit,
   formatCountryBadge,
 } from '../data/mockData';
-import { evaluateAllocation } from '../data/ldmEngine';
+import {
+  computeLdmFromPallets,
+  evaluateAllocation,
+  PALLET_LDM_FACTOR,
+} from '../data/ldmEngine';
+import { LdmReminderPanel, PalletTypeSelectOptions } from './LdmReminderPanel';
+import { DeliveryDateInput } from './ExpiryCalendarField';
 import { exportRowsToExcel } from '../utils/exportExcel';
 import { SpreadsheetImportModal } from './SpreadsheetImportModal';
 import { PdfOrderUploadBox } from './PdfOrderUploadBox';
@@ -79,8 +85,14 @@ import {
   buildRoadDistanceWithDetourLabel,
   HOUR_SLOTS,
   type CargoPalletType,
+  type HourlyPlanningCard,
 } from './Planning7DaysView';
-import { getRealFleet } from './FleetVinAndDossierModal';
+import {
+  getRealFleet,
+  type MasinileMeleItem,
+} from './FleetVinAndDossierModal';
+import type { DriverDocumentRecord } from './TmsOperationsView';
+import { getNextAvailableTripNumber } from '../utils/tripGrouping';
 import {
   buildGoogleMapsDirectionsUrl,
   computeHgvRouteMetrics,
@@ -124,24 +136,6 @@ type CargoOrderWithTripExtras = CargoOrder & {
   palletType?: CargoPalletType;
   colli?: number;
 };
-
-const PALLET_LDM_FACTOR: Record<CargoPalletType, number> = {
-  Europallet: 0.4,
-  Blokpallet: 0.5,
-  'CC TAG 6': 0.312,
-  Eenmalige: 0.4,
-};
-
-function computeLdmFromPallets(
-  palletsCount: number,
-  palletType: CargoPalletType,
-  stackable: boolean
-): number {
-  if (!Number.isFinite(palletsCount) || palletsCount <= 0) return 0;
-  const floorUnits = stackable ? Math.ceil(palletsCount / 2) : palletsCount;
-  const factor = PALLET_LDM_FACTOR[palletType] ?? 0.4;
-  return +(floorUnits * factor).toFixed(2);
-}
 
 function resolveOrderKmAndRate(params: {
   route: string;
@@ -273,6 +267,7 @@ export interface ActiveLoadItem {
   subcontractorInfo?: string;
   pickupAddress?: string;
   deliveryAddress?: string;
+  deliveryDeadline?: string;
   clientRef?: string;
   temp: string;
   trailerId: string;
@@ -314,9 +309,17 @@ interface OrdersAndTripsViewProps {
     trailerId: string,
     targetDayIndex?: number,
     targetHourSlot?: string,
-    targetWeekOffset?: number
+    targetWeekOffset?: number,
+    tripOptions?: {
+      createNewTrip?: boolean;
+      tractorPlate?: string;
+      driverName?: string;
+    }
   ) => void;
   focusAllocationNonce?: number;
+  planningCards?: HourlyPlanningCard[];
+  fleetItems?: MasinileMeleItem[];
+  driversList?: DriverDocumentRecord[];
   tripDocs?: TripDocRecord[];
   authToken?: string;
   tenantId?: string;
@@ -414,6 +417,9 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
   onUpdateActiveLoadSync,
   onMoveOrderToWarehouse,
   currentUserName = 'Dispecer',
+  planningCards = [],
+  fleetItems,
+  driversList = [],
 }) => {
   const [showImportOrdersModal, setShowImportOrdersModal] = useState(false);
   const [tripDocKindDraft, setTripDocKindDraft] = useState<TripDocKind>('COMANDA');
@@ -509,7 +515,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
   const [bulkOrderTemp, setBulkOrderTemp] = useState('');
   const [showBulkDeleteOrders, setShowBulkDeleteOrders] = useState(false);
 
-  const realFleet = React.useMemo(() => getRealFleet(), []);
+  const realFleet = React.useMemo(() => getRealFleet(fleetItems), [fleetItems]);
   const idleTrailers = realFleet.trailers.filter(
     (v) => !trailers.some((t) => t.id === v.plate)
   );
@@ -519,22 +525,23 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
   }, [statusFilter, searchQuery, ordersPageSize, orderSort]);
 
   useEffect(() => {
-    const hasModal = Boolean(
-      showNewOrderModal ||
+    // Dedicated full-tab `showNewOrderModal` renders inline in the page and MUST NOT lock body scroll
+    const hasOverlayModal = Boolean(
       viewingOrder ||
       printableDoc ||
       showBulkEditOrders ||
       showBulkDeleteOrders ||
       showImportOrdersModal
     );
-    if (hasModal) {
+    if (hasOverlayModal) {
       document.body.classList.add('modal-scroll-locked');
       document.body.style.overflow = 'hidden';
     } else {
       document.body.classList.remove('modal-scroll-locked');
       document.body.style.overflow = '';
     }
-    if (!hasModal) {
+    const hasAnyDismissible = Boolean(hasOverlayModal || showNewOrderModal);
+    if (!hasAnyDismissible) {
       return () => {
         document.body.classList.remove('modal-scroll-locked');
         document.body.style.overflow = '';
@@ -585,6 +592,18 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
   const [selectedTrailerForTrip, setSelectedTrailerForTrip] = useState<string>(
     trailers[0]?.id || 'BH 67 STS'
   );
+  const [wizardTripMode, setWizardTripMode] = useState<'EXISTING_TRIP' | 'NEW_TRIP'>(
+    'EXISTING_TRIP'
+  );
+  const [newTripTractorPlate, setNewTripTractorPlate] = useState<string>(
+    () => realFleet.tractors[0]?.plate || 'BH 46 STS'
+  );
+  const [newTripDriverName, setNewTripDriverName] = useState<string>(
+    () =>
+      driversList[0]?.name ||
+      trailers[0]?.driver1?.name ||
+      'Popa Ioan'
+  );
   const [departureDate, setDepartureDate] = useState<string>(
     () => getDefaultRomaniaTripDateTimes().departureLocal
   );
@@ -618,6 +637,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
   const [newToCountry, setNewToCountry] = useState('');
   const [newPickupAddress, setNewPickupAddress] = useState<string>('');
   const [newDeliveryAddress, setNewDeliveryAddress] = useState<string>('');
+  const [newDeliveryDate, setNewDeliveryDate] = useState<string>('');
   const [newClientRef, setNewClientRef] = useState<string>('');
   const [newLdm, setNewLdm] = useState<string>('');
   const [newLdmManualOverride, setNewLdmManualOverride] = useState<boolean>(false);
@@ -689,6 +709,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
     setNewToCountry('');
     setNewPickupAddress('');
     setNewDeliveryAddress('');
+    setNewDeliveryDate('');
     setNewClientRef('');
     setNewLdm('');
     setNewLdmManualOverride(false);
@@ -750,7 +771,13 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
   const hasAutoRouteCities = Boolean(newFromCity.trim() && newToCity.trim());
   const hasAutoLdm = newLdm.trim() !== '';
   const autoRouteDistanceLabel = hasAutoRouteCities
-    ? buildRoadDistanceWithDetourLabel(newFromCity, newToCity, 0)
+    ? buildRoadDistanceWithDetourLabel(
+        newFromCity,
+        newToCity,
+        0,
+        newPickupAddress,
+        newDeliveryAddress
+      )
     : '';
   const autoRoadKmNumeric = hasAutoRouteCities
     ? parseInt(
@@ -834,8 +861,10 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
     if (parsed.toCountry) setNewToCountry(parsed.toCountry);
     if (parsed.pickupAddress) setNewPickupAddress(parsed.pickupAddress);
     if (parsed.deliveryAddress) setNewDeliveryAddress(parsed.deliveryAddress);
+    if (parsed.deliveryDateTime) setNewDeliveryDate(parsed.deliveryDateTime);
     if (parsed.clientRef) setNewClientRef(parsed.clientRef);
     if (parsed.ldm != null) {
+      setNewLdmManualOverride(false);
       setNewLdm(String(parsed.ldm));
       setNewLoadType(parsed.ldm >= 12.5 ? 'FTL' : 'LTL');
     }
@@ -1032,7 +1061,8 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
         : {}),
       loadingWindow: `${chosenDayMeta.label} (${chosenDayMeta.date}) ${newHourSlot}`,
       deliveryDeadline:
-        newAllocationMode === 'WAREHOUSE' ? 'Re-alocare din depozit' : 'Conform ETA rută',
+        newDeliveryDate.trim() ||
+        (newAllocationMode === 'WAREHOUSE' ? 'Re-alocare din depozit' : 'Conform ETA rută'),
       stackable: newStackable,
       palletExchange: newPalletExchange,
       ...(newPickupAddress.trim() ? { pickupAddress: newPickupAddress.trim() } : {}),
@@ -1097,14 +1127,42 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
     }
   };
 
+  const openAllocationWizardForOrder = (ord: CargoOrder, preferNewTrip = false) => {
+    setSelectedOrderForTrip(ord.id);
+    const fittingActive =
+      trailers.find(
+        (t) => t.freeLdm >= ord.ldm && evaluateAllocation(t, ord).verdict !== 'blocked'
+      ) || trailers.find((t) => t.freeLdm >= ord.ldm);
+
+    if (preferNewTrip || !fittingActive) {
+      setWizardTripMode('NEW_TRIP');
+      if (idleTrailers.length > 0) {
+        setSelectedTrailerForTrip(idleTrailers[0].plate);
+      } else if (trailers[0]?.id) {
+        setSelectedTrailerForTrip(trailers[0].id);
+      }
+    } else {
+      setWizardTripMode('EXISTING_TRIP');
+      setSelectedTrailerForTrip(fittingActive.id);
+    }
+
+    setHighlightAllocation(true);
+    allocationPanelRef.current?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'center',
+    });
+  };
+
   const handleConfirmTripWizard = () => {
     const order =
       unassignedOrders.find((o) => o.id === selectedOrderForTrip) ||
       unassignedOrders[0];
-    const trailer =
-      trailers.find((t) => t.id === selectedTrailerForTrip) || trailers[0];
+    const resolvedTrailerId =
+      wizardTripMode === 'NEW_TRIP'
+        ? selectedTrailerForTrip || idleTrailers[0]?.plate || trailers[0]?.id || ''
+        : (trailers.find((t) => t.id === selectedTrailerForTrip) || trailers[0])?.id || '';
 
-    if (order && trailer) {
+    if (order && resolvedTrailerId) {
       const freshNow = getRomaniaZonedNow();
       if (isRomaniaDateTimeLocalInPast(departureDate, freshNow)) {
         const defaults = getDefaultRomaniaTripDateTimes(freshNow);
@@ -1120,16 +1178,44 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
       const dayMeta =
         getPlanningWeekMeta(mapped.weekOffset, freshNow).days[mapped.dayIndex];
 
-      onAssignOrderToTrailer(
-        order.id,
-        trailer.id,
-        mapped.dayIndex,
-        mapped.hourSlot,
-        mapped.weekOffset
-      );
-      setToast(
-        `Cursa ${order.id} (${order.client}) a fost alocată pe remorca ${trailer.id} (${dayMeta.short} ${dayMeta.date}, ora ${mapped.hourSlot}) și salvată permanent în Calendar 7 zile!`
-      );
+      if (wizardTripMode === 'NEW_TRIP') {
+        const tractorToUse =
+          newTripTractorPlate ||
+          trailers.find((t) => t.id === resolvedTrailerId)?.tractorId.split(' (')[0] ||
+          realFleet.tractors[0]?.plate ||
+          'BH 46 STS';
+        const driverToUse =
+          newTripDriverName ||
+          trailers.find((t) => t.id === resolvedTrailerId)?.driver1?.name ||
+          driversList[0]?.name ||
+          'Popa Ioan';
+        onAssignOrderToTrailer(
+          order.id,
+          resolvedTrailerId,
+          mapped.dayIndex,
+          mapped.hourSlot,
+          mapped.weekOffset,
+          {
+            createNewTrip: true,
+            tractorPlate: tractorToUse,
+            driverName: driverToUse,
+          }
+        );
+        setToast(
+          `Trip nou ${nextTripNumber} creat pentru ${order.id} (${order.client}) pe ${resolvedTrailerId} · Tractor ${tractorToUse} (${dayMeta.short} ${dayMeta.date}, ora ${mapped.hourSlot}) și salvat permanent în Calendar 7 zile!`
+        );
+      } else {
+        onAssignOrderToTrailer(
+          order.id,
+          resolvedTrailerId,
+          mapped.dayIndex,
+          mapped.hourSlot,
+          mapped.weekOffset
+        );
+        setToast(
+          `Cursa ${order.id} (${order.client}) a fost alocată pe remorca ${resolvedTrailerId} (${dayMeta.short} ${dayMeta.date}, ora ${mapped.hourSlot}) și salvată permanent în Calendar 7 zile!`
+        );
+      }
       setWizardStep(1);
     }
   };
@@ -1355,11 +1441,44 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
     setToast(`Export Excel generat: ${res.fileName} (${res.rowCount} curse).`);
   };
 
+  const nextTripNumber = React.useMemo(
+    () => getNextAvailableTripNumber(planningCards),
+    [planningCards]
+  );
+  const driverOptions = React.useMemo(() => {
+    const names = new Set<string>();
+    for (const d of driversList) {
+      if (d?.name?.trim()) names.add(d.name.trim());
+    }
+    for (const t of trailers) {
+      if (t?.driver1?.name?.trim()) names.add(t.driver1.name.trim());
+    }
+    return Array.from(names);
+  }, [driversList, trailers]);
   const wizardOrder =
     unassignedOrders.find((o) => o.id === selectedOrderForTrip) ||
     unassignedOrders[0];
   const wizardTrailer =
     trailers.find((t) => t.id === selectedTrailerForTrip) || trailers[0];
+  const wizardSpareTrailer = idleTrailers.find(
+    (v) => v.plate === selectedTrailerForTrip
+  );
+  const wizardResolvedTrailerId =
+    wizardTripMode === 'NEW_TRIP'
+      ? wizardSpareTrailer?.plate ||
+        trailers.find((t) => t.id === selectedTrailerForTrip)?.id ||
+        idleTrailers[0]?.plate ||
+        trailers[0]?.id ||
+        ''
+      : wizardTrailer?.id || '';
+  const wizardEffectiveFreeLdm =
+    wizardTripMode === 'NEW_TRIP' ? 13.6 : (wizardTrailer?.freeLdm ?? 0);
+  const wizardEffectiveTotalLdm =
+    wizardTripMode === 'NEW_TRIP' ? 13.6 : (wizardTrailer?.totalLdm ?? 13.6);
+  const wizardEffectiveDriver =
+    wizardTripMode === 'NEW_TRIP'
+      ? newTripDriverName || wizardTrailer?.driver1?.name || 'Șofer alocat'
+      : wizardTrailer?.driver1?.name || '—';
 
   const renderEuroRoPlate = (plate: string) => <EuroRoPlate plate={plate} size="micro" />;
 
@@ -1772,18 +1891,21 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                           )}
                           <button
                             type="button"
-                            onClick={() => {
-                              setSelectedOrderForTrip(ord.id);
-                              setHighlightAllocation(true);
-                              allocationPanelRef.current?.scrollIntoView({
-                                behavior: 'smooth',
-                                block: 'center',
-                              });
-                            }}
+                            onClick={() => openAllocationWizardForOrder(ord, false)}
                             className="inline-flex items-center gap-1 px-3 py-1 rounded-full tahoe-btn-primary text-white font-bold text-[11px] cursor-pointer"
                           >
                             <Send className="w-3 h-3" />
                             <span>Alocă</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`create-trip-card-btn-${ord.id}`}
+                            onClick={() => openAllocationWizardForOrder(ord, true)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full tahoe-btn-secondary text-white/90 hover:text-white font-bold text-[11px] cursor-pointer"
+                            title="Alocă într-un Trip nou separat"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>Trip nou</span>
                           </button>
                         </div>
                       </div>
@@ -2093,18 +2215,21 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                                 <button
                                   type="button"
                                   data-testid={`assign-pending-btn-${ord.id}`}
-                                  onClick={() => {
-                                    setSelectedOrderForTrip(ord.id);
-                                    setHighlightAllocation(true);
-                                    allocationPanelRef.current?.scrollIntoView({
-                                      behavior: 'smooth',
-                                      block: 'center',
-                                    });
-                                  }}
+                                  onClick={() => openAllocationWizardForOrder(ord, false)}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full tahoe-btn-primary text-white font-bold text-[10.5px] cursor-pointer"
                                 >
                                   <Send className="w-3 h-3" />
                                   <span>Alocă</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`create-trip-row-btn-${ord.id}`}
+                                  onClick={() => openAllocationWizardForOrder(ord, true)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-full tahoe-btn-secondary text-white/90 hover:text-white font-bold text-[10.5px] cursor-pointer"
+                                  title="Creează Trip nou separat pentru această comandă"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                  <span>Trip nou</span>
                                 </button>
                                 {!isWh && onMoveOrderToWarehouse && (
                                   <button
@@ -2429,6 +2554,70 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
             </div>
           ) : (
             <div className="space-y-3 sm:space-y-4">
+              {/* Allocation Target Mode Switch: Existing Trip vs Brand New Trip (TRIP-XXXX) */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div
+                  role="group"
+                  aria-label="Mod alocare comandă"
+                  data-testid="wizard-allocation-mode"
+                  className="tps-segmented-control inline-flex items-center gap-1 rounded-full border border-white/10 p-1 text-xs"
+                >
+                  <button
+                    type="button"
+                    data-testid="wizard-mode-existing-trip"
+                    aria-pressed={wizardTripMode === 'EXISTING_TRIP'}
+                    onClick={() => {
+                      setWizardTripMode('EXISTING_TRIP');
+                      if (
+                        !trailers.some((t) => t.id === selectedTrailerForTrip) &&
+                        trailers[0]?.id
+                      ) {
+                        setSelectedTrailerForTrip(trailers[0].id);
+                      }
+                    }}
+                    className={`tps-segmented-item px-3 py-1.5 rounded-full font-semibold whitespace-nowrap border border-transparent cursor-pointer ${
+                      wizardTripMode === 'EXISTING_TRIP'
+                        ? 'text-white'
+                        : 'text-white/75 hover:text-white'
+                    }`}
+                  >
+                    Alocă pe Trip existent
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="wizard-mode-new-trip"
+                    aria-pressed={wizardTripMode === 'NEW_TRIP'}
+                    onClick={() => {
+                      setWizardTripMode('NEW_TRIP');
+                      if (
+                        wizardOrder &&
+                        trailers.some((t) => t.id === selectedTrailerForTrip) &&
+                        idleTrailers.length > 0
+                      ) {
+                        setSelectedTrailerForTrip(idleTrailers[0].plate);
+                      }
+                    }}
+                    className={`tps-segmented-item px-3 py-1.5 rounded-full font-semibold whitespace-nowrap border border-transparent inline-flex items-center gap-1.5 cursor-pointer ${
+                      wizardTripMode === 'NEW_TRIP'
+                        ? 'text-white'
+                        : 'text-white/75 hover:text-white'
+                    }`}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Creează Trip nou ({nextTripNumber})</span>
+                  </button>
+                </div>
+
+                {wizardTripMode === 'NEW_TRIP' && (
+                  <span
+                    data-testid="wizard-new-trip-badge"
+                    className="px-3 py-1 rounded-full bg-[#0A84FF]/15 border border-[#0A84FF]/35 text-[11px] font-bold text-[#64D2FF] tabular-nums"
+                  >
+                    Trip nou dedicat: {nextTripNumber} · Capacitate curată 13.6 LDM
+                  </span>
+                )}
+              </div>
+
               <div className="tps-orders-wizard-fields grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 text-xs">
                 <div>
                   <label
@@ -2457,20 +2646,43 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                     htmlFor={`${formUid}-wiz-trailer`}
                     className="block text-slate-400 font-semibold mb-1.5"
                   >
-                    Remorcă & Cap Tractor
+                    {wizardTripMode === 'NEW_TRIP'
+                      ? 'Remorcă pentru Trip nou'
+                      : 'Remorcă & Cap Tractor'}
                   </label>
                   <select
                     id={`${formUid}-wiz-trailer`}
                     name="wizardTrailerId"
-                    value={selectedTrailerForTrip}
+                    value={wizardResolvedTrailerId}
                     onChange={(e) => setSelectedTrailerForTrip(e.target.value)}
                     className="w-full tahoe-card-inner rounded-full px-3.5 py-2.5 text-white font-medium"
                   >
-                    {trailers.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.id} (Tractor {t.tractorId} · Liber: {t.freeLdm.toFixed(1)} LDM)
-                      </option>
-                    ))}
+                    {wizardTripMode === 'NEW_TRIP' ? (
+                      <>
+                        {idleTrailers.length > 0 && (
+                          <optgroup label={`Remorci disponibile în flotă (${idleTrailers.length})`}>
+                            {idleTrailers.map((v) => (
+                              <option key={v.plate} value={v.plate}>
+                                {v.plate} (Disponibilă · 13.6 LDM liber)
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        <optgroup label="Remorci active (Trip nou în calendar)">
+                          {trailers.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.id} (Tractor {t.tractorId} · Trip nou 13.6 LDM)
+                            </option>
+                          ))}
+                        </optgroup>
+                      </>
+                    ) : (
+                      trailers.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.id} (Tractor {t.tractorId} · Liber: {t.freeLdm.toFixed(1)} LDM)
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
 
@@ -2517,8 +2729,55 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                 </div>
               </div>
 
+              {wizardTripMode === 'NEW_TRIP' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-4 text-xs">
+                  <div>
+                    <label
+                      htmlFor={`${formUid}-wiz-tractor`}
+                      className="block text-slate-400 font-semibold mb-1.5"
+                    >
+                      Cap Tractor (Trip nou)
+                    </label>
+                    <select
+                      id={`${formUid}-wiz-tractor`}
+                      data-testid="wizard-new-trip-tractor"
+                      value={newTripTractorPlate}
+                      onChange={(e) => setNewTripTractorPlate(e.target.value)}
+                      className="w-full tahoe-card-inner rounded-full px-3.5 py-2.5 text-white font-medium"
+                    >
+                      {realFleet.tractors.map((tr) => (
+                        <option key={tr.plate} value={tr.plate}>
+                          {tr.plate} · {tr.brand} ({tr.company})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor={`${formUid}-wiz-driver`}
+                      className="block text-slate-400 font-semibold mb-1.5"
+                    >
+                      Șofer alocat (Trip nou)
+                    </label>
+                    <select
+                      id={`${formUid}-wiz-driver`}
+                      data-testid="wizard-new-trip-driver"
+                      value={newTripDriverName}
+                      onChange={(e) => setNewTripDriverName(e.target.value)}
+                      className="w-full tahoe-card-inner rounded-full px-3.5 py-2.5 text-white font-medium"
+                    >
+                      {driverOptions.map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
               {/* Live Compatibility & Margin Preview Bar */}
-              {wizardOrder && wizardTrailer && (
+              {wizardOrder && wizardResolvedTrailerId && (
                 <div className="tahoe-card-inner rounded-xl p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 text-xs">
                   <div className="flex flex-wrap items-center gap-4">
                     <div>
@@ -2528,11 +2787,11 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                           `${wizardOrder.fromCity}, ${formatCountryBadge(wizardOrder.fromCountry)}`,
                           `${wizardOrder.toCity}, ${formatCountryBadge(wizardOrder.toCountry)}`,
                           [],
-                          { hgv: resolveHgvVehicleProfile(wizardTrailer.totalLdm).isHgv }
+                          { hgv: resolveHgvVehicleProfile(wizardEffectiveTotalLdm).isHgv }
                         )}
                         target="_blank"
                         rel="noopener noreferrer"
-                        title={resolveHgvVehicleProfile(wizardTrailer.totalLdm).googleMapsWarningRo}
+                        title={resolveHgvVehicleProfile(wizardEffectiveTotalLdm).googleMapsWarningRo}
                         className="font-extrabold text-[#0284c7] hover:underline"
                       >
                         {wizardOrder.fromCity} ({formatCountryBadge(wizardOrder.fromCountry)}) → {wizardOrder.toCity} ({formatCountryBadge(wizardOrder.toCountry)}) · Coridor 40T ↗
@@ -2541,20 +2800,25 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                     <div>
                       <span className="text-slate-400">Șofer alocat: </span>
                       <strong className="text-emerald-300">
-                        {wizardTrailer.driver1.name} ({wizardTrailer.driver1.remainingDailyDriveHours}h condus azi)
+                        {wizardEffectiveDriver}
+                        {wizardTripMode === 'EXISTING_TRIP' && wizardTrailer
+                          ? ` (${wizardTrailer.driver1.remainingDailyDriveHours}h condus azi)`
+                          : newTripTractorPlate
+                            ? ` · Tractor ${newTripTractorPlate}`
+                            : ''}
                       </strong>
                     </div>
                     <div>
-                      <span className="text-slate-400">Impact LDM pe {wizardTrailer.id}: </span>
+                      <span className="text-slate-400">Impact LDM pe {wizardResolvedTrailerId}: </span>
                       <strong
                         className={
-                          wizardOrder.ldm <= wizardTrailer.freeLdm
+                          wizardOrder.ldm <= wizardEffectiveFreeLdm
                             ? 'text-emerald-400 tabular-nums'
                             : 'text-rose-400 tabular-nums'
                         }
                       >
-                        {wizardTrailer.freeLdm.toFixed(1)} LDM liberi →{' '}
-                        {(wizardTrailer.freeLdm - wizardOrder.ldm).toFixed(1)} LDM rămași
+                        {wizardEffectiveFreeLdm.toFixed(1)} LDM liberi →{' '}
+                        {(wizardEffectiveFreeLdm - wizardOrder.ldm).toFixed(1)} LDM rămași
                       </strong>
                     </div>
                     <div className="tabular-nums text-white/75">
@@ -2566,6 +2830,23 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
+                    {wizardTripMode === 'EXISTING_TRIP' &&
+                      wizardTrailer &&
+                      wizardOrder.ldm > wizardTrailer.freeLdm && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWizardTripMode('NEW_TRIP');
+                            if (idleTrailers.length > 0) {
+                              setSelectedTrailerForTrip(idleTrailers[0].plate);
+                            }
+                          }}
+                          className="px-3.5 py-2 rounded-full tahoe-btn-secondary text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Creează Trip nou ({nextTripNumber})</span>
+                        </button>
+                      )}
                     {wizardStep < 3 ? (
                       <button
                         type="button"
@@ -2578,12 +2859,17 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                     ) : (
                       <button
                         type="button"
-                        disabled={wizardOrder.ldm > wizardTrailer.freeLdm}
+                        data-testid="wizard-confirm-allocate-btn"
+                        disabled={wizardOrder.ldm > wizardEffectiveFreeLdm}
                         onClick={handleConfirmTripWizard}
                         className="px-5 py-2.5 rounded-full tahoe-btn-primary disabled:opacity-40 font-bold flex items-center gap-1.5 transition cursor-pointer"
                       >
                         <CheckCircle2 className="w-4 h-4" />
-                        <span>Confirmă și planifică</span>
+                        <span>
+                          {wizardTripMode === 'NEW_TRIP'
+                            ? `Confirmă și creează ${nextTripNumber}`
+                            : 'Confirmă și planifică'}
+                        </span>
                       </button>
                     )}
                   </div>
@@ -2633,11 +2919,46 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
 
                 <div className="space-y-2 min-w-0">
                   <div className="text-[11px] font-extrabold uppercase tracking-wider text-white/60">
-                    Potrivire remorci ({trailers.length}) · click pentru alocare
+                    {wizardTripMode === 'NEW_TRIP'
+                      ? `Remorci flotă pentru ${nextTripNumber} (${idleTrailers.length + trailers.length})`
+                      : `Potrivire remorci (${trailers.length}) · click pentru alocare`}
                   </div>
                   <div className="space-y-1.5 max-h-[340px] overflow-y-auto pr-1">
+                    {wizardTripMode === 'NEW_TRIP' &&
+                      idleTrailers.map((v) => {
+                        const isSelected = wizardResolvedTrailerId === v.plate;
+                        return (
+                          <button
+                            key={v.plate}
+                            type="button"
+                            onClick={() => setSelectedTrailerForTrip(v.plate)}
+                            className={`w-full text-left p-2.5 rounded-2xl border transition cursor-pointer ${isSelected
+                                ? 'bg-[#0A84FF]/15 border-[#0A84FF] ring-1 ring-[#0A84FF]/50'
+                                : 'tahoe-card-inner border-white/10 hover:bg-[#0A84FF]/10'
+                              }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-extrabold text-white truncate">
+                                {v.plate}{' '}
+                                <span className="font-semibold text-white/55">
+                                  · {v.brand}
+                                </span>
+                              </span>
+                              <span className="text-[11px] font-extrabold text-[#30D158] tabular-nums shrink-0">
+                                13.6m liberi
+                              </span>
+                            </div>
+                            <div className="text-[10.5px] font-bold mt-0.5 text-emerald-300 flex items-center gap-1 min-w-0">
+                              <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              <span className="truncate">
+                                Remorcă disponibilă · Trip nou {nextTripNumber}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
                     {trailers.map((t) => {
-                      const isSelected = wizardTrailer?.id === t.id;
+                      const isSelected = wizardResolvedTrailerId === t.id;
                       const ev = wizardOrder ? evaluateAllocation(t, wizardOrder) : null;
                       return (
                         <button
@@ -2646,7 +2967,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                           onClick={() => setSelectedTrailerForTrip(t.id)}
                           className={`w-full text-left p-2.5 rounded-2xl border transition cursor-pointer ${isSelected
                               ? 'bg-[#0A84FF]/15 border-[#0A84FF] ring-1 ring-[#0A84FF]/50'
-                              : 'tahoe-card-inner border-white/10 hover:bg-white/10'
+                              : 'tahoe-card-inner border-white/10 hover:bg-[#0A84FF]/10'
                             }`}
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -3195,7 +3516,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                       </div>
                     )}
 
-                    <div className="grid grid-cols-3 gap-2.5">
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                       <div>
                         <label
                           htmlFor={`${formUid}-order-kind`}
@@ -3254,6 +3575,20 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                           value={newPaymentTermDays}
                           onChange={(e) => setNewPaymentTermDays(e.target.value)}
                           className="w-full tahoe-card-inner rounded-full px-3 py-1.5 text-[11.5px] text-white tabular-nums font-bold border border-white/15"
+                        />
+                      </div>
+                      <div className="col-span-2 sm:col-span-2">
+                        <label
+                          htmlFor={`${formUid}-delivery-date`}
+                          className="block text-[11px] text-white/75 font-semibold mb-1"
+                        >
+                          Data descărcării
+                        </label>
+                        <DeliveryDateInput
+                          id={`${formUid}-delivery-date`}
+                          testId="new-order-delivery-date"
+                          value={newDeliveryDate}
+                          onChange={setNewDeliveryDate}
                         />
                       </div>
                     </div>
@@ -3586,8 +3921,8 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                       <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#64D2FF]">
                         3. Marfă, Paleți &amp; Calcul LDM Automat
                       </span>
-                      <span className="px-2 py-0.5 rounded-full bg-white/10 text-white/75 text-[10px] font-bold">
-                        Euro × 0.4 · Blok × 0.5 · CC × 0.312
+                      <span className="px-2.5 py-0.5 rounded-full bg-white/10 text-white/80 text-[10px] font-bold tabular-nums">
+                        Euro (80×120) × 0.4 · Block (120×100) × 0.5 · CC Flori × 0.312
                       </span>
                     </div>
 
@@ -3612,10 +3947,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                           }}
                           className="w-full tahoe-card-inner rounded-full px-3.5 py-2 text-white font-bold border border-white/15"
                         >
-                          <option value="Europallet" className="bg-slate-900 text-white">Europallet (80×120 · 0.4 LDM)</option>
-                          <option value="Blokpallet" className="bg-slate-900 text-white">Blokpallet (120×100 · 0.5 LDM)</option>
-                          <option value="CC TAG 6" className="bg-slate-900 text-white">CC TAG 6 (Flori · 0.312 LDM)</option>
-                          <option value="Eenmalige" className="bg-slate-900 text-white">Eenmalige (0.4 LDM)</option>
+                          <PalletTypeSelectOptions />
                         </select>
                       </div>
                       <div>
@@ -4231,11 +4563,15 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                     {typeof viewingOrder.colli === 'number' && viewingOrder.colli > 0 && ` · ${viewingOrder.colli} colli`}
                     {viewingOrder.clientRef && ` · Ref: ${viewingOrder.clientRef}`}
                   </p>
-                  {(viewingOrder.pickupAddress || viewingOrder.deliveryAddress) && (
-                    <p className="text-[11px] text-white/65 mt-0.5">
-                      {viewingOrder.pickupAddress && `Încărcare: ${viewingOrder.pickupAddress}`}
-                      {viewingOrder.pickupAddress && viewingOrder.deliveryAddress && ' · '}
-                      {viewingOrder.deliveryAddress && `Descărcare: ${viewingOrder.deliveryAddress}`}
+                  {(viewingOrder.pickupAddress || viewingOrder.deliveryAddress || viewingOrder.deliveryDeadline) && (
+                    <p className="text-[11px] text-white/65 mt-0.5 tabular-nums">
+                      {[
+                        viewingOrder.pickupAddress ? `Încărcare: ${viewingOrder.pickupAddress}` : '',
+                        viewingOrder.deliveryAddress ? `Descărcare: ${viewingOrder.deliveryAddress}` : '',
+                        viewingOrder.deliveryDeadline ? `Data descărcării: ${viewingOrder.deliveryDeadline}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </p>
                   )}
                 </div>
@@ -4359,21 +4695,7 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                       }
                       className="w-full tahoe-card-inner rounded-xl px-2.5 py-1.5 text-[11px] text-white font-semibold border border-white/15"
                     >
-                      <option value="" className="bg-slate-900 text-white">
-                        Implicit (Europallet)
-                      </option>
-                      <option value="Europallet" className="bg-slate-900 text-white">
-                        Europallet
-                      </option>
-                      <option value="Blokpallet" className="bg-slate-900 text-white">
-                        Blokpallet
-                      </option>
-                      <option value="CC TAG 6" className="bg-slate-900 text-white">
-                        CC TAG 6
-                      </option>
-                      <option value="Eenmalige" className="bg-slate-900 text-white">
-                        Eenmalige
-                      </option>
+                      <PalletTypeSelectOptions includeDefaultOption />
                     </select>
                   </div>
                   <div>
@@ -4479,6 +4801,28 @@ export const OrdersAndTripsView: React.FC<OrdersAndTripsViewProps> = ({
                     <span>Schimb EUR</span>
                   </label>
                 </div>
+
+                <div>
+                  <label className="block text-[10.5px] font-semibold text-white/65 mb-1">
+                    Data descărcării
+                  </label>
+                  <DeliveryDateInput
+                    compact
+                    testId="order-detail-delivery-date"
+                    value={viewingOrder.deliveryDeadline ?? ''}
+                    onChange={(val) =>
+                      applyViewingOrderUpdate({ deliveryDeadline: val })
+                    }
+                  />
+                </div>
+
+                <LdmReminderPanel
+                  variant="inline"
+                  palletsCount={viewingOrder.pallets}
+                  palletType={viewingOrder.palletType ?? 'Europallet'}
+                  stackable={Boolean(viewingOrder.stackable)}
+                  testId="order-detail-ldm-reminder"
+                />
 
                 {(() => {
                   const kmDetail = resolveOrderKmAndRate({

@@ -9,6 +9,7 @@ import {
   ROMANIA_TIME_ZONE,
 } from './romaniaTime';
 import { computeHgvRouteMetrics } from './googleMapsLinks';
+import { inferGeoFromAddressClues } from './smartLogisticsEngine';
 
 export type AppleWeatherType = 'sun' | 'partly-cloudy' | 'rain' | 'snow' | 'wind';
 
@@ -372,10 +373,21 @@ interface CityGeoEntry {
 const CITY_GEO_CATALOG: Record<string, CityGeoEntry> = {
   // România
   oradea: { coords: [47.0722, 21.9217], country: 'RO', display: 'Oradea' },
+  'lugasu de jos': { coords: [47.064, 22.349], country: 'RO', display: 'Lugașu de Jos' },
+  lugasu: { coords: [47.064, 22.349], country: 'RO', display: 'Lugașu de Jos' },
+  alesd: { coords: [47.057, 22.396], country: 'RO', display: 'Aleșd' },
   bors: { coords: [47.1167, 21.8167], country: 'RO', display: 'Borș' },
   cluj: { coords: [46.7712, 23.6236], country: 'RO', display: 'Cluj-Napoca' },
   'cluj-napoca': { coords: [46.7712, 23.6236], country: 'RO', display: 'Cluj-Napoca' },
   turda: { coords: [46.5667, 23.7833], country: 'RO', display: 'Turda' },
+  'mihai viteazu': { coords: [46.5444, 23.7436], country: 'RO', display: 'Turda' },
+  iernut: { coords: [46.4539, 24.2333], country: 'RO', display: 'Iernut' },
+  lugoj: { coords: [45.6867, 21.9033], country: 'RO', display: 'Lugoj' },
+  roman: { coords: [46.9244, 26.9267], country: 'RO', display: 'Roman' },
+  cordun: { coords: [46.9533, 26.8669], country: 'RO', display: 'Cordun' },
+  'piatra neamt': { coords: [46.9275, 26.3708], country: 'RO', display: 'Piatra Neamț' },
+  teghes: { coords: [44.3983, 25.8622], country: 'RO', display: 'Tegheș' },
+  'aricesti rahtivani': { coords: [44.9467, 25.8333], country: 'RO', display: 'Ariceștii Rahtivani' },
   bistrita: { coords: [47.1333, 24.5], country: 'RO', display: 'Bistrița' },
   'baia mare': { coords: [47.6567, 23.585], country: 'RO', display: 'Baia Mare' },
   'satu mare': { coords: [47.79, 22.8857], country: 'RO', display: 'Satu Mare' },
@@ -400,6 +412,7 @@ const CITY_GEO_CATALOG: Record<string, CityGeoEntry> = {
   iasi: { coords: [47.1585, 27.6014], country: 'RO', display: 'Iași' },
   suceava: { coords: [47.6514, 26.2556], country: 'RO', display: 'Suceava' },
   // Ungaria
+  napkor: { coords: [47.9403, 21.8781], country: 'HU', display: 'Napkor' },
   szolnok: { coords: [47.1621, 20.1825], country: 'HU', display: 'Szolnok' },
   szeged: { coords: [46.253, 20.1414], country: 'HU', display: 'Szeged' },
   debrecen: { coords: [47.5316, 21.6273], country: 'HU', display: 'Debrecen' },
@@ -448,8 +461,20 @@ const CITY_GEO_CATALOG: Record<string, CityGeoEntry> = {
   osnabruck: { coords: [52.2799, 8.0472], country: 'DE', display: 'Osnabrück' },
   passau: { coords: [48.5665, 13.4319], country: 'DE', display: 'Passau' },
   neumarkt: { coords: [49.2789, 11.4611], country: 'DE', display: 'Neumarkt' },
+  petershagen: { coords: [52.3833, 8.9667], country: 'DE', display: 'Petershagen' },
+  nettetal: { coords: [51.3167, 6.2833], country: 'DE', display: 'Nettetal' },
+  goch: { coords: [51.6808, 6.1619], country: 'DE', display: 'Goch' },
+  schongau: { coords: [47.8128, 10.8964], country: 'DE', display: 'Schongau' },
   // Olanda, Belgia, Luxemburg
   rotterdam: { coords: [51.9244, 4.4777], country: 'NL', display: 'Rotterdam' },
+  zoetermeer: { coords: [52.0575, 4.4931], country: 'NL', display: 'Zoetermeer' },
+  bleiswijk: { coords: [52.0114, 4.5314], country: 'NL', display: 'Bleiswijk' },
+  maasdijk: { coords: [51.9589, 4.2122], country: 'NL', display: 'Maasdijk' },
+  honselersdijk: { coords: [52.0086, 4.2256], country: 'NL', display: 'Honselersdijk' },
+  naaldwijk: { coords: [51.9936, 4.2097], country: 'NL', display: 'Naaldwijk' },
+  aalsmeer: { coords: [52.2639, 4.7606], country: 'NL', display: 'Aalsmeer' },
+  barendrecht: { coords: [51.8567, 4.5344], country: 'NL', display: 'Barendrecht' },
+  reuver: { coords: [51.2844, 6.0789], country: 'NL', display: 'Reuver' },
   amsterdam: { coords: [52.3676, 4.9041], country: 'NL', display: 'Amsterdam' },
   venlo: { coords: [51.3704, 6.1724], country: 'NL', display: 'Venlo' },
   almere: { coords: [52.3508, 5.2647], country: 'NL', display: 'Almere' },
@@ -460,6 +485,7 @@ const CITY_GEO_CATALOG: Record<string, CityGeoEntry> = {
   zwolle: { coords: [52.5168, 6.083], country: 'NL', display: 'Zwolle' },
   lemmer: { coords: [52.8458, 5.7097], country: 'NL', display: 'Lemmer' },
   antwerpen: { coords: [51.2194, 4.4025], country: 'BE', display: 'Antwerpen' },
+  roeselare: { coords: [50.9465, 3.1227], country: 'BE', display: 'Roeselare' },
   anvers: { coords: [51.2194, 4.4025], country: 'BE', display: 'Antwerpen' },
   bruxelles: { coords: [50.8503, 4.3517], country: 'BE', display: 'Bruxelles' },
   brussels: { coords: [50.8503, 4.3517], country: 'BE', display: 'Bruxelles' },
@@ -501,6 +527,11 @@ const CITY_GEO_CATALOG: Record<string, CityGeoEntry> = {
   valencia: { coords: [39.4699, -0.3763], country: 'ES', display: 'Valencia' },
   londra: { coords: [51.5072, -0.1276], country: 'GB', display: 'Londra' },
   london: { coords: [51.5072, -0.1276], country: 'GB', display: 'Londra' },
+  grantham: { coords: [52.9118, -0.6417], country: 'GB', display: 'Grantham' },
+  wisbech: { coords: [52.6661, 0.1603], country: 'GB', display: 'Wisbech' },
+  doncaster: { coords: [53.5228, -1.1285], country: 'GB', display: 'Doncaster' },
+  peterborough: { coords: [52.5695, -0.2405], country: 'GB', display: 'Peterborough' },
+  corby: { coords: [52.4912, -0.6967], country: 'GB', display: 'Corby' },
   // Danemarca, Suedia, Norvegia & Sud-Est
   padborg: { coords: [54.8258, 9.36], country: 'DK', display: 'Padborg' },
   kolding: { coords: [55.4904, 9.4722], country: 'DK', display: 'Kolding' },
@@ -533,9 +564,10 @@ const DYNAMIC_TRIP_PALETTE = [
   { color: '#38BDF8', glow: 'rgba(56, 189, 248, 0.36)' },
 ];
 
-export function resolveCityGeo(rawText: string): CityGeoEntry {
-  const cleaned = (rawText || '').trim();
-  const head = cleaned.split(/[,(→]/)[0]?.trim() || cleaned || 'Oradea';
+function lookupDirectCityGeoEntry(text: string): CityGeoEntry | null {
+  const cleaned = (text || '').trim();
+  if (!cleaned) return null;
+  const head = cleaned.split(/[,(→]/)[0]?.trim() || cleaned;
   const normHead = normalizePlaceKey(head);
   if (normHead && CITY_GEO_CATALOG[normHead]) {
     return CITY_GEO_CATALOG[normHead];
@@ -555,21 +587,58 @@ export function resolveCityGeo(rawText: string): CityGeoEntry {
       display: head,
     };
   }
+  return null;
+}
+
+export function resolveCityGeo(
+  rawText: string,
+  fallbackAddressText?: string
+): CityGeoEntry {
+  const cleaned = (rawText || '').trim();
+  const head = cleaned.split(/[,(→]/)[0]?.trim() || cleaned || 'Oradea';
+
+  const directPrimary = lookupDirectCityGeoEntry(cleaned);
+  if (directPrimary) return directPrimary;
+
+  if (fallbackAddressText && fallbackAddressText.trim()) {
+    const directFallback = lookupDirectCityGeoEntry(fallbackAddressText);
+    if (directFallback) {
+      return {
+        ...directFallback,
+        display: directFallback.display || head,
+      };
+    }
+  }
+
+  const clue = inferGeoFromAddressClues(
+    [cleaned, fallbackAddressText].filter(Boolean).join(' ')
+  );
+  if (clue) {
+    return {
+      coords: clue.coords,
+      country: clue.country,
+      display: head && head !== 'Oradea' ? head : clue.display,
+    };
+  }
+
   return {
     coords: [47.0722, 21.9217],
-    country: 'RO',
+    country: 'EU',
     display: head,
   };
 }
 
 function inferCountryFromCoords([lat, lng]: [number, number]): string {
+  if (lat >= 50.0 && lat <= 58.8 && lng >= -8.2 && lng <= 1.8) return 'GB';
   if (lat >= 55.3 && lng >= 12.6) return 'SE';
   if (lat >= 54.7 && lng >= 8.0 && lng <= 12.8) return 'DK';
   if (lat >= 50.7 && lat <= 53.6 && lng >= 3.3 && lng <= 7.2) return 'NL';
+  if (lat >= 49.5 && lat <= 51.5 && lng >= 2.5 && lng <= 6.4) return 'BE';
   if (lat >= 43.6 && lat <= 48.3 && lng >= 20.2 && lng <= 29.7) return 'RO';
   if (lat >= 45.7 && lat <= 48.6 && lng >= 16.1 && lng <= 22.9) return 'HU';
   if (lat >= 46.4 && lat <= 49.0 && lng >= 9.5 && lng <= 17.2) return 'AT';
   if (lat >= 47.3 && lat <= 55.0 && lng >= 5.9 && lng <= 15.1) return 'DE';
+  if (lat >= 49.0 && lat <= 54.9 && lng >= 14.1 && lng <= 24.2) return 'PL';
   return 'EU';
 }
 
@@ -587,7 +656,13 @@ function parseKmFromLabel(kmLabel: string, fallbackAirKm: number): number {
   const clean = (kmLabel || '').split('·')[0] || '';
   const digits = clean.replace(/[^\d]/g, '');
   const parsed = parseInt(digits, 10);
-  if (Number.isFinite(parsed) && parsed >= 15) return parsed;
+  if (Number.isFinite(parsed) && parsed >= 15) {
+    // Discard stale short Oradea-fallback km when real geo distance proves international route
+    if (fallbackAirKm > 250 && parsed < fallbackAirKm * 0.7) {
+      return Math.max(45, Math.round((fallbackAirKm * 1.24) / 5) * 5);
+    }
+    return parsed;
+  }
   return Math.max(45, Math.round((fallbackAirKm * 1.24) / 5) * 5);
 }
 
@@ -882,8 +957,8 @@ export function getPlanningCardLifecycle(
 
   // Standalone trip whose departure slot is in the past: check if still in transit or finished
   const { fromRaw, toRaw } = parseRouteEndpoints(card.routeLabel);
-  const fromGeo = resolveCityGeo(fromRaw);
-  const toGeo = resolveCityGeo(toRaw);
+  const fromGeo = resolveCityGeo(fromRaw, card.pickupAddress);
+  const toGeo = resolveCityGeo(toRaw, card.deliveryAddress);
   const totalKm = parseKmFromLabel(
     card.kmDist,
     haversineKm(fromGeo.coords, toGeo.coords)
@@ -934,22 +1009,44 @@ function buildDynamicMapTripFromCard(
   paletteIdx: number
 ): MapTripItem {
   const { fromRaw, toRaw } = parseRouteEndpoints(card.routeLabel);
-  const resolvedFrom = resolveCityGeo(fromRaw);
-  const resolvedTo = resolveCityGeo(toRaw);
-  const fromGeo: CityGeoEntry = card.fromCoords
-    ? {
-        coords: card.fromCoords,
-        country: inferCountryFromCoords(card.fromCoords),
-        display: resolvedFrom.display,
-      }
-    : resolvedFrom;
-  const toGeo: CityGeoEntry = card.toCoords
-    ? {
-        coords: card.toCoords,
-        country: inferCountryFromCoords(card.toCoords),
-        display: resolvedTo.display,
-      }
-    : resolvedTo;
+  const isOradeaFallbackCoords = (coords?: [number, number]) =>
+    Boolean(coords && Math.abs(coords[0] - 47.0722) < 0.01 && Math.abs(coords[1] - 21.9214) < 0.01);
+  const mentionsOradea = (s?: string) => /\boradea\b/i.test(String(s || ''));
+
+  const resolvedFrom = resolveCityGeo(fromRaw, card.pickupAddress);
+  const resolvedTo = resolveCityGeo(toRaw, card.deliveryAddress);
+  const useSavedFrom =
+    Boolean(card.fromCoords) &&
+    !(
+      isOradeaFallbackCoords(card.fromCoords) &&
+      !mentionsOradea(fromRaw) &&
+      !mentionsOradea(card.pickupAddress) &&
+      !isOradeaFallbackCoords(resolvedFrom.coords)
+    );
+  const useSavedTo =
+    Boolean(card.toCoords) &&
+    !(
+      isOradeaFallbackCoords(card.toCoords) &&
+      !mentionsOradea(toRaw) &&
+      !mentionsOradea(card.deliveryAddress) &&
+      !isOradeaFallbackCoords(resolvedTo.coords)
+    );
+  const fromGeo: CityGeoEntry =
+    useSavedFrom && card.fromCoords
+      ? {
+          coords: card.fromCoords,
+          country: inferCountryFromCoords(card.fromCoords),
+          display: resolvedFrom.display,
+        }
+      : resolvedFrom;
+  const toGeo: CityGeoEntry =
+    useSavedTo && card.toCoords
+      ? {
+          coords: card.toCoords,
+          country: inferCountryFromCoords(card.toCoords),
+          display: resolvedTo.display,
+        }
+      : resolvedTo;
   const corridorStops = buildTerrestrialCorridorStops(fromGeo, toGeo);
   const denseCoordinates = interpolateDensePolyline(corridorStops);
   const airKm = haversineKm(fromGeo.coords, toGeo.coords);

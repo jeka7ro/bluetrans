@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { ArrowLeftRight, Check, ChevronDown, Copy, ExternalLink, RefreshCw, RotateCcw, X } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { ArrowLeftRight, Check, ChevronDown, Copy, ExternalLink, Plus, RefreshCw, Search, X } from 'lucide-react';
 import { CountrySvgFlag } from './CountryFlagBadge';
 import {
   BNR_CURRENCY_NAMES,
@@ -43,6 +43,14 @@ function formatBnrDate(isoDate: string, includeWeekday = false): string {
 function formatDelta(delta: number): string {
   const sign = delta > 0 ? '+' : '';
   return `${sign}${delta.toFixed(4)}`;
+}
+
+function normalizeCurrencySearchText(raw: string): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
 }
 
 function formatRateDisplay(rate: number, multiplier = 1): string {
@@ -161,6 +169,9 @@ export const BnrCurrencyPanel: React.FC<BnrCurrencyPanelProps> = ({
   const [amountInput, setAmountInput] = useState('100');
   const [selectedCurrency, setSelectedCurrency] = useState<BnrCurrencyCode>('EUR');
   const [foreignToRon, setForeignToRon] = useState(true);
+  const [currencySearch, setCurrencySearch] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchContainerRef = useRef<HTMLDivElement | null>(null);
 
   const visibleCurrencies = useMemo(() => {
     const valid = userCurrencies.filter((c) => Boolean(bnr.rates[c]));
@@ -168,7 +179,7 @@ export const BnrCurrencyPanel: React.FC<BnrCurrencyPanelProps> = ({
   }, [userCurrencies, bnr.rates]);
 
   const availableCurrenciesToAdd = useMemo(() => {
-    const visibleSet = new Set(visibleCurrencies);
+    const visibleSet = new Set(userCurrencies);
     return Object.keys(bnr.rates)
       .filter((c) => !visibleSet.has(c))
       .sort((a, b) => {
@@ -179,7 +190,24 @@ export const BnrCurrencyPanel: React.FC<BnrCurrencyPanelProps> = ({
         if (ib !== -1) return 1;
         return a.localeCompare(b);
       });
-  }, [bnr.rates, visibleCurrencies]);
+  }, [bnr.rates, userCurrencies]);
+
+  const filteredCurrenciesToAdd = useMemo(() => {
+    const q = normalizeCurrencySearchText(currencySearch);
+    if (!q) return availableCurrenciesToAdd;
+    return availableCurrenciesToAdd
+      .filter((code) => {
+        const codeNorm = code.toLowerCase();
+        const nameNorm = normalizeCurrencySearchText(BNR_CURRENCY_NAMES[code] || '');
+        return codeNorm.includes(q) || nameNorm.includes(q);
+      })
+      .sort((a, b) => {
+        const aStarts = a.toLowerCase().startsWith(q) ? 0 : 1;
+        const bStarts = b.toLowerCase().startsWith(q) ? 0 : 1;
+        if (aStarts !== bStarts) return aStarts - bStarts;
+        return 0;
+      });
+  }, [availableCurrenciesToAdd, currencySearch]);
 
   const effectiveCalcCurrency = visibleCurrencies.includes(selectedCurrency)
     ? selectedCurrency
@@ -199,13 +227,15 @@ export const BnrCurrencyPanel: React.FC<BnrCurrencyPanelProps> = ({
 
   const handleAddCurrency = (code: string) => {
     const clean = String(code || '').trim().toUpperCase();
-    if (!clean || visibleCurrencies.includes(clean)) return;
-    saveCurrencies([...visibleCurrencies, clean]);
+    if (!clean || userCurrencies.includes(clean)) return;
+    saveCurrencies([...userCurrencies, clean]);
+    setCurrencySearch('');
+    setSearchOpen(false);
   };
 
   const handleRemoveCurrency = (code: string) => {
-    if (visibleCurrencies.length <= 1) return;
-    const next = visibleCurrencies.filter((c) => c !== code);
+    if (userCurrencies.length <= 1) return;
+    const next = userCurrencies.filter((c) => c !== code);
     if (next.length > 0) {
       saveCurrencies(next);
     }
@@ -256,22 +286,12 @@ export const BnrCurrencyPanel: React.FC<BnrCurrencyPanelProps> = ({
         )}
 
         <div className="flex items-center gap-1 shrink-0">
-          {!collapsed && !isDefault && (
-            <button
-              type="button"
-              data-testid="bnr-reset-currencies-btn"
-              onClick={resetCurrencies}
-              title="Resetează la valutele standard (EUR, USD, GBP, CHF, MDL)"
-              aria-label="Resetează valutele standard"
-              className="w-7 h-7 rounded-full tps-di-quick tps-di-icon-btn flex items-center justify-center cursor-pointer shrink-0 transition-colors"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-          )}
           <button
             type="button"
+            data-testid="bnr-refresh-rates-btn"
             onClick={() => void refreshBnrRates(true)}
             title="Actualizează cursul BNR"
+            aria-label="Actualizează cursul BNR"
             className="w-7 h-7 rounded-full tps-di-quick tps-di-icon-btn flex items-center justify-center cursor-pointer shrink-0 transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${bnr.isLoading ? 'animate-spin tps-di-accent' : ''}`} />
@@ -360,30 +380,101 @@ export const BnrCurrencyPanel: React.FC<BnrCurrencyPanelProps> = ({
             })}
           </div>
 
-          {/* Add Currency Selector (Persisted Per User) */}
+          {/* Search & Add Currency Bar (Persisted Per User) */}
           {availableCurrenciesToAdd.length > 0 && (
-            <div className="pt-0.5">
-              <select
-                data-testid="bnr-add-currency-select"
-                aria-label="Adaugă valută BNR"
-                value=""
-                onChange={(e) => {
-                  const chosen = e.target.value;
-                  if (chosen) handleAddCurrency(chosen);
-                }}
-                className="w-full px-2.5 py-1.5 rounded-xl border border-[var(--ui-separator)] bg-[var(--ui-surface)] text-[11.5px] font-bold tps-di-text outline-none cursor-pointer"
-              >
-                <option value="">+ Adaugă valută BNR (PLN, HUF, CZK, SEK...)</option>
-                {availableCurrenciesToAdd.map((code) => {
-                  const r = bnr.rates[code];
-                  const label = BNR_CURRENCY_NAMES[code] || code;
-                  return (
-                    <option key={code} value={code}>
-                      {code} — {label} ({formatRateDisplay(r.rate, r.multiplier)} RON)
-                    </option>
-                  );
-                })}
-              </select>
+            <div ref={searchContainerRef} className="pt-0.5 space-y-1.5">
+              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--ui-separator)] bg-[var(--ui-surface)] focus-within:border-[#0A84FF]/60 transition-colors">
+                <Search className="w-3.5 h-3.5 tps-di-muted shrink-0" />
+                <input
+                  type="text"
+                  data-testid="bnr-currency-search-input"
+                  aria-label="Caută valută BNR"
+                  placeholder="Caută valută BNR..."
+                  value={currencySearch}
+                  onFocus={() => setSearchOpen(true)}
+                  onBlur={() => {
+                    window.setTimeout(() => {
+                      const activeEl = document.activeElement;
+                      if (!searchContainerRef.current?.contains(activeEl)) {
+                        setSearchOpen(false);
+                      }
+                    }, 120);
+                  }}
+                  onChange={(e) => {
+                    setCurrencySearch(e.target.value);
+                    setSearchOpen(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.stopPropagation();
+                      setCurrencySearch('');
+                      setSearchOpen(false);
+                    } else if (e.key === 'Enter' && filteredCurrenciesToAdd.length > 0) {
+                      e.preventDefault();
+                      handleAddCurrency(filteredCurrenciesToAdd[0]);
+                    }
+                  }}
+                  className="w-full min-w-0 bg-transparent text-[12px] font-semibold tps-di-text placeholder:opacity-55 outline-none"
+                />
+                {currencySearch.trim().length > 0 && (
+                  <button
+                    type="button"
+                    aria-label="Șterge căutarea"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setCurrencySearch('');
+                      setSearchOpen(true);
+                    }}
+                    className="w-5 h-5 rounded-md tps-di-icon-btn flex items-center justify-center cursor-pointer shrink-0"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              {searchOpen && (
+                <div
+                  data-testid="bnr-currency-search-results"
+                  className="max-h-40 overflow-y-auto overscroll-contain rounded-xl border border-[var(--ui-separator)] bg-[var(--ui-surface)] divide-y divide-[var(--ui-separator)]"
+                >
+                  {filteredCurrenciesToAdd.length > 0 ? (
+                    filteredCurrenciesToAdd.map((code) => {
+                      const r = bnr.rates[code];
+                      const label = BNR_CURRENCY_NAMES[code] || code;
+                      return (
+                        <button
+                          key={code}
+                          type="button"
+                          data-testid={`bnr-add-option-${code}`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => handleAddCurrency(code)}
+                          className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-[#0A84FF]/10 cursor-pointer transition-colors"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <BnrCurrencyFlag code={code} className="w-4 h-3" />
+                            <span className="text-[11.5px] font-bold tps-di-text shrink-0">
+                              {code}
+                            </span>
+                            <span className="text-[11px] tps-di-muted truncate">
+                              {label}
+                            </span>
+                          </span>
+                          <span className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[11px] font-bold tabular-nums tps-di-text">
+                              {formatRateDisplay(r.rate, r.multiplier)}
+                            </span>
+                            <Plus className="w-3.5 h-3.5 tps-di-accent" />
+                          </span>
+                        </button>
+                      );
+                    })
+                  ) : (
+                    <div className="px-3 py-2 text-[11px] tps-di-muted text-center">
+                      Nicio valută BNR găsită.
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -464,17 +555,29 @@ export const BnrCurrencyPanel: React.FC<BnrCurrencyPanelProps> = ({
           )}
 
           {/* Footer */}
-          <div className="flex items-center justify-between pt-0.5 text-[10.5px] font-semibold tps-di-muted">
+          <div className="flex items-center justify-between gap-2 pt-0.5 text-[10.5px] font-semibold tps-di-muted">
             <span>vs {formatBnrDate(bnr.prevDate)}</span>
-            <a
-              href="https://www.bnr.ro/Cursul-de-schimb-524.aspx"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 tps-di-icon-btn transition-colors"
-            >
-              curs.bnr.ro
-              <ExternalLink className="w-2.5 h-2.5" />
-            </a>
+            <div className="flex items-center gap-3">
+              {!isDefault && (
+                <button
+                  type="button"
+                  data-testid="bnr-reset-currencies-btn"
+                  onClick={resetCurrencies}
+                  className="tps-di-icon-btn hover:underline cursor-pointer"
+                >
+                  Resetează standard
+                </button>
+              )}
+              <a
+                href="https://www.bnr.ro/Cursul-de-schimb-524.aspx"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 tps-di-icon-btn transition-colors"
+              >
+                curs.bnr.ro
+                <ExternalLink className="w-2.5 h-2.5" />
+              </a>
+            </div>
           </div>
         </>
       )}

@@ -80,7 +80,7 @@ import { applyTenantTheme } from './utils/tenantTheme';
 import { TodayView } from './components/TodayView';
 import { DemoBadge } from './components/DemoBadge';
 import { DynamicBrandLogo } from './components/DynamicBrandLogo';
-import { assignAscendingTripNumbers } from './utils/tripGrouping';
+import { assignAscendingTripNumbers, getNextAvailableTripNumber } from './utils/tripGrouping';
 import {
   Planning7DaysView,
   INITIAL_HOURLY_CARDS,
@@ -149,6 +149,7 @@ import {
   type DynamicIslandSummary,
 } from './components/HeaderDynamicIsland';
 import { BnrCurrencyPanel } from './components/BnrCurrencyPanel';
+import { LdmReminderPanel } from './components/LdmReminderPanel';
 import {
   clearFleetDocsDriverToken,
   refreshFleetPdfCatalog,
@@ -1430,6 +1431,8 @@ export function App() {
           pickupAddress: card.pickupAddress,
           deliveryAddress: card.deliveryAddress,
           clientRef: card.clientRef,
+          ...(card.deliveryDeadline ? { deliveryDeadline: card.deliveryDeadline } : {}),
+          ...pickOrderWoopExtras(card),
           temp: `${card.tempCelsius > 0 ? `+${card.tempCelsius}` : card.tempCelsius}°C`,
           trailerId: card.trailerId,
           status: 'Planificată',
@@ -1572,6 +1575,7 @@ export function App() {
     extraDeliveries?: OrderStopPoint[];
     estimatedCostEur?: number;
     deviationHours?: number;
+    deliveryDeadline?: string;
   }) => ({
     ...(src.orderKind ? { orderKind: src.orderKind } : {}),
     ...(src.loadType ? { loadType: src.loadType } : {}),
@@ -1588,6 +1592,7 @@ export function App() {
     ...(src.extraDeliveries?.length ? { extraDeliveries: src.extraDeliveries } : {}),
     ...(src.estimatedCostEur !== undefined ? { estimatedCostEur: src.estimatedCostEur } : {}),
     ...(src.deviationHours !== undefined ? { deviationHours: src.deviationHours } : {}),
+    ...(src.deliveryDeadline ? { deliveryDeadline: src.deliveryDeadline } : {}),
   });
 
   const buildWarehouseOrderFromCard = (
@@ -1953,7 +1958,9 @@ export function App() {
           kmDist: buildRoadDistanceWithDetourLabel(
             newOrder.fromCity,
             newOrder.toCity,
-            0
+            0,
+            newOrder.pickupAddress,
+            newOrder.deliveryAddress
           ),
           tempCelsius: newOrder.tempReq,
           trailerId,
@@ -2021,21 +2028,123 @@ export function App() {
     trailerId: string,
     targetDayIndex?: number,
     targetHourSlot?: string,
-    targetWeekOffset?: number
+    targetWeekOffset?: number,
+    tripOptions?: {
+      createNewTrip?: boolean;
+      tractorPlate?: string;
+      driverName?: string;
+    }
   ) => {
     const order = unassignedOrders.find((o) => o.id === orderId);
     if (!order) return;
-    logAudit(`Comanda ${order.id} (${order.fromCity} → ${order.toCity}, ${order.ldm} LDM) alocată pe ${trailerId}`);
+    const isCreatingNewTrip = Boolean(tripOptions?.createNewTrip);
+    logAudit(
+      isCreatingNewTrip
+        ? `Trip nou creat pentru ${order.id} (${order.fromCity} → ${order.toCity}, ${order.ldm} LDM) pe ${trailerId}${tripOptions?.tractorPlate ? ` · Tractor ${tripOptions.tractorPlate}` : ''}`
+        : `Comanda ${order.id} (${order.fromCity} → ${order.toCity}, ${order.ldm} LDM) alocată pe ${trailerId}`
+    );
 
-    // Alocare pe segmentele corecte ale traseului comenzii (motor LDM)
-    const targetTrailer = trailers.find((t) => t.id === trailerId);
-    const evaluation = targetTrailer ? evaluateAllocation(targetTrailer, order) : null;
+    const existingTrailer = trailers.find((t) => t.id === trailerId);
+    const resolvedDriverName =
+      String(tripOptions?.driverName || '').trim() ||
+      existingTrailer?.driver1?.name ||
+      'Șofer alocat';
+    const resolvedTractorPlate =
+      String(tripOptions?.tractorPlate || '').trim() ||
+      (existingTrailer ? existingTrailer.tractorId.split(' (')[0] : 'BH 46 STS');
+
+    // Alocare pe segmentele corecte ale traseului comenzii (motor LDM) sau creare remorcă activă pentru Trip nou
+    const evaluation = existingTrailer ? evaluateAllocation(existingTrailer, order) : null;
     const applied =
-      targetTrailer && evaluation ? applyAllocation(targetTrailer, order, evaluation) : null;
+      existingTrailer && evaluation ? applyAllocation(existingTrailer, order, evaluation) : null;
 
-    setTrailers((prev) =>
-      prev.map((t) => {
+    setTrailers((prev) => {
+      const hasExisting = prev.some((t) => t.id === trailerId);
+      if (!hasExisting) {
+        const occ = Math.min(13.6, Math.max(0.4, +order.ldm.toFixed(1)));
+        const free = +(13.6 - occ).toFixed(1);
+        const z1Max = 6.8;
+        const z2Max = 6.8;
+        const isFrozen = order.tempReq <= -5;
+        const z1Occ = isFrozen ? Math.min(z1Max, occ) : 0;
+        const z2Occ = +(occ - z1Occ).toFixed(1);
+        const newTrailerUnit: TrailerUnit = {
+          id: trailerId,
+          tractorId: resolvedTractorPlate,
+          driver1: {
+            name: resolvedDriverName,
+            phone: '—',
+            remainingDailyDriveHours: 9.0,
+            remainingWeeklyDriveHours: 48.0,
+            nextRestRequiredInHours: 4.5,
+            tachoStatus: 'Disponibil',
+          },
+          isDoubleCrew: false,
+          trailerType: 'Frigo Bi-Temp (Schmitz Dual-Zone)',
+          vehicleCategory: 'Cap Tractor + Semiremorcă 13.6m',
+          status: 'Planificat',
+          corridorCode: `${formatCountryBadge(order.fromCountry)} → ${formatCountryBadge(order.toCountry)}`,
+          routeSummary: [order.fromCity, order.toCity],
+          currentLocation: {
+            city: order.warehouseLocation || order.fromCity || 'Oradea',
+            country: order.fromCountry || 'RO',
+            lat: 47.0722,
+            lng: 21.9217,
+            speedKmh: 0,
+            cargoTrackLastPing: 'Acum (Planificat)',
+          },
+          totalLdm: 13.6,
+          occupiedLdm: occ,
+          freeLdm: free,
+          softReservedLdm: 0,
+          zone1Temp: isFrozen ? order.tempReq : -18,
+          zone2Temp: isFrozen ? 4 : order.tempReq,
+          currentWeightTons: Math.min(22.0, +order.weightTons.toFixed(1)),
+          maxWeightTons: 22.0,
+          segments: [
+            {
+              id: `seg-trip-${Date.now().toString(36)}`,
+              fromCity: order.fromCity,
+              fromCountry: order.fromCountry,
+              toCity: order.toCity,
+              toCountry: order.toCountry,
+              distanceKm: Math.max(100, order.routeKm || 650),
+              etaStart: 'Planificat',
+              etaEnd: 'Conform rută',
+              occupiedLdm: occ,
+              totalLdm: 13.6,
+              zone1Temp: isFrozen ? order.tempReq : -18,
+              zone1OccupiedLdm: z1Occ,
+              zone1MaxLdm: z1Max,
+              zone2Temp: isFrozen ? 4 : order.tempReq,
+              zone2OccupiedLdm: z2Occ,
+              zone2MaxLdm: z2Max,
+              payloadTons: Math.min(22.0, +order.weightTons.toFixed(1)),
+              maxPayloadTons: 22.0,
+              loadingOrders: [
+                `${order.id} (${order.client}: ${order.fromCity} -> ${order.toCity}, ${order.ldm} LDM @ ${order.tempReq}°C)`,
+              ],
+              unloadingOrders: [],
+            },
+          ],
+          schedule7Days: WEEK_DAYS.map((wd, idx) => ({
+            dayIndex: idx,
+            dayLabel: wd.short,
+            activity: idx === (targetDayIndex ?? 0) ? `${order.fromCity} → ${order.toCity}` : 'Disponibil',
+            city: idx === (targetDayIndex ?? 0) ? order.fromCity : 'Oradea',
+            type: idx === (targetDayIndex ?? 0) ? 'load' : 'free',
+            freeLdmOnDay: idx === (targetDayIndex ?? 0) ? free : 13.6,
+          })),
+        };
+        return [...prev, newTrailerUnit];
+      }
+
+      return prev.map((t) => {
         if (t.id !== trailerId) return t;
+        // La creare Trip nou pe o remorcă existentă al cărei trip curent e deja plin, nu stricăm segmentele active curente
+        if (isCreatingNewTrip && order.ldm > t.freeLdm) {
+          return t;
+        }
         if (applied) return applied;
         const newOccupied = Math.min(
           t.totalLdm,
@@ -2067,8 +2176,8 @@ export function App() {
               : seg
           ),
         };
-      })
-    );
+      });
+    });
 
     setActiveLoads((prev) => {
       if (prev.some((l) => l.id === order.id)) return prev;
@@ -2155,6 +2264,9 @@ export function App() {
               ),
             zdtNow: roNow,
           });
+      const explicitTripNumber = isCreatingNewTrip
+        ? getNextAvailableTripNumber(prev)
+        : undefined;
       const newCard: HourlyPlanningCard = {
         id: `card-ord-${order.id}`,
         weekOffset: safeSlot.weekOffset,
@@ -2166,14 +2278,19 @@ export function App() {
         weightTons: order.weightTons,
         cargoSpec: `Grupaj: ${order.pallets} pal · ${order.tempZone}`,
         routeLabel: `${order.fromCity.split(',')[0].trim()} → ${order.toCity.split(',')[0].trim()}`,
-        kmDist: buildRoadDistanceWithDetourLabel(order.fromCity, order.toCity, 0),
+        kmDist: buildRoadDistanceWithDetourLabel(
+          order.fromCity,
+          order.toCity,
+          0,
+          order.pickupAddress,
+          order.deliveryAddress
+        ),
         tempCelsius: order.tempReq,
         trailerId,
-        driverName: targetTrailer ? targetTrailer.driver1.name : '—',
-        tractorPlate: targetTrailer
-          ? targetTrailer.tractorId.split(' (')[0]
-          : undefined,
-        colorTheme: 'green',
+        driverName: resolvedDriverName,
+        tractorPlate: resolvedTractorPlate,
+        ...(explicitTripNumber ? { tripNumber: explicitTripNumber } : {}),
+        colorTheme: isCreatingNewTrip ? 'blue' : 'green',
         revenueEur: order.revenueEur,
         linkedLoadId: order.id,
         pallets: order.pallets,
@@ -4358,6 +4475,9 @@ export function App() {
                 onDeleteTripDoc={handleDeleteTripDoc}
                 onUpdateActiveLoadSync={handleUpdateActiveLoadSync}
                 currentUserName={loggedUserName}
+                planningCards={planningCards}
+                fleetItems={fleetItems}
+                driversList={driversList}
               />
             )}
 
@@ -4636,6 +4756,10 @@ export function App() {
               )}
 
               <BnrCurrencyPanel compact defaultCollapsed />
+
+              {userRole !== 'SOFER' && (
+                <LdmReminderPanel variant="island" testId="mobile-ldm-reminder" />
+              )}
 
               {secondaryMobileTabs.map((item) => {
                 const Icon = item.icon;

@@ -1,4 +1,4 @@
-import type { CargoOrder, RouteSegment, TrailerUnit } from './mockData';
+import type { CargoOrder, CargoPalletType, RouteSegment, TrailerUnit } from './mockData';
 import {
   computeCostBreakdown,
   evaluateCorridorAlignment,
@@ -49,6 +49,76 @@ export type Verdict = 'ok' | 'tight' | 'blocked';
 
 export const TEMP_TOLERANCE_C = 2;
 export const TIGHT_FREE_LDM = 1.0;
+export const MAX_TRAILER_LDM = 13.6;
+
+export interface PalletLdmSpec {
+  type: CargoPalletType;
+  label: string;
+  shortLabel: string;
+  dimensions: string;
+  factor: number;
+  selectOptionLabel: string;
+}
+
+export const PALLET_LDM_SPECS: Record<CargoPalletType, PalletLdmSpec> = {
+  Europallet: {
+    type: 'Europallet',
+    label: 'Europalet',
+    shortLabel: 'Euro',
+    dimensions: '80×120 cm',
+    factor: 0.4,
+    selectOptionLabel: 'Europallet (×0.4)',
+  },
+  Blokpallet: {
+    type: 'Blokpallet',
+    label: 'Palet Block',
+    shortLabel: 'Block',
+    dimensions: '120×100 cm',
+    factor: 0.5,
+    selectOptionLabel: 'Blokpallet (×0.5)',
+  },
+  'CC TAG 6': {
+    type: 'CC TAG 6',
+    label: 'CC Flori',
+    shortLabel: 'CC Flori',
+    dimensions: 'Cărucior TAG 6',
+    factor: 0.312,
+    selectOptionLabel: 'CC TAG 6 (×0.312)',
+  },
+  Eenmalige: {
+    type: 'Eenmalige',
+    label: 'Eenmalige',
+    shortLabel: 'Eenmalig',
+    dimensions: '80×120 cm',
+    factor: 0.4,
+    selectOptionLabel: 'Eenmalige (×0.4)',
+  },
+};
+
+export const PALLET_LDM_FACTOR: Record<CargoPalletType, number> = {
+  Europallet: PALLET_LDM_SPECS.Europallet.factor,
+  Blokpallet: PALLET_LDM_SPECS.Blokpallet.factor,
+  'CC TAG 6': PALLET_LDM_SPECS['CC TAG 6'].factor,
+  Eenmalige: PALLET_LDM_SPECS.Eenmalige.factor,
+};
+
+export const PALLET_REMINDER_ITEMS: PalletLdmSpec[] = [
+  PALLET_LDM_SPECS.Europallet,
+  PALLET_LDM_SPECS.Blokpallet,
+  PALLET_LDM_SPECS['CC TAG 6'],
+];
+
+/** Calculează LDM din numărul de paleți/cărucioare și tipul de suport (opțional suprapozabil ÷2). */
+export function computeLdmFromPallets(
+  palletsCount: number,
+  palletType: CargoPalletType = 'Europallet',
+  stackable = false
+): number {
+  if (!Number.isFinite(palletsCount) || palletsCount <= 0) return 0;
+  const floorUnits = stackable ? Math.ceil(palletsCount / 2) : palletsCount;
+  const factor = PALLET_LDM_FACTOR[palletType] ?? 0.4;
+  return +((floorUnits * factor).toFixed(2));
+}
 
 export interface SegmentCheck {
   segmentId: string;

@@ -1,5 +1,60 @@
 # Jurnal de modificări (Antigravity ↔ Paperclip)
 
+### 2026-12-10 18:38 — Rezolvare geocodare, distanță & clasificare din adresa exactă (eliminare fallback fals Oradea)
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - Adăugat `inferGeoFromAddressClues` și extins catalogul european de hub-uri în `src/utils/smartLogisticsEngine.ts` și `src/utils/planningRouteSync.ts` (`lugasu de jos`, `zoetermeer`, `maasdijk`, `grantham`, `wisbech` ș.a.) plus detectare coduri poștale europene fără spațiu (ex. `2718RV` → Zoetermeer/Olanda, `NL`), UK/DE/BE/AT/PL și sufixe juridice (`B.V.`, `GmbH`, `Ltd`), eliminând fallback-ul automat spre Oradea (`RO` / `45 km`) pentru destinații necunoscute;
+  - Transmis `pickupAddress` / `deliveryAddress` ca fallback către `resolveCityGeo`, `findCityCoords`, `buildRoadDistanceWithDetourLabel` (`Planning7DaysView.tsx`, `OrdersAndTripsView.tsx`, `App.tsx`) și `resolveStopCountryCode` / `buildPlanningTripGroups` (`tripGrouping.ts`), plus auto-reparare pe cardurile deja salvate cu coordonate vechi de Oradea (`planningRouteSync.ts`);
+  - Actualizat `sharedOrderPdfParser.mjs` pentru formatele `2718RV, Zoetermeer` și `Tel. ..., Livrare -> Loodstraat ...`.
+- **Fișiere:** `src/utils/smartLogisticsEngine.ts`, `src/utils/planningRouteSync.ts`, `src/utils/tripGrouping.ts`, `src/components/Planning7DaysView.tsx`, `src/components/OrdersAndTripsView.tsx`, `src/App.tsx`, `sharedOrderPdfParser.mjs`
+- **Ramură / Commit:** `main` (local, în așteptare confirmare push)
+- **Build / Teste:** `npx tsc -b && npx vite build` PASS; test PDF `nrg_zoetermeer` + 5 PDF reale PASS; E2E `verify_geo_fallback_e2e.mjs` (`1.735 km`, `EXPORT`, pin Olanda), `verify_pdf_upload_modals.mjs`, `verify_ldm_reminder_e2e.mjs`, `verify_woop_orders_e2e.mjs`, `verify_warehouse_new_trip_e2e.mjs` — PASS (`0` erori)
+
+### 2026-12-10 18:28 — Adăugare câmp `Data descărcării` (`deliveryDeadline`) end-to-end (PDF → Planning & Comenzi)
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - Extins `sharedOrderPdfParser.mjs` pentru extragerea `deliveryDateTime` inclusiv pentru zile fără diacritice (`Sambata`, `Marti`), formule (`Data livrare`, `Data descarcare`, `Termin livrare`) sau dată plasată sub `Adresa descarcare:`, și adăugat chipul `Data descărcării` în `buildConfidenceFields`;
+  - Adăugat componenta reutilizabilă `DeliveryDateInput` (text liber + selector calendar nativ neutru) în `src/components/ExpiryCalendarField.tsx`;
+  - Conectat `deliveryDeadline` în `HourlyPlanningCard`, `ActiveLoadItem`, `App.tsx` (`pickOrderWoopExtras`, `handleCreateDirectTrip`) și afișat/editabil în **Cursă nouă** + **Detalii cursă** (`Planning7DaysView.tsx`) și **Cursă / Comandă nouă** + **Detalii comandă** (`OrdersAndTripsView.tsx`).
+- **Fișiere:** `sharedOrderPdfParser.mjs`, `src/components/ExpiryCalendarField.tsx`, `src/components/Planning7DaysView.tsx`, `src/components/OrdersAndTripsView.tsx`, `src/App.tsx`
+- **Ramură / Commit:** `main` (local, în așteptare confirmare push)
+- **Build / Teste:** `npx tsc -b && npx vite build` PASS; test PDF 5 comenzi reale + 2 scenarii `NRG` PASS; E2E Puppeteer `verify_pdf_upload_modals.mjs`, `verify_ldm_reminder_e2e.mjs`, `verify_woop_orders_e2e.mjs`, `verify_warehouse_new_trip_e2e.mjs` — PASS (`0` erori)
+
+### 2026-12-10 18:20 — Reminder & Calculator Rapid LDM pe tip marfă (`LdmReminderPanel` + `ldmEngine`)
+- **Autor:** Antigravity
+- **Ce s-a făcut:** Centralizate formulele LDM (`Europalet 80×120` `× 0.4`, `Palet Block 120×100` `× 0.5`, `CC Flori TAG 6` `× 0.312`, `Eenmalige` `× 0.4`) în `src/data/ldmEngine.ts` (`PALLET_LDM_SPECS`, `computeLdmFromPallets`) și creată componenta `src/components/LdmReminderPanel.tsx` (`variant="island"` cu mini-calculator rapid + toggle suprapozabil `÷2` în `HeaderDynamicIsland.tsx` și meniul mobil din `App.tsx`, respectiv `variant="inline"` în `Planning7DaysView.tsx` și `OrdersAndTripsView.tsx` + `<PalletTypeSelectOptions />` unificat).
+- **Fișiere:** `src/data/mockData.ts`, `src/data/ldmEngine.ts`, `src/components/LdmReminderPanel.tsx`, `src/components/HeaderDynamicIsland.tsx`, `src/App.tsx`, `src/components/Planning7DaysView.tsx`, `src/components/OrdersAndTripsView.tsx`
+- **Ramură / Commit:** `main` (local, în așteptare confirmare push)
+- **Build / Teste:** `npx tsc -b && npx vite build` PASS; E2E `verify_ldm_reminder_e2e.mjs`, `verify_pdf_upload_modals.mjs`, `verify_woop_orders_e2e.mjs`, `verify_warehouse_new_trip_e2e.mjs` — PASS (Dark/Light/Mobile `390px` `0` overflow, `0` erori)
+
+### 2026-12-10 18:13 — Corectare parser PDF (adresă descărcare, `kg/palet` și calcul LDM per tip palet)
+- **Autor:** Antigravity
+- **Ce s-a făcut:** Corectat `sharedOrderPdfParser.mjs` pentru a păstra adresa explicită de descărcare (ignorând orașul înfășurat de pe linia bancară `Cont IBAN ... sucursala\nOradea`), adăugat înmulțirea `kg/palet` cu numărul de paleți (ex: `8 paleti` × `600kg/palet` = `4.8 T`), plus calcul automat LDM după tipul de palet (`Europallet`/`Eenmalige` `×0.4`, `Blokpallet` `×0.5`, `CC TAG 6` `×0.312`) în parser, în modalul `Cursă nouă` (`Planning7DaysView`) și în formularul `Cursă / Comandă nouă` (`OrdersAndTripsView`).
+- **Fișiere:** `sharedOrderPdfParser.mjs`, `src/components/Planning7DaysView.tsx`, `src/components/OrdersAndTripsView.tsx`
+- **Ramură / Commit:** `main` (local, în așteptare confirmare push)
+- **Build / Teste:** `npx tsc -b && npx vite build` PASS; test Node 5 PDF-uri reale + 5 cazuri `SALAAM FOODS - NRG` / `600kg/palet` (`0` erori); E2E Puppeteer (`verify_pdf_upload_modals.mjs`, `verify_bnr_user_currencies_e2e.mjs`, `verify_woop_orders_e2e.mjs`, `verify_warehouse_new_trip_e2e.mjs`) PASS
+
+### 2026-12-10 18:05 — Creare Trip nou (`TRIP-XXXX`) direct la alocarea mărfii din depozit (`OrdersAndTripsView` + `App.tsx`)
+- **Autor:** Antigravity
+- **Ce s-a făcut:** (1) Adăugat comutatorul `Alocă pe Trip existent` / `+ Creează Trip nou (TRIP-XXXX)` în Wizard-ul de planificare din `src/components/OrdersAndTripsView.tsx`, plus buton direct `+ Trip nou` pe cardurile și rândurile din `Marfă în depozit` și `Nealocate` (cu comutare automată pe `Trip nou` dacă nicio remorcă activă nu are spațiu LDM liber); (2) în modul `Trip nou`, dispatcherul poate selecta orice semiremorcă liberă din Flota Reală (`13.6 LDM liberi`) sau o remorcă activă pentru un nou Trip separat, `Cap Tractor` și `Șofer alocat`; (3) extins `handleAssignOrderToTrailer` în `src/App.tsx` să asigneze un `tripNumber` nou (`getNextAvailableTripNumber`), tractor/șofer ales și să înregistreze automat remorca nou activată în `trailers`, `activeLoads` și `planningCards` (inclusiv invarianți LDM/Bi-Temp valizi).
+- **Fișiere:** `src/App.tsx`, `src/components/OrdersAndTripsView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, necomis; bazat pe `5e1e487`)
+- **Build / Teste:** `npx tsc -b && npx vite build`, `verify_warehouse_new_trip_e2e.mjs`, `verify_woop_orders_e2e.mjs`, `audit-gatekeeper`.
+
+### 2026-12-10 17:56 — Deblocare scroll pagină în vizualizarea dedicată „Cursă / Comandă nouă” (`OrdersAndTripsView.tsx`)
+- **Autor:** Antigravity
+- **Ce s-a făcut:** Scoasă starea `showNewOrderModal` (care randează formularul dedicat inline în pagină `[data-testid="new-order-dedicated-tab"]`, nu într-un modal overlay) din `hasOverlayModal` în `src/components/OrdersAndTripsView.tsx`, eliminând blocarea `body.modal-scroll-locked` / `document.body.style.overflow = 'hidden'` ce împiedica derularea paginii până la `Tarif Net Agreat (EUR)` și butonul de salvare, păstrând totodată închiderea rapidă prin `Escape` și blocarea scroll-ului strict pentru ferestrele modale overlay (`viewingOrder`, `printableDoc`, `showBulkEditOrders`, `showBulkDeleteOrders`, `showImportOrdersModal`).
+- **Fișiere:** `src/components/OrdersAndTripsView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, necomis; bazat pe `5e1e487`)
+- **Build / Teste:** `npx tsc -b && npx vite build`, `verify_woop_orders_e2e.mjs`, `audit-gatekeeper`.
+
+### 2026-12-09 21:14 — Bară de căutare valută BNR + protejare persistență la Refresh (`BnrCurrencyPanel`)
+- **Autor:** Antigravity
+- **Ce s-a făcut:** (1) Eliminat butonul ambiguu de reset cu iconiță circulară (`RotateCcw`) de lângă `Refresh` (`RefreshCw`) din antetul panoului `Curs Valutar Oficial BNR` (unde apăsarea pe săgeata circulară din colț reseta involuntar valutele adăugate înapoi la cele 5 standard), mutând acțiunea ca text clar `Resetează standard` în footer; (2) înlocuit `<select>`-ul static cu o **bară de căutare valută BNR** (`Caută valută BNR...` fără exemple în placeholder, căutare după cod sau nume fără diacritice, dropdown cu steaguri SVG + curs curent + `+` și `Enter`/`Escape`); (3) actualizat `handleAddCurrency`/`handleRemoveCurrency` pe lista completă `userCurrencies`, adăugat `keepalive: true` în `apiSaveUserBnrCurrencies` și `await flushPostgresWrites()` pe rutele `authServer.mjs`.
+- **Fișiere:** `src/components/BnrCurrencyPanel.tsx`, `src/data/authClient.ts`, `authServer.mjs`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, necomis; bazat pe `5e1e487`)
+- **Build / Teste:** `node --check authServer.mjs server.mjs tmsServer.mjs dbPostgres.mjs`, `npx tsc -b && npx vite build`, `verify_bnr_user_currencies_e2e.mjs`, `audit-gatekeeper`.
+
 ### 2026-12-09 15:43 — Strat de persistență PostgreSQL pentru Railway (`dbPostgres.mjs`) + Restore Backup JSON 1-Click
 - **Autor:** Antigravity
 - **Ce s-a făcut:** Adăugat driverul oficial `pg` și modulul dedicat `dbPostgres.mjs` (activat automat când `DATABASE_URL` este prezent în Railway), cu migrare automată JSON → PostgreSQL la pornire, tabele normalizate (`app_tenants`, `app_workspaces`, `app_clients`, `app_users`, `app_kv_state`), sincronizare write-through serializată în `authServer.mjs`, `tmsServer.mjs`, `server.mjs` și `clientVerificationEngine.mjs`, plus fallback transparent `.data/` când `DATABASE_URL` lipsește sau în testele E2E (`pw_*` / `DISABLE_POSTGRES=1`). Adăugat endpoint-ul ADMIN `POST /api/tms/workspace/restore-backup` și indicatorul live `dbMode` în `/api/health` + panoul din `Flotă → Integrări API` (`PostgreSQL Conectat` / `JSON Local` + buton `Import / Restore Backup (.json)`).

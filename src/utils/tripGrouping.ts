@@ -7,6 +7,7 @@ import {
   resolveCityGeo,
   type TripLifecycleKind,
 } from './planningRouteSync';
+import { inferGeoFromAddressClues } from './smartLogisticsEngine';
 import { getPlanningWeekMeta, getRomaniaZonedNow } from './romaniaTime';
 
 export type TripDirectionType = 'IMPORT' | 'EXPORT' | 'NATIONAL' | 'INTERMEDIARA';
@@ -225,25 +226,24 @@ const CITY_TO_COUNTRY_CODE: Record<string, string> = {
 /**
  * Rezolvă codul țării (ex. 'RO', 'DE', 'AT') dintr-un nume de oraș / adresă.
  */
-export function resolveStopCountryCode(stopText = ''): string {
-  const explicitMatch = stopText.match(/\(([A-Z]{2})\)/i);
+export function resolveStopCountryCode(
+  stopText = '',
+  fallbackAddressText = ''
+): string {
+  const combined = [stopText, fallbackAddressText].filter(Boolean).join(' ');
+  const explicitMatch = combined.match(/\(([A-Z]{2})\)/i);
   if (explicitMatch) {
     return explicitMatch[1].toUpperCase();
   }
-  const clean = normalizeKey(stopText.replace(/\([^)]*\)/g, ''));
+  const clean = normalizeKey(combined.replace(/\([^)]*\)/g, ''));
   if (!clean) return 'EU';
   if (CITY_TO_COUNTRY_CODE[clean]) return CITY_TO_COUNTRY_CODE[clean];
   for (const [cityKey, cc] of Object.entries(CITY_TO_COUNTRY_CODE)) {
     if (clean.includes(cityKey)) return cc;
   }
-  if (
-    clean.includes('romania') ||
-    clean.endsWith(' ro') ||
-    clean.startsWith('ro ')
-  ) {
-    return 'RO';
-  }
-  const geo = resolveCityGeo(stopText);
+  const clue = inferGeoFromAddressClues(combined);
+  if (clue && clue.country !== 'EU') return clue.country.toUpperCase();
+  const geo = resolveCityGeo(stopText, fallbackAddressText);
   if (geo.country && geo.country !== 'EU') return geo.country.toUpperCase();
   return 'EU';
 }
@@ -253,7 +253,7 @@ export function resolveStopCountryCode(stopText = ''): string {
  */
 export function detectTripDirectionFromStops(stops: string[]): TripDirectionType {
   if (stops.length < 2) return 'EXPORT';
-  const codes = stops.map(resolveStopCountryCode);
+  const codes = stops.map((s) => resolveStopCountryCode(s));
   const firstCode = codes[0];
   const lastCode = codes[codes.length - 1];
   const allRo = codes.every((c) => c === 'RO');
@@ -503,9 +503,27 @@ export function buildPlanningTripGroups(
       ? `${driver1Name} + ${driver2Name}`
       : driver1Name;
 
+    const firstCardStops = splitRouteStops(orderedCards[0]?.routeLabel || '');
+    const lastCardObj = orderedCards[orderedCards.length - 1];
+    const lastCardStops = splitRouteStops(lastCardObj?.routeLabel || '');
+    const stopsForDirection =
+      fullStops.length >= 2
+        ? [
+            [fullStops[0], orderedCards[0]?.pickupAddress].filter(Boolean).join(' '),
+            ...fullStops.slice(1, -1),
+            [fullStops[fullStops.length - 1], lastCardObj?.deliveryAddress]
+              .filter(Boolean)
+              .join(' '),
+          ]
+        : [
+            [firstCardStops[0] || firstStop, orderedCards[0]?.pickupAddress].filter(Boolean).join(' '),
+            [lastCardStops[lastCardStops.length - 1] || lastStop, lastCardObj?.deliveryAddress]
+              .filter(Boolean)
+              .join(' '),
+          ];
     const explicitTripType = orderedCards.find((c) => c.tripType)?.tripType;
     const tripType =
-      explicitTripType || detectTripDirectionFromStops(fullStops);
+      explicitTripType || detectTripDirectionFromStops(stopsForDirection);
 
     const temps = orderedCards.map((c) => Number(c.tempCelsius ?? 4));
     const minTempCelsius = Math.min(...temps);

@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import {
+  flushPostgresWrites,
   syncAuthStoreToPg,
   syncHmacSecretToPg,
 } from './dbPostgres.mjs'
@@ -591,6 +592,7 @@ export function handleAuthApiRequest(req, res, authDbPath) {
         freshUser.lastLoginAt = new Date().toISOString()
         const token = createSessionToken(freshStore, freshUser.id, remember)
         saveAuthStore(authDbPath, freshStore)
+        await flushPostgresWrites()
 
         sendJson(res, 200, {
           ok: true,
@@ -790,6 +792,7 @@ export function handleAuthApiRequest(req, res, authDbPath) {
 
         const sessionToken = createSessionToken(freshStore, freshUser.id, remember)
         saveAuthStore(authDbPath, freshStore)
+        await flushPostgresWrites()
         resetAuthRateLimit(rateKey)
 
         sendJson(res, 200, {
@@ -841,6 +844,7 @@ export function handleAuthApiRequest(req, res, authDbPath) {
         }
         freshUser.bnrCurrencies = nextBnr
         saveAuthStore(authDbPath, freshStore)
+        await flushPostgresWrites()
         sendJson(res, 200, { ok: true, user: toPublicUser(freshUser) })
       } catch (err) {
         const code =
@@ -982,6 +986,7 @@ export function handleAuthApiRequest(req, res, authDbPath) {
 
         freshStore.users.unshift(newUser)
         saveAuthStore(authDbPath, freshStore)
+        await flushPostgresWrites()
 
         sendJson(res, 200, {
           ok: true,
@@ -1148,6 +1153,7 @@ export function handleAuthApiRequest(req, res, authDbPath) {
         }
 
         saveAuthStore(authDbPath, freshStore)
+        await flushPostgresWrites()
         sendJson(res, 200, {
           ok: true,
           user: toAdminUser(user),
@@ -1214,6 +1220,7 @@ export function handleAuthApiRequest(req, res, authDbPath) {
           }
         }
         saveAuthStore(authDbPath, freshStore)
+        await flushPostgresWrites()
 
         sendJson(res, 200, {
           ok: true,
