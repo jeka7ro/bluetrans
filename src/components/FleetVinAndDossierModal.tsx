@@ -2143,7 +2143,7 @@ export const VehicleStudioRender: React.FC<{
       <div className="relative z-10 flex flex-nowrap items-center justify-between gap-1.5 mb-1.5 min-w-0">
         <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
           <span
-            className="px-2.5 py-0.5 rounded-full border border-white/15 text-[10px] font-black tracking-wide font-mono whitespace-nowrap"
+            className="px-2.5 py-0.5 rounded-full border border-white/15 text-[10px] font-black tracking-wide whitespace-nowrap"
             style={{
               backgroundColor: 'rgba(24, 24, 26, 0.90)',
               color: '#e5e5ea',
@@ -2839,7 +2839,7 @@ export const VinLookupWidget: React.FC<{
               }}
               maxLength={17}
               placeholder="Introdu serie VIN (17 caractere)..."
-              className="w-full tahoe-card-inner rounded-full pl-10 pr-4 py-2 text-xs sm:text-sm font-mono font-extrabold text-white border border-[#0A84FF]/40 focus:outline-none focus:border-[#64D2FF] uppercase tracking-wider"
+              className="w-full tahoe-card-inner rounded-full pl-10 pr-4 py-2 text-xs sm:text-sm font-extrabold text-white border border-[#0A84FF]/40 focus:outline-none focus:border-[#64D2FF] uppercase tracking-wider"
             />
           </div>
           {matchedEntry && (
@@ -3609,7 +3609,7 @@ export const VehicleDossierModal: React.FC<{
                     <CheckCircle2 className="w-3.5 h-3.5 text-[#30D158] shrink-0" />
                     <span>
                       VIN:{' '}
-                      <strong className="font-mono text-[#0A84FF]">
+                      <strong className="text-[#0A84FF]">
                         {draftVinPair.tractorVin}
                       </strong>
                     </span>
@@ -3740,7 +3740,7 @@ export const VehicleDossierModal: React.FC<{
                           ? 'Serie Șasiu (VIN Autoutilitară)'
                           : 'Serie Șasiu (VIN Cap Tractor)'}
                     </div>
-                    <div className="font-mono font-black text-[#64D2FF] text-xs mt-0.5">
+                    <div className="font-black text-[#64D2FF] text-xs mt-0.5">
                       {draftVinPair.tractorVin}
                     </div>
                   </div>
@@ -3891,7 +3891,7 @@ export const VehicleDossierModal: React.FC<{
                     <CheckCircle2 className="w-3.5 h-3.5 text-[#30D158] shrink-0" />
                     <span>
                       VIN:{' '}
-                      <strong className="font-mono text-[#0A84FF]">
+                      <strong className="text-[#0A84FF]">
                         {draftVinPair.trailerVin}
                       </strong>
                     </span>
@@ -4018,7 +4018,7 @@ export const VehicleDossierModal: React.FC<{
                     <div className="text-[10px] text-white/50 uppercase font-bold">
                       Serie Șasiu (VIN Semiremorcă)
                     </div>
-                    <div className="font-mono font-black text-[#64D2FF] text-xs mt-0.5">
+                    <div className="font-black text-[#64D2FF] text-xs mt-0.5">
                       {draftVinPair.trailerVin}
                     </div>
                   </div>
@@ -4449,7 +4449,7 @@ export const VehicleDossierModal: React.FC<{
                       tractorModel: nextDecoded.modelName,
                     });
                   }}
-                  className="w-full tahoe-card-inner rounded-full px-4 py-2 text-[#64D2FF] font-mono font-extrabold border border-white/15 uppercase"
+                  className="w-full tahoe-card-inner rounded-full px-4 py-2 text-[#64D2FF] font-extrabold border border-white/15 uppercase"
                 />
               </div>
               {!isExpressSingle && (
@@ -4483,7 +4483,7 @@ export const VehicleDossierModal: React.FC<{
                         trailerModel: nextDecoded.modelName,
                       });
                     }}
-                    className="w-full tahoe-card-inner rounded-full px-4 py-2 text-[#64D2FF] font-mono font-extrabold border border-white/15 uppercase"
+                    className="w-full tahoe-card-inner rounded-full px-4 py-2 text-[#64D2FF] font-extrabold border border-white/15 uppercase"
                   />
                 </div>
               )}
@@ -7726,7 +7726,7 @@ export const MasinileMeleFleetBoard: React.FC<{
                         #{fleetStartIdx + idx + 1}
                       </span>
                       <EuroRoPlate plate={item.plate} size="lg" />
-                      <span className="px-2.5 py-0.5 rounded-full bg-white/8 border border-white/15 text-[10px] font-mono text-white/75">
+                      <span className="px-2.5 py-0.5 rounded-full bg-white/8 border border-white/15 text-[10px] text-white/75">
                         VIN: {item.vin}
                       </span>
                       {itemPlateAliases.length > 0 && (

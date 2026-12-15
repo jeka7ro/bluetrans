@@ -32,6 +32,41 @@ import {
   syncTenantsToPg,
   syncWorkspaceToPg,
 } from './dbPostgres.mjs'
+import {
+  addDaysIso,
+  allocateNextFinanceNumber,
+  buildPoliteFinanceEmailHtml,
+  buildPublicClientPortalPayload,
+  buildReceivablesSnapshot,
+  buildServerRoEFacturaXml,
+  computeInvoiceLedgerView,
+  dispatchFinanceEmail,
+  extractPureIban,
+  findMatchingClientForNameOrVat,
+  generateSecurePortalToken,
+  getOrCreateClientPortalLinkRecord,
+  isValidEmailAddress,
+  normalizeFinanceWorkspaceState,
+  normalizeInvoiceLines,
+  normalizeIsoDate,
+  resolveClientVatRegime,
+  round2,
+  runAutomatedRemindersForWorkspace,
+  sanitizeEmailHeader,
+  scanTenantFinanceAlerts,
+  todayIsoBucharest,
+} from './financeEngine.mjs'
+import {
+  buildBankReconciliationAndBalances,
+  buildMonthEndClosingChecklist,
+  buildSagaAccountingXml,
+  buildSepaPain001Xml,
+  buildVatAndCashFlowRadar,
+  detectMissingBankDocuments,
+  ensureExtendedFinanceWorkspace,
+  parseBankStatementContent,
+  parseExternalInvoiceContent,
+} from './financeBankAndExternalEngine.mjs'
 
 const ALLOWED_POD_EXTS = new Set(['.pdf', '.jpg', '.jpeg', '.png', '.webp'])
 const MAX_POD_BYTES = 12 * 1024 * 1024
@@ -289,9 +324,47 @@ async function fetchEuropeWeatherCached(dataDir, lats, lngs) {
   return serverWeatherInFlight
 }
 
+let financeReminderCronTimer = null
+
 export function initTmsBackgroundServices(rootDir) {
   const dataDir = resolveTmsDataDir(rootDir)
   ensureOnrcSyncInBackground(dataDir)
+  const isTestEnv =
+    process.env.DISABLE_POSTGRES === '1' ||
+    /(?:^|[/\\])(pw[_-]|pw_|\.w1-verify)/i.test(String(process.env.TMS_DATA_DIR || ''))
+  if (!isTestEnv && !financeReminderCronTimer) {
+    financeReminderCronTimer = setInterval(async () => {
+      try {
+        const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+        const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+        const tenants = loadTenants(dataDir)
+        for (const t of tenants) {
+          const ws = loadWorkspace(dataDir, t.id)
+          if (!ws.financeReminderConfig?.enabled && !ws.financeReminderConfig?.ownerDigestEnabled) {
+            continue
+          }
+          const res = await runAutomatedRemindersForWorkspace(ws, {
+            bnrRateEur,
+            baseUrl: process.env.APP_URL || '',
+          })
+          if (res.sent > 0) {
+            ws.rev = Number(ws.rev || 0) + 1
+            saveWorkspace(dataDir, ws)
+            broadcastTenantUpdate(t.id, {
+              type: 'finance-reminders-sent',
+              rev: ws.rev,
+              sent: res.sent,
+            })
+          }
+        }
+      } catch (err) {
+        console.warn('[FinanceCron] Reminder cycle error:', err instanceof Error ? err.message : String(err))
+      }
+    }, 30 * 60 * 1000)
+    if (typeof financeReminderCronTimer.unref === 'function') {
+      financeReminderCronTimer.unref()
+    }
+  }
 }
 
 export function closeAllTmsSseClients() {
@@ -760,6 +833,28 @@ function createEmptyWorkspace(tenantId) {
     offerLinks: [],
     exchangeMatches: [],
     outbox: [],
+    financePayments: [],
+    clientPortalLinks: [],
+    financeEmailLogs: [],
+    financeReminderLogs: [],
+    financeReminderConfig: {
+      enabled: false,
+      remindBeforeDays: 2,
+      overdueDaysCsv: '3,7,15,30',
+      ccAccountant: false,
+      accountantEmail: '',
+      customFooter: '',
+      ownerDigestEnabled: false,
+      ownerDigestEmail: '',
+      lastCronRunAt: '',
+    },
+    financeSeq: {
+      seriesPrefix: 'BTS',
+      invoiceNextNum: 4421,
+      proformaNextNum: 101,
+      stornoNextNum: 1,
+      reinvoiceNextNum: 1,
+    },
     clientVerifications: {},
     lastCargoTrackSyncAt: '',
     lastExchangeScanAt: '',
@@ -774,6 +869,7 @@ function createEmptyWorkspace(tenantId) {
       smartBillToken: '',
       smartBillSeries: 'BTS',
       resendApiKey: '',
+      brevoApiKey: '',
       senderEmail: 'dispecerat@bluetrans.ro',
       whatsappToken: '',
       whatsappPhoneId: '',
@@ -877,6 +973,7 @@ function loadWorkspace(dataDir, tenantId) {
     },
   }
   const upgraded = upgradeLegacyPlaceholderClients(loaded)
+  normalizeFinanceWorkspaceState(upgraded)
   if (upgraded !== loaded) {
     saveWorkspace(dataDir, upgraded)
   }
@@ -931,9 +1028,13 @@ function buildPublicIntegrationStatus(ws, dataDir = activeTmsDataDir) {
       maskedToken: maskSecret(s.smartBillToken || process.env.SMARTBILL_API_TOKEN || ''),
     },
     notificari: {
-      emailConfigured: Boolean(s.resendApiKey || envResend),
+      emailConfigured: Boolean(
+        s.resendApiKey || envResend || s.brevoApiKey || process.env.BREVO_API_KEY
+      ),
       senderEmail: s.senderEmail || 'dispecerat@bluetrans.ro',
       maskedResend: maskSecret(s.resendApiKey || process.env.RESEND_API_KEY || ''),
+      brevoConfigured: Boolean(s.brevoApiKey || process.env.BREVO_API_KEY),
+      maskedBrevo: maskSecret(s.brevoApiKey || process.env.BREVO_API_KEY || ''),
       whatsappConfigured: Boolean(s.whatsappToken || envWhatsapp),
       whatsappPhoneId: s.whatsappPhoneId || '',
       outboxCount: Array.isArray(ws.outbox) ? ws.outbox.length : 0,
@@ -1355,6 +1456,13 @@ function toClientWorkspacePayload(ws, userRole = 'ADMIN', driverTrailerId = '') 
       exchangeMatches: [],
       outbox: [],
       auditLog: [],
+      financePayments: [],
+      clientPortalLinks: [],
+      financeEmailLogs: [],
+      financeReminderLogs: [],
+      financeReminderConfig: null,
+      financeSeq: null,
+      financeAlerts: null,
       fleetItems: scopedFleetItems,
       driversDocs: scopedDriversDocs,
       fleetTechMap: scopedFleetTech,
@@ -1374,9 +1482,17 @@ function toClientWorkspacePayload(ws, userRole = 'ADMIN', driverTrailerId = '') 
       integrationStatus: buildPublicIntegrationStatus(ws),
     }
   }
+  const safeBnrRateEur = Number(serverBnrCache?.payload?.rates?.EUR?.rate || 5.0)
   return {
     ...rest,
     driverExpenses: Array.isArray(rest.driverExpenses) ? rest.driverExpenses : [],
+    financePayments: Array.isArray(rest.financePayments) ? rest.financePayments : [],
+    clientPortalLinks: Array.isArray(rest.clientPortalLinks) ? rest.clientPortalLinks : [],
+    financeEmailLogs: Array.isArray(rest.financeEmailLogs) ? rest.financeEmailLogs : [],
+    financeReminderLogs: Array.isArray(rest.financeReminderLogs) ? rest.financeReminderLogs : [],
+    financeReminderConfig: rest.financeReminderConfig || null,
+    financeSeq: rest.financeSeq || null,
+    financeAlerts: scanTenantFinanceAlerts(ws, safeBnrRateEur),
     integrationStatus: buildPublicIntegrationStatus(ws),
   }
 }
@@ -1510,11 +1626,21 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
   const [reqPath, rawQuery = ''] = rawUrl.split('?')
 
   const isPublicOfferApi = reqPath.startsWith('/api/public/offer')
+  const isPublicClientPortalApi = reqPath.startsWith('/api/public/client-portal')
+  const isPublicAccountantPortalApi = reqPath.startsWith('/api/public/accountant-portal')
   const isPublicDriverApi = reqPath.startsWith('/api/public/driver-')
   const isPublicWeatherApi = reqPath === '/api/public/weather-europe'
   const isPublicBnrApi = reqPath === '/api/public/bnr-rates'
   const isTmsApi = reqPath.startsWith('/api/tms/')
-  if (!isPublicOfferApi && !isPublicDriverApi && !isPublicWeatherApi && !isPublicBnrApi && !isTmsApi) {
+  if (
+    !isPublicOfferApi &&
+    !isPublicClientPortalApi &&
+    !isPublicAccountantPortalApi &&
+    !isPublicDriverApi &&
+    !isPublicWeatherApi &&
+    !isPublicBnrApi &&
+    !isTmsApi
+  ) {
     return false
   }
 
@@ -1696,6 +1822,256 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
         })
       }
     })()
+    return true
+  }
+
+  // =========================================================================
+  // A1. PUBLIC SELF-SERVICE CLIENT FINANCIAL PORTAL (`/api/public/client-portal*`)
+  // =========================================================================
+  if (isPublicClientPortalApi) {
+    const clientIp = getClientIp(req)
+    const token = String(queryParams.get('token') || '').trim()
+    const portalRateKey = `${clientIp}::__client_portal__`
+    const curPortalLimit = driverPinRateMap.get(portalRateKey)
+    if (curPortalLimit && Date.now() < curPortalLimit.resetAt && curPortalLimit.count >= 20) {
+      sendJson(res, 429, {
+        ok: false,
+        error: 'Prea multe încercări de accesare portal client. Încearcă din nou în câteva minute.',
+      })
+      return true
+    }
+
+    const findPortalTarget = (tok) => {
+      if (!/^[a-f0-9]{32,96}$/i.test(tok)) return null
+      const tenants = loadTenants(dataDir)
+      for (const t of tenants) {
+        const ws = loadWorkspace(dataDir, t.id)
+        const link = (ws.clientPortalLinks || []).find((l) => l && l.token === tok)
+        if (link) return { tenant: t, ws, link }
+      }
+      return null
+    }
+
+    if (req.method === 'GET' && reqPath === '/api/public/client-portal') {
+      void (async () => {
+        try {
+          const found = findPortalTarget(token)
+          if (!found) {
+            recordDriverPinFailure(clientIp, '__client_portal__')
+            sendJson(res, 404, {
+              ok: false,
+              error: 'Linkul către portalul de facturi este invalid sau a expirat.',
+            })
+            return
+          }
+          const { ws, link } = found
+          if (link.isEnabled === false) {
+            sendJson(res, 403, {
+              ok: false,
+              error: 'Accesul acestui portal client a fost dezactivat de furnizor.',
+            })
+            return
+          }
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          link.accessCount = Number(link.accessCount || 0) + 1
+          link.lastAccessedAt = new Date().toISOString()
+          saveWorkspace(dataDir, ws)
+
+          const portal = await buildPublicClientPortalPayload(ws, link, bnrRateEur)
+          sendJson(res, 200, { ok: true, portal })
+        } catch (err) {
+          sendJson(res, 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Eroare încărcare portal client.',
+          })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'GET' && reqPath === '/api/public/client-portal/xml') {
+      void (async () => {
+        try {
+          const invoiceNo = String(queryParams.get('invoiceNo') || '').trim()
+          const found = findPortalTarget(token)
+          if (!found || found.link.isEnabled === false || found.link.allowXmlDownload === false) {
+            sendJson(res, 403, {
+              ok: false,
+              error: 'Descărcarea fișierului XML e-Factura nu este permisă pe acest link.',
+            })
+            return
+          }
+          const { ws, link } = found
+          const portal = await buildPublicClientPortalPayload(ws, link, 5.0)
+          const invMatch = portal.invoices.find((i) => i.invoiceNo === invoiceNo)
+          if (!invMatch) {
+            sendJson(res, 404, { ok: false, error: 'Factura solicitată nu a fost găsită pentru acest client.' })
+            return
+          }
+          const fullInv = computeInvoiceLedgerView(
+            (ws.invoices || []).find((x) => x.invoiceNo === invoiceNo) || invMatch,
+            0,
+            ws,
+            5.0
+          )
+          const xmlStr = buildServerRoEFacturaXml(fullInv, ws)
+          const safeFile = `eFactura_${sanitizeSafeFileName(invoiceNo) || 'fact'}.xml`
+          res.statusCode = 200
+          res.setHeader('Content-Type', 'application/xml; charset=utf-8')
+          res.setHeader('Content-Disposition', `attachment; filename="${safeFile}"`)
+          res.setHeader('X-Content-Type-Options', 'nosniff')
+          res.setHeader('Cache-Control', 'no-store')
+          res.end(xmlStr)
+        } catch (err) {
+          sendJson(res, 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Eroare generare XML e-Factura.',
+          })
+        }
+      })()
+      return true
+    }
+
+    sendJson(res, 404, { ok: false, error: 'Rută portal client inexistentă.' })
+    return true
+  }
+
+  // =========================================================================
+  // A1B. PUBLIC READ-ONLY ACCOUNTANT PORTAL (`/portal-contabil/:token`)
+  // =========================================================================
+  if (isPublicAccountantPortalApi) {
+    const clientIp = getClientIp(req)
+    const token = String(queryParams.get('token') || '').trim()
+    const acctRateKey = `${clientIp}::__acct_portal__`
+    const curAcctLimit = driverPinRateMap.get(acctRateKey)
+    if (curAcctLimit && Date.now() < curAcctLimit.resetAt && curAcctLimit.count >= 25) {
+      sendJson(res, 429, { ok: false, error: 'Prea multe cereri. Încearcă mai târziu.' })
+      return true
+    }
+
+    const findAcctTarget = (tok) => {
+      if (!/^[a-f0-9]{32,96}$/i.test(tok)) return null
+      const tenants = loadTenants(dataDir)
+      for (const t of tenants) {
+        const ws = loadWorkspace(dataDir, t.id)
+        ensureExtendedFinanceWorkspace(ws)
+        const link = (ws.accountantPortalLinks || []).find((l) => l && l.token === tok)
+        if (link) return { tenant: t, ws, link }
+      }
+      return null
+    }
+
+    if (req.method === 'GET' && reqPath === '/api/public/accountant-portal') {
+      void (async () => {
+        try {
+          const found = findAcctTarget(token)
+          if (!found) {
+            recordDriverPinFailure(clientIp, '__acct_portal__')
+            sendJson(res, 404, { ok: false, error: 'Link portal contabil invalid sau expirat.' })
+            return
+          }
+          const { tenant, ws, link } = found
+          if (link.isEnabled === false) {
+            sendJson(res, 403, { ok: false, error: 'Accesul portalului contabil a fost dezactivat.' })
+            return
+          }
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          link.accessCount = Number(link.accessCount || 0) + 1
+          link.lastAccessedAt = new Date().toISOString()
+          saveWorkspace(dataDir, ws)
+
+          const snap = buildReceivablesSnapshot(ws, bnrRateEur)
+          const bankInfo = buildBankReconciliationAndBalances(ws, bnrRateEur)
+          const monthEnd = buildMonthEndClosingChecklist(ws, snap.enrichedInvoices || [], bnrRateEur)
+          const radar = buildVatAndCashFlowRadar(ws, snap.enrichedInvoices || [], bnrRateEur)
+
+          sendJson(res, 200, {
+            ok: true,
+            portal: {
+              tenantName: tenant.name || 'BLUE TRANS SPEDITION SRL',
+              supplier: {
+                companyName: ws.legalProfile?.companyName || 'BLUE TRANS SPEDITION SRL',
+                companyCif: ws.legalProfile?.companyCif || 'RO31894510',
+                companyRegCom: ws.legalProfile?.regCom || 'J05/1142/2018',
+                companyAddress: ws.legalProfile?.address || 'Oradea, Jud. Bihor',
+              },
+              label: link.label || 'Contabilitate',
+              bnrRateEur,
+              emittedInvoices: (snap.enrichedInvoices || []).map((inv) => ({
+                invoiceNo: inv.invoiceNo,
+                docType: inv.docType,
+                client: inv.client,
+                clientVat: inv.clientVat,
+                issueDate: inv.issueDate,
+                dueDate: inv.dueDate,
+                currency: inv.currency,
+                netAmount: inv.revenueEur,
+                vatPct: inv.vatPct,
+                vatAmount: inv.vatAmount,
+                grossTotal: inv.grossTotal,
+                grossTotalRon: inv.grossTotalRon,
+                paymentState: inv.paymentState,
+                spvStatus: inv.spvStatus,
+                spvIndex: inv.spvIndex,
+              })),
+              externalInvoices: (ws.externalInvoices || []).map((e) => ({
+                id: e.id,
+                invoiceNumber: e.invoiceNumber,
+                supplierName: e.supplierName,
+                supplierCUI: e.supplierCUI,
+                issueDate: e.issueDate,
+                dueDate: e.dueDate,
+                currency: e.currency,
+                netAmount: e.netAmount,
+                vatAmount: e.vatAmount,
+                total: e.total,
+                isPaid: Boolean(e.isPaid),
+                source: e.source,
+                category: e.category,
+              })),
+              bankStatements: ws.bankStatements || [],
+              bankBalancesStrip: bankInfo.balancesStrip,
+              vatRadar: radar.vatRadar,
+              monthEndClosing: monthEnd,
+            },
+          })
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare portal contabil.' })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'GET' && reqPath === '/api/public/accountant-portal/saga-xml') {
+      void (async () => {
+        try {
+          const monthKey = String(queryParams.get('month') || '').trim()
+          const found = findAcctTarget(token)
+          if (!found || found.link.isEnabled === false) {
+            sendJson(res, 403, { ok: false, error: 'Acces neautorizat.' })
+            return
+          }
+          const { ws } = found
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          const snap = buildReceivablesSnapshot(ws, bnrRateEur)
+          const xml = buildSagaAccountingXml(ws, snap.enrichedInvoices || [], bnrRateEur, monthKey)
+          res.writeHead(200, {
+            'Content-Type': 'application/xml; charset=utf-8',
+            'Content-Disposition': `attachment; filename="SAGA_${monthKey || 'TOATE'}.xml"`,
+            'X-Content-Type-Options': 'nosniff',
+          })
+          res.end(xml)
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare export SAGA.' })
+        }
+      })()
+      return true
+    }
+
+    sendJson(res, 404, { ok: false, error: 'Rută portal contabil invalidă.' })
     return true
   }
 
@@ -2280,6 +2656,12 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
         ws.uitCodes = {}
         ws.exchangeMatches = []
         ws.outbox = []
+        ws.financePayments = []
+        ws.financeEmailLogs = []
+        ws.financeReminderLogs = []
+        if (!keepClients) {
+          ws.clientPortalLinks = []
+        }
         ws.driverMessages = {}
         ws.driverCheckins = {}
         ws.driverExpenses = []
@@ -3330,6 +3712,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           'smartBillToken',
           'smartBillSeries',
           'resendApiKey',
+          'brevoApiKey',
           'senderEmail',
           'whatsappToken',
           'whatsappPhoneId',
@@ -3743,6 +4126,1852 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
         })
       }
     })()
+    return true
+  }
+
+  // 11B. FINANCIAR ALL-IN-ONE (Faza 1: Facturi, Încasări, Restanțe, Remindere, Email, Portal Client)
+  if (reqPath.startsWith('/api/tms/finance/')) {
+    if (session.user.role === 'SOFER') {
+      sendJson(res, 403, { ok: false, error: 'Acces restricționat la modulul financiar.' })
+      return true
+    }
+
+    const resolveSafeOrigin = () => {
+      const originHdr = String(req.headers.origin || '').trim()
+      if (/^https?:\/\/[a-z0-9.-]+(:\d{1,5})?$/i.test(originHdr)) return originHdr
+      const hostHdr = String(req.headers.host || '').trim()
+      if (/^[a-z0-9.-]+(:\d{1,5})?$/i.test(hostHdr)) {
+        const proto = String(req.headers['x-forwarded-proto'] || '').includes('https') ? 'https' : 'http'
+        return `${proto}://${hostHdr}`
+      }
+      return process.env.APP_URL || 'https://bluetrans-production.up.railway.app'
+    }
+
+    const buildFinanceOverviewPayload = (ws, bnrRateEur, opts = {}) => {
+      normalizeFinanceWorkspaceState(ws)
+      const snapshot = buildReceivablesSnapshot(ws, bnrRateEur)
+      const bankInfo = buildBankReconciliationAndBalances(ws, bnrRateEur)
+      const missingBankDocs = detectMissingBankDocuments(ws, bnrRateEur)
+      const vatMonth = String(opts.vatMonth || queryParams.get('vatMonth') || '').trim()
+      const horizonDays = Number(opts.horizonDays || queryParams.get('horizonDays') || 30) === 60 ? 60 : 30
+      const vatAndCashFlowRadar = buildVatAndCashFlowRadar(ws, snapshot.enrichedInvoices || [], bnrRateEur, vatMonth, horizonDays)
+      const monthEndClosing = buildMonthEndClosingChecklist(ws, snapshot.enrichedInvoices || [], bnrRateEur, vatMonth)
+
+      const spvAutoMessages = (snapshot.enrichedInvoices || [])
+        .filter((inv) => inv.spvStatus === 'validat' || inv.spvIndex)
+        .map((inv) => ({
+          id: `spv-msg-${inv.invoiceNo}`,
+          direction: 'trimis',
+          invoiceNo: inv.invoiceNo,
+          partnerName: inv.client,
+          partnerCui: inv.clientVat || '',
+          spvIndex: inv.spvIndex || '',
+          date: inv.spvSentAt || inv.issueDate,
+          amount: inv.grossTotal,
+          currency: inv.currency,
+          status: 'Validată ANAF SPV',
+        }))
+
+      const extEnriched = (ws.externalInvoices || []).map((e) => {
+        const cur = (e.currency || 'RON').toUpperCase()
+        const mult = cur === 'RON' ? 1 : bnrRateEur
+        return {
+          ...e,
+          bnrRateUsed: cur === 'RON' ? 1 : bnrRateEur,
+          totalRonApprox: round2(Number(e.total || 0) * mult),
+        }
+      })
+
+      return {
+        ...snapshot,
+        payments: ws.financePayments || [],
+        emailLogs: ws.financeEmailLogs || [],
+        reminderLogs: ws.financeReminderLogs || [],
+        reminderConfig: ws.financeReminderConfig,
+        clientPortalLinks: ws.clientPortalLinks || [],
+        seq: ws.financeSeq,
+        alerts: scanTenantFinanceAlerts(ws, bnrRateEur),
+        externalInvoices: extEnriched,
+        bankStatements: ws.bankStatements || [],
+        bankTransactions: bankInfo.transactions,
+        bankBalancesStrip: bankInfo.balancesStrip,
+        totalBankRon: bankInfo.totalBankRon,
+        bankMatchedCount: bankInfo.matchedCount,
+        bankSuggestionsCount: bankInfo.suggestionsCount,
+        missingBankDocs,
+        cashReceipts: ws.cashReceipts || [],
+        cashRegisterEntries: ws.cashRegisterEntries || [],
+        recurringTemplates: ws.recurringTemplates || [],
+        spvMessages: [...(ws.spvMessages || []), ...spvAutoMessages],
+        accountantPortalLinks: ws.accountantPortalLinks || [],
+        vatAndCashFlowRadar,
+        monthEndClosing,
+      }
+    }
+
+    if (req.method === 'GET' && reqPath === '/api/tms/finance/overview') {
+      const tenantAccess = validateTenantAccess(dataDir, requestedTenantId, session, res)
+      if (!tenantAccess) return true
+      void (async () => {
+        try {
+          const ws = loadWorkspace(dataDir, requestedTenantId)
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          sendJson(res, 200, {
+            ok: true,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+          })
+        } catch (err) {
+          sendJson(res, 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Eroare încărcare modul financiar.',
+          })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/invoice/upsert') {
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+
+          const docType = ['invoice', 'proforma', 'storno', 'reinvoice'].includes(body.docType)
+            ? body.docType
+            : 'invoice'
+          const client = String(body.client || '').trim()
+          const route = String(body.route || '').trim()
+          const trailerId = String(body.trailerId || ws.trailers?.[0]?.id || 'BH 67 STS').trim()
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(body.bnrRateUsed || bnr?.rates?.EUR?.rate || 5.0)
+          const matchedClient = findMatchingClientForNameOrVat(
+            ws.clients || [],
+            client,
+            body.clientVat || '',
+            body.clientId || ''
+          )
+          const fiscal = resolveClientVatRegime({
+            clientCountry: body.clientCountry || matchedClient?.countryCode || '',
+            clientVat: body.clientVat || matchedClient?.vatCode || '',
+            route,
+          })
+          const isReverseCharge =
+            typeof body.isReverseCharge === 'boolean'
+              ? body.isReverseCharge
+              : !fiscal.isDomesticRo && docType !== 'storno'
+
+          const defaultVat =
+            isReverseCharge
+              ? 0
+              : body.vatPct !== undefined && Number.isFinite(Number(body.vatPct))
+                ? Number(body.vatPct)
+                : fiscal.vatPct
+
+          const normalizedLines = Array.isArray(body.lines) && body.lines.length > 0
+            ? normalizeInvoiceLines(body.lines, {
+                docType,
+                vatPct: defaultVat,
+                route,
+                tripRef: body.tripRef,
+              })
+            : []
+
+          const rawAmount =
+            normalizedLines.length > 0
+              ? normalizedLines.reduce((s, l) => s + Math.abs(Number(l.total || 0)), 0)
+              : Number(body.revenueEur ?? body.netAmount)
+
+          const signedAmount =
+            docType === 'storno' ? -Math.abs(rawAmount || 0) : Math.abs(rawAmount || 0)
+          if (!client || !Number.isFinite(signedAmount) || signedAmount === 0) {
+            sendJson(res, 400, {
+              ok: false,
+              error: 'Completează clientul și cel puțin o linie cu valoare (> 0) pentru emitere.',
+            })
+            return
+          }
+
+          const requestedNo = String(body.invoiceNo || '').trim()
+          const editTargetNo = String(body.editingInvoiceNo || requestedNo).trim()
+          const existingIdx = editTargetNo
+            ? (ws.invoices || []).findIndex((i) => i && i.invoiceNo === editTargetNo)
+            : -1
+
+          if (existingIdx >= 0 && (ws.invoices[existingIdx]?.spvStatus === 'validat' || ws.invoices[existingIdx]?.spvIndex)) {
+            sendJson(res, 403, {
+              ok: false,
+              error: 'Document validat în RO e-Factura (SPV) — blocat la modificare conform OUG 120/2021. Emiteți Storno pentru corecții.',
+            })
+            return
+          }
+
+          let allocated
+          if (requestedNo) {
+            const customSeries =
+              String(body.series || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '') ||
+              requestedNo.split(/[-\s]/)[0] ||
+              'BTS'
+            allocated = {
+              invoiceNo: requestedNo,
+              series: customSeries,
+              number: requestedNo,
+            }
+          } else if (existingIdx >= 0) {
+            allocated = {
+              invoiceNo: ws.invoices[existingIdx].invoiceNo,
+              series: ws.invoices[existingIdx].series || 'BTS',
+              number: ws.invoices[existingIdx].invoiceNo,
+            }
+          } else {
+            allocated = allocateNextFinanceNumber(ws, docType)
+          }
+
+          const issueDate = normalizeIsoDate(body.issueDate, todayIsoBucharest())
+          const termDays = Number.isFinite(Number(body.paymentTermDays))
+            ? Math.max(0, Number(body.paymentTermDays))
+            : Number(matchedClient?.paymentTermDays || 30)
+          const dueDate = normalizeIsoDate(body.dueDate, addDaysIso(issueDate, termDays))
+
+          const vatAmount =
+            normalizedLines.length > 0
+              ? round2(
+                  normalizedLines.reduce(
+                    (s, l) => s + round2((Number(l.total || 0) * Number(l.vatRate || 0)) / 100),
+                    0
+                  )
+                )
+              : round2((signedAmount * defaultVat) / 100)
+          const vatPct =
+            normalizedLines.length > 0 && signedAmount !== 0
+              ? Math.round((Math.abs(vatAmount) / Math.abs(signedAmount)) * 1000) / 10
+              : defaultVat
+          const grossTotal = round2(signedAmount + vatAmount)
+          const rawCurrency = String(body.currency || 'EUR').toUpperCase()
+          const currency = ['EUR', 'RON', 'USD', 'GBP'].includes(rawCurrency) ? rawCurrency : 'EUR'
+          const directCostsEur = round2(Math.max(0, Number(body.directCostsEur || 0)))
+          const groupageBonusEur = round2(Math.max(0, Number(body.groupageBonusEur || 0)))
+          const netProfitEur =
+            docType === 'storno' ? round2(signedAmount) : round2(Math.abs(signedAmount) - directCostsEur)
+          const marginPct =
+            signedAmount !== 0 ? round2((netProfitEur / Math.abs(signedAmount)) * 100) : 0
+
+          const saveMode = body.saveMode === 'draft' ? 'draft' : 'sent'
+          const statusDefault =
+            saveMode === 'draft'
+              ? 'Ciornă'
+              : docType === 'proforma'
+                ? 'Proformă emisă'
+                : docType === 'storno'
+                  ? 'Storno emis'
+                  : 'Emisă'
+
+          const secrets = ws.integrationSecrets || {}
+          const record = {
+            ...(existingIdx >= 0 ? ws.invoices[existingIdx] : {}),
+            invoiceNo: allocated.invoiceNo,
+            docType,
+            series: allocated.series,
+            client: client || matchedClient?.name,
+            clientId: matchedClient?.id || String(body.clientId || ''),
+            clientVat: String(body.clientVat || matchedClient?.vatCode || ''),
+            clientRegCom: String(body.clientRegCom || matchedClient?.regCom || '').trim(),
+            clientCountry: fiscal.countryCode,
+            clientEmail: String(body.clientEmail || matchedClient?.email || '').trim(),
+            clientPhone: String(body.clientPhone || matchedClient?.phone || '').trim(),
+            clientAddress: String(body.clientAddress || matchedClient?.address || '').trim(),
+            clientCity: String(body.clientCity || '').trim(),
+            companyIban: String(body.companyIban || extractPureIban(secrets.anafCompanyIban || '') || secrets.anafCompanyIban || '').trim(),
+            companyBank: String(body.companyBank || '').trim(),
+            tripRef: String(body.tripRef || body.numarComanda || 'DIRECT').trim(),
+            trailerId,
+            route:
+              route ||
+              (normalizedLines[0]?.description ? normalizedLines[0].description.slice(0, 64) : 'Transport rutier'),
+            currency,
+            bnrRateUsed: bnrRateEur,
+            issueDate,
+            dueDate,
+            spvDueDate: addDaysIso(issueDate, 5),
+            lines:
+              normalizedLines.length > 0
+                ? normalizedLines
+                : normalizeInvoiceLines(null, {
+                    docType,
+                    revenueEur: round2(signedAmount),
+                    vatPct,
+                    route,
+                    tripRef: body.tripRef,
+                  }),
+            isReverseCharge,
+            revenueEur: round2(signedAmount),
+            vatPct,
+            vatAmount,
+            grossTotal,
+            directCostsEur,
+            groupageBonusEur,
+            netProfitEur,
+            marginPct,
+            delegat: body.delegat ? String(body.delegat).trim() : undefined,
+            carteIdentitate: body.carteIdentitate ? String(body.carteIdentitate).trim() : undefined,
+            numarAviz: body.numarAviz ? String(body.numarAviz).trim() : undefined,
+            autoPlate: body.autoPlate ? String(body.autoPlate).trim() : undefined,
+            numarComanda: body.numarComanda ? String(body.numarComanda).trim() : undefined,
+            numarContract: body.numarContract ? String(body.numarContract).trim() : undefined,
+            dataContract: body.dataContract ? String(body.dataContract).trim() : undefined,
+            intocmitDe: body.intocmitDe ? String(body.intocmitDe).trim() : undefined,
+            punctLucru: body.punctLucru ? String(body.punctLucru).trim() : undefined,
+            stornoOfInvoiceNo: body.stornoOfInvoiceNo ? String(body.stornoOfInvoiceNo).trim() : undefined,
+            uitCode: body.uitCode ? String(body.uitCode).trim() : undefined,
+            notes: body.notes ? String(body.notes).trim() : undefined,
+            status: body.status ? String(body.status).trim() : statusDefault,
+          }
+
+          if (record.uitCode) {
+            ws.uitCodes = { ...(ws.uitCodes || {}), [record.invoiceNo]: record.uitCode }
+          }
+
+          if (existingIdx >= 0) {
+            ws.invoices[existingIdx] = record
+          } else {
+            ws.invoices = [record, ...(ws.invoices || [])]
+          }
+
+          ws.auditLog = [
+            {
+              id: `a-${Date.now()}`,
+              at: new Date().toISOString(),
+              who: session.user.name,
+              action: `${existingIdx >= 0 ? 'Actualizare' : saveMode === 'draft' ? 'Salvare Ciornă' : 'Emitere'} ${docType.toUpperCase()} ${record.invoiceNo} · ${record.client} · ${grossTotal.toFixed(2)} ${currency}`,
+            },
+            ...(ws.auditLog || []),
+          ].slice(0, 200)
+          ws.rev = Number(ws.rev || 0) + 1
+          ws.updatedBy = session.user.name
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          broadcastTenantUpdate(tenantId, {
+            type: 'finance-invoice-saved',
+            rev: ws.rev,
+            updatedBy: session.user.name,
+            invoiceNo: record.invoiceNo,
+          })
+
+          sendJson(res, existingIdx >= 0 ? 200 : 201, {
+            ok: true,
+            invoice: computeInvoiceLedgerView(record, 0, ws, bnrRateEur),
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Eroare salvare document financiar.',
+          })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/invoice/update-meta') {
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const invoiceNo = String(body.invoiceNo || '').trim()
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+          const idx = (ws.invoices || []).findIndex((i) => i && i.invoiceNo === invoiceNo)
+          if (idx < 0) {
+            sendJson(res, 404, { ok: false, error: `Factura ${invoiceNo} nu a fost găsită.` })
+            return
+          }
+          const cur = ws.invoices[idx]
+          const nextInv = {
+            ...cur,
+            ...(body.status !== undefined ? { status: String(body.status).trim() } : {}),
+            ...(body.dueDate !== undefined ? { dueDate: normalizeIsoDate(body.dueDate, cur.dueDate) } : {}),
+            ...(body.spvStatus !== undefined ? { spvStatus: String(body.spvStatus).trim() } : {}),
+            ...(body.spvIndex !== undefined ? { spvIndex: String(body.spvIndex).trim() } : {}),
+            ...(body.uitCode !== undefined ? { uitCode: String(body.uitCode).trim() } : {}),
+          }
+          ws.invoices[idx] = nextInv
+          if (body.uitCode !== undefined) {
+            ws.uitCodes = { ...(ws.uitCodes || {}), [invoiceNo]: String(body.uitCode).trim() }
+          }
+          ws.rev = Number(ws.rev || 0) + 1
+          ws.updatedBy = session.user.name
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          broadcastTenantUpdate(tenantId, { type: 'finance-meta-updated', rev: ws.rev, invoiceNo })
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          sendJson(res, 200, {
+            ok: true,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Eroare actualizare factură.',
+          })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/invoice/delete') {
+      if (!['ADMIN', 'FINANCIAR'].includes(session.user.role)) {
+        sendJson(res, 403, { ok: false, error: 'Doar Admin / Financiar pot șterge documente financiare.' })
+        return true
+      }
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const invoiceNo = String(body.invoiceNo || '').trim()
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+          const target = (ws.invoices || []).find((i) => i && i.invoiceNo === invoiceNo)
+          if (!target) {
+            sendJson(res, 404, { ok: false, error: `Documentul ${invoiceNo} nu există.` })
+            return
+          }
+          if (target.spvStatus === 'validat' || target.spvIndex) {
+            sendJson(res, 403, {
+              ok: false,
+              error: 'Document validat în SPV ANAF — nu poate fi șters. Emiteți Storno.',
+            })
+            return
+          }
+          ws.invoices = (ws.invoices || []).filter((i) => i && i.invoiceNo !== invoiceNo)
+          ws.financePayments = (ws.financePayments || []).filter((p) => p && p.invoiceNo !== invoiceNo)
+          ws.auditLog = [
+            {
+              id: `a-${Date.now()}`,
+              at: new Date().toISOString(),
+              who: session.user.name,
+              action: `Ștergere document ${invoiceNo} (${target.client})`,
+            },
+            ...(ws.auditLog || []),
+          ].slice(0, 200)
+          ws.rev = Number(ws.rev || 0) + 1
+          ws.updatedBy = session.user.name
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          broadcastTenantUpdate(tenantId, { type: 'finance-invoice-deleted', rev: ws.rev, invoiceNo })
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          sendJson(res, 200, {
+            ok: true,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Eroare ștergere document.',
+          })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/invoice/send-spv') {
+      if (!['ADMIN', 'FINANCIAR'].includes(session.user.role)) {
+        sendJson(res, 403, { ok: false, error: 'Doar Admin / Financiar pot transmite în RO e-Factura SPV.' })
+        return true
+      }
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const invoiceNo = String(body.invoiceNo || '').trim()
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+          const idx = (ws.invoices || []).findIndex((i) => i && i.invoiceNo === invoiceNo)
+          if (idx < 0) {
+            sendJson(res, 404, { ok: false, error: `Factura ${invoiceNo} nu există.` })
+            return
+          }
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          const enriched = computeInvoiceLedgerView(ws.invoices[idx], idx, ws, bnrRateEur)
+          if (!enriched.isDomesticRo || enriched.isReverseCharge) {
+            sendJson(res, 400, {
+              ok: false,
+              error: 'Facturile externe (D390 / non-RO) nu se transmit prin RO e-Factura SPV.',
+            })
+            return
+          }
+          const spvIndex = ws.invoices[idx].spvIndex || `50${String(Date.now()).slice(-8)}`
+          const spvSentAt = new Date().toISOString()
+          ws.invoices[idx] = {
+            ...ws.invoices[idx],
+            status: /ciorn|draft/i.test(String(ws.invoices[idx].status || '')) ? 'Emisă' : ws.invoices[idx].status,
+            spvStatus: 'validat',
+            spvIndex,
+            spvSentAt,
+          }
+          ws.auditLog = [
+            {
+              id: `a-${Date.now()}`,
+              at: spvSentAt,
+              who: session.user.name,
+              action: `Transmitere RO e-Factura SPV ${invoiceNo} · Index ${spvIndex}`,
+            },
+            ...(ws.auditLog || []),
+          ].slice(0, 200)
+          ws.rev = Number(ws.rev || 0) + 1
+          ws.updatedBy = session.user.name
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          broadcastTenantUpdate(tenantId, { type: 'finance-spv-sent', rev: ws.rev, invoiceNo })
+          sendJson(res, 200, {
+            ok: true,
+            spvIndex,
+            spvStatus: 'validat',
+            invoice: computeInvoiceLedgerView(ws.invoices[idx], idx, ws, bnrRateEur),
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Eroare transmitere SPV.',
+          })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/payment/record') {
+      if (!['ADMIN', 'FINANCIAR'].includes(session.user.role)) {
+        sendJson(res, 403, { ok: false, error: 'Doar Admin / Financiar pot înregistra încasări.' })
+        return true
+      }
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const invoiceNo = String(body.invoiceNo || '').trim()
+          const amount = round2(Number(body.amount))
+          if (!invoiceNo || !Number.isFinite(amount) || amount <= 0) {
+            sendJson(res, 400, { ok: false, error: 'Selectează factura și suma încasată (> 0).' })
+            return
+          }
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+          const invIdx = (ws.invoices || []).findIndex((i) => i && i.invoiceNo === invoiceNo)
+          if (invIdx < 0) {
+            sendJson(res, 404, { ok: false, error: `Factura ${invoiceNo} nu există.` })
+            return
+          }
+          const inv = ws.invoices[invIdx]
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          const cur = String(body.currency || inv.currency || 'EUR').toUpperCase() === 'RON' ? 'RON' : 'EUR'
+          const rateAtPay = Number(body.bnrRate || bnrRateEur || 5.0)
+          const amountRon = cur === 'RON' ? amount : round2(amount * rateAtPay)
+          const issueRate = Number(inv.bnrRateUsed || rateAtPay)
+          const fxDiffRon = cur === 'EUR' ? round2((rateAtPay - issueRate) * amount) : 0
+          const method = ['bank', 'cash', 'card', 'compensare'].includes(body.method)
+            ? body.method
+            : 'bank'
+
+          const paymentRec = {
+            id: `pay-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+            invoiceNo,
+            clientId: inv.clientId || '',
+            clientName: inv.client,
+            amount,
+            currency: cur,
+            amountRon,
+            bnrRate: rateAtPay,
+            fxDiffRon,
+            method,
+            reference: String(body.reference || '').trim(),
+            paidAt: normalizeIsoDate(body.paidAt, todayIsoBucharest()),
+            notes: String(body.notes || '').trim(),
+            createdAt: new Date().toISOString(),
+            createdBy: session.user.name,
+          }
+          ws.financePayments = [paymentRec, ...(ws.financePayments || [])]
+
+          const ledger = computeInvoiceLedgerView(inv, invIdx, ws, bnrRateEur)
+          if (ledger.paymentState === 'paid') {
+            ws.invoices[invIdx] = { ...inv, status: 'Achitată' }
+          } else if (ledger.paymentState === 'partial') {
+            ws.invoices[invIdx] = { ...inv, status: 'Emisă' }
+          }
+
+          ws.auditLog = [
+            {
+              id: `a-${Date.now()}`,
+              at: new Date().toISOString(),
+              who: session.user.name,
+              action: `Încasare ${amount.toFixed(2)} ${cur} (${method.toUpperCase()}) pe ${invoiceNo}${paymentRec.reference ? ` · Ref: ${paymentRec.reference}` : ''}`,
+            },
+            ...(ws.auditLog || []),
+          ].slice(0, 200)
+          ws.rev = Number(ws.rev || 0) + 1
+          ws.updatedBy = session.user.name
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          broadcastTenantUpdate(tenantId, { type: 'finance-payment-recorded', rev: ws.rev, invoiceNo })
+
+          sendJson(res, 201, {
+            ok: true,
+            payment: paymentRec,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Eroare înregistrare încasare.',
+          })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/payment/delete') {
+      if (!['ADMIN', 'FINANCIAR'].includes(session.user.role)) {
+        sendJson(res, 403, { ok: false, error: 'Acces restricționat.' })
+        return true
+      }
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const paymentId = String(body.paymentId || '').trim()
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+          const target = (ws.financePayments || []).find((p) => p && p.id === paymentId)
+          if (!target) {
+            sendJson(res, 404, { ok: false, error: 'Încasarea nu a fost găsită.' })
+            return
+          }
+          ws.financePayments = (ws.financePayments || []).filter((p) => p && p.id !== paymentId)
+          const invIdx = (ws.invoices || []).findIndex((i) => i && i.invoiceNo === target.invoiceNo)
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          if (invIdx >= 0) {
+            const inv = ws.invoices[invIdx]
+            const ledger = computeInvoiceLedgerView(inv, invIdx, ws, bnrRateEur)
+            if (ledger.paymentState !== 'paid' && inv.status === 'Achitată') {
+              ws.invoices[invIdx] = { ...inv, status: 'Emisă' }
+            }
+          }
+          ws.rev = Number(ws.rev || 0) + 1
+          ws.updatedBy = session.user.name
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          broadcastTenantUpdate(tenantId, { type: 'finance-payment-deleted', rev: ws.rev })
+          sendJson(res, 200, {
+            ok: true,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Eroare ștergere încasare.',
+          })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/email/send') {
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+
+          const kind = ['invoice', 'proforma', 'reminder', 'balance_confirm', 'summons', 'portal_invite'].includes(body.kind)
+            ? body.kind
+            : 'invoice'
+          const invoiceNo = String(body.invoiceNo || '').trim()
+          const toEmail = String(body.toEmail || '').trim()
+          const clientName = String(body.clientName || '').trim()
+          const customMessage = String(body.customMessage || '').trim()
+          const attachXml = body.attachXml !== false
+
+          if (!isValidEmailAddress(toEmail)) {
+            sendJson(res, 400, { ok: false, error: 'Introdu o adresă de email validă pentru destinatar.' })
+            return
+          }
+
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          const snapshot = buildReceivablesSnapshot(ws, bnrRateEur)
+          const enrichedInv = invoiceNo
+            ? snapshot.enrichedInvoices.find((i) => i.invoiceNo === invoiceNo)
+            : null
+
+          if (enrichedInv && (kind === 'invoice' || kind === 'reminder')) {
+            if (/ciorn|draft/i.test(String(enrichedInv.status || ''))) {
+              sendJson(res, 400, {
+                ok: false,
+                error: 'Această factură este Ciornă și nu poate fi trimisă pe email înainte de emitere.',
+              })
+              return
+            }
+            if (enrichedInv.paymentState === 'cancelled') {
+              sendJson(res, 400, {
+                ok: false,
+                error: 'Factura este anulată și nu poate fi trimisă pe email.',
+              })
+              return
+            }
+          }
+
+          const resolvedClientName = enrichedInv?.client || clientName || 'Client'
+          const matchedClient = findMatchingClientForNameOrVat(
+            ws.clients || [],
+            resolvedClientName,
+            enrichedInv?.clientVat || body.clientVat || '',
+            enrichedInv?.clientId || body.clientId || ''
+          )
+          const portalRec = getOrCreateClientPortalLinkRecord(ws, {
+            clientId: matchedClient?.id || enrichedInv?.clientId || body.clientId || '',
+            clientName: resolvedClientName,
+            clientVat: matchedClient?.vatCode || enrichedInv?.clientVat || '',
+            clientEmail: toEmail,
+            clientPhone: matchedClient?.phone || '',
+            createdBy: session.user.name,
+          })
+          const portalUrl =
+            portalRec.isEnabled !== false
+              ? `${resolveSafeOrigin()}/portal-client/${encodeURIComponent(portalRec.token)}`
+              : ''
+
+          const secrets = ws.integrationSecrets || {}
+          const companyName = String(secrets.anafCompanyName || 'BLUE TRANS SPEDITION SRL').trim()
+          const companyCif = String(secrets.anafCompanyCif || 'RO31894510').trim()
+          const companyIban = extractPureIban(secrets.anafCompanyIban || '') || String(secrets.anafCompanyIban || '')
+          const clientRecRow = snapshot.receivablesByClient.find(
+            (r) =>
+              (matchedClient && r.clientId === matchedClient.id) ||
+              normalizeCompanyNameKey(r.clientName) === normalizeCompanyNameKey(resolvedClientName)
+          )
+
+          const htmlContent = buildPoliteFinanceEmailHtml({
+            kind,
+            companyName,
+            companyCif,
+            companyIban,
+            clientName: resolvedClientName,
+            invoiceNo: enrichedInv?.invoiceNo || invoiceNo,
+            issueDate: enrichedInv?.issueDate || '',
+            dueDate: enrichedInv?.dueDate || '',
+            currency: enrichedInv?.currency || 'EUR',
+            totalAmount: enrichedInv?.grossTotal || 0,
+            paidAmount: enrichedInv?.paidAmount || 0,
+            remainingAmount: enrichedInv?.remainingAmount ?? clientRecRow?.totalOpenEur ?? 0,
+            daysDelta: enrichedInv?.daysDelta || clientRecRow?.maxOverdueDays || 0,
+            route: enrichedInv?.route || '',
+            portalUrl,
+            customMessage,
+            openInvoices:
+              kind === 'balance_confirm' || kind === 'summons'
+                ? clientRecRow?.openInvoices || []
+                : [],
+          })
+
+          const defaultSubjects = {
+            invoice: `Factura ${enrichedInv?.invoiceNo || invoiceNo} — ${companyName}`,
+            proforma: `Proformă ${enrichedInv?.invoiceNo || invoiceNo} — ${companyName}`,
+            reminder: `Memento plată: Factura ${enrichedInv?.invoiceNo || invoiceNo} — ${companyName}`,
+            balance_confirm: `Confirmare sold — ${resolvedClientName} · ${companyName}`,
+            summons: `Notificare / Somație de plată — ${resolvedClientName} · ${companyName}`,
+            portal_invite: `Acces Portal Facturi & Plăți — ${companyName}`,
+          }
+          const subject = String(body.subject || defaultSubjects[kind]).trim()
+          const ccEmail =
+            ws.financeReminderConfig?.ccAccountant &&
+            isValidEmailAddress(ws.financeReminderConfig?.accountantEmail)
+              ? ws.financeReminderConfig.accountantEmail
+              : ''
+
+          const xmlContent =
+            attachXml && enrichedInv && enrichedInv.docType !== 'proforma'
+              ? buildServerRoEFacturaXml(enrichedInv, ws)
+              : ''
+          const entry = await dispatchFinanceEmail({
+            ws,
+            kind,
+            toEmail,
+            toName: resolvedClientName,
+            ccEmail,
+            subject,
+            htmlContent,
+            textFallback: `${subject} · Client: ${resolvedClientName}${portalUrl ? ` · Portal: ${portalUrl}` : ''}`,
+            invoiceNo: enrichedInv?.invoiceNo || invoiceNo,
+            xmlAttachmentName: xmlContent ? `eFactura_${enrichedInv.invoiceNo}.xml` : '',
+            xmlAttachmentContent: xmlContent,
+            sentBy: session.user.name,
+          })
+
+          ws.auditLog = [
+            {
+              id: `a-${Date.now()}`,
+              at: new Date().toISOString(),
+              who: session.user.name,
+              action: `Email (${kind}) către ${toEmail}${invoiceNo ? ` · ${invoiceNo}` : ''} [${entry.deliveryMode}]`,
+            },
+            ...(ws.auditLog || []),
+          ].slice(0, 200)
+          ws.rev = Number(ws.rev || 0) + 1
+          ws.updatedBy = session.user.name
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          broadcastTenantUpdate(tenantId, { type: 'finance-email-sent', rev: ws.rev })
+
+          sendJson(res, 200, {
+            ok: true,
+            entry,
+            portalUrl,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Eroare trimitere email financiar.',
+          })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/reminder/send') {
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const invoiceNo = String(body.invoiceNo || '').trim()
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          const snapshot = buildReceivablesSnapshot(ws, bnrRateEur)
+          const inv = snapshot.enrichedInvoices.find((i) => i.invoiceNo === invoiceNo)
+          if (!inv) {
+            sendJson(res, 404, { ok: false, error: `Factura ${invoiceNo} nu a fost găsită.` })
+            return
+          }
+          if (inv.paymentState === 'paid' || inv.remainingAmount <= 0.05) {
+            sendJson(res, 400, { ok: false, error: 'Factura este deja achitată integral.' })
+            return
+          }
+          const toEmail = String(body.toEmail || inv.clientEmail || '').trim()
+          if (!isValidEmailAddress(toEmail)) {
+            sendJson(res, 400, {
+              ok: false,
+              error: `Clientul ${inv.client} nu are adresă de email configurată. Completează emailul în fișa clientului.`,
+            })
+            return
+          }
+
+          const portalRec = getOrCreateClientPortalLinkRecord(ws, {
+            clientId: inv.clientId,
+            clientName: inv.client,
+            clientVat: inv.clientVat,
+            clientEmail: toEmail,
+            clientPhone: inv.clientPhone,
+            createdBy: session.user.name,
+          })
+          const portalUrl =
+            portalRec.isEnabled !== false
+              ? `${resolveSafeOrigin()}/portal-client/${encodeURIComponent(portalRec.token)}`
+              : ''
+
+          const secrets = ws.integrationSecrets || {}
+          const companyName = String(secrets.anafCompanyName || 'BLUE TRANS SPEDITION SRL').trim()
+          const companyCif = String(secrets.anafCompanyCif || 'RO31894510').trim()
+          const companyIban = extractPureIban(secrets.anafCompanyIban || '') || String(secrets.anafCompanyIban || '')
+          const htmlContent = buildPoliteFinanceEmailHtml({
+            kind: 'reminder',
+            companyName,
+            companyCif,
+            companyIban,
+            clientName: inv.client,
+            invoiceNo: inv.invoiceNo,
+            issueDate: inv.issueDate,
+            dueDate: inv.dueDate,
+            currency: inv.currency,
+            totalAmount: inv.grossTotal,
+            paidAmount: inv.paidAmount,
+            remainingAmount: inv.remainingAmount,
+            daysDelta: inv.daysDelta,
+            route: inv.route,
+            portalUrl,
+            customMessage: ws.financeReminderConfig?.customFooter || '',
+          })
+          const subject =
+            inv.daysDelta > 0
+              ? `Memento plată restantă: Factura ${inv.invoiceNo} — ${companyName}`
+              : `Reamintire scadență: Factura ${inv.invoiceNo} — ${companyName}`
+          const ccEmail =
+            ws.financeReminderConfig?.ccAccountant &&
+            isValidEmailAddress(ws.financeReminderConfig?.accountantEmail)
+              ? ws.financeReminderConfig.accountantEmail
+              : ''
+
+          const entry = await dispatchFinanceEmail({
+            ws,
+            kind: 'reminder',
+            toEmail,
+            toName: inv.client,
+            ccEmail,
+            subject,
+            htmlContent,
+            textFallback: `${subject} · Rest: ${inv.remainingAmount.toFixed(2)} ${inv.currency}`,
+            invoiceNo: inv.invoiceNo,
+            sentBy: session.user.name,
+          })
+          const stageKey = `manual_${todayIsoBucharest()}`
+          ws.financeReminderLogs = [
+            {
+              key: `${inv.invoiceNo}:${stageKey}`,
+              invoiceNo: inv.invoiceNo,
+              stageKey,
+              recipientEmail: toEmail,
+              status: entry.status,
+              sentAt: entry.at,
+            },
+            ...(ws.financeReminderLogs || []),
+          ].slice(0, 300)
+          ws.rev = Number(ws.rev || 0) + 1
+          ws.updatedBy = session.user.name
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          broadcastTenantUpdate(tenantId, { type: 'finance-reminder-sent', rev: ws.rev })
+
+          sendJson(res, 200, {
+            ok: true,
+            entry,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Eroare trimitere reminder.',
+          })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/reminder/config') {
+      if (!['ADMIN', 'FINANCIAR'].includes(session.user.role)) {
+        sendJson(res, 403, { ok: false, error: 'Acces restricționat la configurarea reminderelor.' })
+        return true
+      }
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+
+          const prev = ws.financeReminderConfig
+          const nextConfig = {
+            enabled: typeof body.enabled === 'boolean' ? body.enabled : Boolean(prev.enabled),
+            remindBeforeDays:
+              body.remindBeforeDays !== undefined
+                ? Math.max(0, Math.min(30, Math.round(Number(body.remindBeforeDays) || 0)))
+                : Number(prev.remindBeforeDays ?? 2),
+            overdueDaysCsv:
+              body.overdueDaysCsv !== undefined
+                ? String(body.overdueDaysCsv)
+                    .split(',')
+                    .map((s) => parseInt(s.trim(), 10))
+                    .filter((n) => Number.isFinite(n) && n > 0 && n <= 365)
+                    .join(',') || '3,7,15,30'
+                : prev.overdueDaysCsv || '3,7,15,30',
+            ccAccountant:
+              typeof body.ccAccountant === 'boolean' ? body.ccAccountant : Boolean(prev.ccAccountant),
+            accountantEmail:
+              body.accountantEmail !== undefined
+                ? sanitizeEmailHeader(body.accountantEmail, 180)
+                : prev.accountantEmail || '',
+            customFooter:
+              body.customFooter !== undefined ? String(body.customFooter).slice(0, 600) : prev.customFooter || '',
+            ownerDigestEnabled:
+              typeof body.ownerDigestEnabled === 'boolean'
+                ? body.ownerDigestEnabled
+                : Boolean(prev.ownerDigestEnabled),
+            ownerDigestEmail:
+              body.ownerDigestEmail !== undefined
+                ? sanitizeEmailHeader(body.ownerDigestEmail, 180)
+                : prev.ownerDigestEmail || '',
+            lastCronRunAt: prev.lastCronRunAt || '',
+          }
+          ws.financeReminderConfig = nextConfig
+
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          let runResult = null
+          if (body.runNow) {
+            runResult = await runAutomatedRemindersForWorkspace(ws, {
+              bnrRateEur,
+              baseUrl: resolveSafeOrigin(),
+              forceManualStage: true,
+            })
+          }
+
+          ws.rev = Number(ws.rev || 0) + 1
+          ws.updatedBy = session.user.name
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          broadcastTenantUpdate(tenantId, { type: 'finance-reminder-config', rev: ws.rev })
+
+          sendJson(res, 200, {
+            ok: true,
+            reminderConfig: ws.financeReminderConfig,
+            runResult,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Eroare salvare reguli remindere.',
+          })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/client-portal/manage') {
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+
+          const action = String(body.action || 'get-or-create')
+          let linkRec = null
+          if (body.linkId) {
+            linkRec = (ws.clientPortalLinks || []).find((l) => l && l.id === String(body.linkId))
+          }
+          if (!linkRec) {
+            linkRec = getOrCreateClientPortalLinkRecord(ws, {
+              clientId: body.clientId || '',
+              clientName: body.clientName || '',
+              clientVat: body.clientVat || '',
+              clientEmail: body.clientEmail || '',
+              clientPhone: body.clientPhone || '',
+              createdBy: session.user.name,
+            })
+          }
+
+          if (action === 'toggle-enabled') {
+            linkRec.isEnabled =
+              typeof body.isEnabled === 'boolean' ? body.isEnabled : linkRec.isEnabled === false
+          } else if (action === 'toggle-xml') {
+            linkRec.allowXmlDownload =
+              typeof body.allowXmlDownload === 'boolean'
+                ? body.allowXmlDownload
+                : linkRec.allowXmlDownload === false
+          } else if (action === 'regenerate-token') {
+            linkRec.token = generateSecurePortalToken()
+          }
+
+          const portalUrl = `${resolveSafeOrigin()}/portal-client/${encodeURIComponent(linkRec.token)}`
+
+          ws.rev = Number(ws.rev || 0) + 1
+          ws.updatedBy = session.user.name
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          broadcastTenantUpdate(tenantId, { type: 'finance-portal-updated', rev: ws.rev })
+
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          sendJson(res, 200, {
+            ok: true,
+            link: linkRec,
+            portalUrl,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Eroare configurare link portal client.',
+          })
+        }
+      })()
+      return true
+    }
+
+    // ---------------------------------------------------------------------
+    // EXTENDED SMART INVOICE ROUTES: EXTERNAL INVOICES, BANK STATEMENTS,
+    // RECONCILIATION, MISSING DOCS, CASH REGISTER, SEPA, RECURRING, SAGA, ACCOUNTANT PORTAL
+    // ---------------------------------------------------------------------
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/external/parse') {
+      void (async () => {
+        try {
+          const body = await readJsonBody(req, 8 * 1024 * 1024)
+          const parsed = parseExternalInvoiceContent(
+            body.extractedText || body.rawContent || '',
+            String(body.fileName || 'factura.pdf')
+          )
+          sendJson(res, 200, { ok: true, extracted: parsed })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 400, {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Eroare parsare factură externă.',
+          })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/external/upsert') {
+      if (!['ADMIN', 'FINANCIAR'].includes(session.user.role)) {
+        sendJson(res, 403, { ok: false, error: 'Doar Admin / Financiar pot modifica facturi externe.' })
+        return true
+      }
+      void (async () => {
+        try {
+          const body = await readJsonBody(req, 8 * 1024 * 1024)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+
+          const extId = String(body.id || `ext-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)
+          const idx = (ws.externalInvoices || []).findIndex((e) => e && e.id === extId)
+          const prev = idx >= 0 ? ws.externalInvoices[idx] : {}
+
+          const totalNum = Number(String(body.total ?? prev.total ?? 0).replace(',', '.'))
+          const vatNum = Number(String(body.vatAmount ?? prev.vatAmount ?? 0).replace(',', '.'))
+          if (!String(body.supplierName || prev.supplierName || '').trim() || !Number.isFinite(totalNum)) {
+            sendJson(res, 400, { ok: false, error: 'Completați furnizorul și suma totală validă.' })
+            return
+          }
+          const cleanNet = Number.isFinite(Number(body.netAmount))
+            ? Number(body.netAmount)
+            : round2(totalNum - (Number.isFinite(vatNum) ? vatNum : 0))
+
+          const rec = {
+            id: extId,
+            direction: body.direction === 'out' ? 'out' : prev.direction || 'in',
+            source: String(body.source || prev.source || 'pdf_manual'),
+            supplierName: String(body.supplierName ?? prev.supplierName ?? '').trim(),
+            supplierCUI: String(body.supplierCUI ?? prev.supplierCUI ?? '').trim().toUpperCase(),
+            supplierIban: String(body.supplierIban ?? prev.supplierIban ?? '').replace(/\s+/g, '').toUpperCase(),
+            invoiceNumber: String(body.invoiceNumber ?? prev.invoiceNumber ?? `EXT-${Date.now().toString().slice(-6)}`).trim(),
+            issueDate: normalizeIsoDate(body.issueDate || prev.issueDate) || todayIsoBucharest(),
+            dueDate: normalizeIsoDate(body.dueDate || prev.dueDate || body.issueDate) || todayIsoBucharest(),
+            currency: String(body.currency || prev.currency || 'EUR').trim().toUpperCase(),
+            netAmount: round2(cleanNet),
+            vatAmount: round2(Number.isFinite(vatNum) ? vatNum : 0),
+            total: round2(totalNum),
+            category: String(body.category ?? prev.category ?? 'General').trim(),
+            trailerId: String(body.trailerId ?? prev.trailerId ?? '').trim(),
+            fileName: String(body.fileName ?? prev.fileName ?? '').trim(),
+            fileType: String(body.fileType ?? prev.fileType ?? 'pdf'),
+            notes: String(body.notes ?? prev.notes ?? '').trim(),
+            rawXml: body.rawXml !== undefined ? body.rawXml : prev.rawXml || null,
+            isPaid: typeof body.isPaid === 'boolean' ? body.isPaid : Boolean(prev.isPaid),
+            paidAt: body.paidAt ?? (body.isPaid && !prev.paidAt ? todayIsoBucharest() : prev.paidAt || ''),
+            isRead: typeof body.isRead === 'boolean' ? body.isRead : prev.isRead ?? true,
+            spvIndex: String(body.spvIndex ?? prev.spvIndex ?? '').trim(),
+            createdAt: prev.createdAt || new Date().toISOString(),
+            createdBy: prev.createdBy || session.user.name,
+          }
+
+          if (idx >= 0) ws.externalInvoices[idx] = rec
+          else ws.externalInvoices.unshift(rec)
+
+          ws.rev = Number(ws.rev || 0) + 1
+          ws.updatedBy = session.user.name
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          broadcastTenantUpdate(tenantId, { type: 'finance-external-upserted', rev: ws.rev, id: rec.id })
+
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          sendJson(res, idx >= 0 ? 200 : 201, {
+            ok: true,
+            externalInvoice: rec,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Eroare salvare factură externă.',
+          })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/external/delete') {
+      if (!['ADMIN', 'FINANCIAR'].includes(session.user.role)) {
+        sendJson(res, 403, { ok: false, error: 'Acces restricționat.' })
+        return true
+      }
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const id = String(body.id || '').trim()
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+          ws.externalInvoices = (ws.externalInvoices || []).filter((e) => e && e.id !== id)
+          ws.bankTransactions = (ws.bankTransactions || []).map((tx) =>
+            tx && tx.matchedInvoiceType === 'external' && tx.matchedInvoiceId === id
+              ? { ...tx, matchedInvoiceType: null, matchedInvoiceId: null }
+              : tx
+          )
+          ws.rev = Number(ws.rev || 0) + 1
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          sendJson(res, 200, {
+            ok: true,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare ștergere factură externă.' })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/bank/statement/parse') {
+      void (async () => {
+        try {
+          const body = await readJsonBody(req, 10 * 1024 * 1024)
+          const parsed = parseBankStatementContent(
+            body.base64 ? Buffer.from(String(body.base64), 'base64') : String(body.rawContent || ''),
+            String(body.fileName || 'extras.csv'),
+            {
+              extractedText: body.extractedText || '',
+              currency: body.currency || null,
+              openingBalance: body.openingBalance ?? null,
+              closingBalance: body.closingBalance ?? null,
+              bankName: body.bankName || null,
+              iban: body.iban || null,
+            }
+          )
+          sendJson(res, 200, { ok: true, parsed })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 400, { ok: false, error: err instanceof Error ? err.message : 'Eroare parsare extras bancar.' })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/bank/statement/import') {
+      if (!['ADMIN', 'FINANCIAR'].includes(session.user.role)) {
+        sendJson(res, 403, { ok: false, error: 'Doar Admin / Financiar pot importa extrase bancare.' })
+        return true
+      }
+      void (async () => {
+        try {
+          const body = await readJsonBody(req, 10 * 1024 * 1024)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+
+          const fileName = String(body.fileName || 'extras.csv').trim()
+          const rawBuf = body.base64 ? Buffer.from(String(body.base64), 'base64') : String(body.rawContent || '')
+          const parsed = parseBankStatementContent(rawBuf, fileName, {
+            extractedText: body.extractedText || '',
+            currency: body.currency || null,
+            openingBalance: body.openingBalance ?? null,
+            closingBalance: body.closingBalance ?? null,
+            bankName: body.bankName || null,
+            iban: body.iban || null,
+          })
+
+          const stmtId = `stmt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+          const monthDerived =
+            String(body.statementMonth || '').trim() ||
+            (parsed.header.periodEnd || parsed.transactions[0]?.txDate || todayIsoBucharest()).slice(0, 7)
+          const currency = String(body.currency || parsed.header.currency || 'RON').toUpperCase()
+          const txs = Array.isArray(body.transactionsOverride) && body.transactionsOverride.length > 0
+            ? body.transactionsOverride
+            : parsed.transactions
+
+          const stmtRec = {
+            id: stmtId,
+            bankName: String(body.bankName || parsed.header.bankName || 'Banca Transilvania').trim(),
+            iban: String(body.iban || parsed.header.iban || '').replace(/\s+/g, '').toUpperCase(),
+            currency,
+            statementNumber: String(body.statementNumber || `EX-${monthDerived}`).trim(),
+            statementMonth: monthDerived,
+            periodStart: String(body.periodStart || parsed.header.periodStart || `${monthDerived}-01`),
+            periodEnd: String(body.periodEnd || parsed.header.periodEnd || todayIsoBucharest()),
+            openingBalance: round2(Number(body.openingBalance ?? parsed.header.openingBalance ?? 0)),
+            closingBalance: round2(Number(body.closingBalance ?? parsed.header.closingBalance ?? 0)),
+            totalDebit: round2(Number(body.totalDebit ?? parsed.header.totalDebit ?? txs.reduce((s, t) => s + Number(t.debit || 0), 0))),
+            totalCredit: round2(Number(body.totalCredit ?? parsed.header.totalCredit ?? txs.reduce((s, t) => s + Number(t.credit || 0), 0))),
+            transactionsCount: txs.length,
+            fileName,
+            fileType: path.extname(fileName).replace('.', '').toLowerCase() || 'csv',
+            notes: String(body.notes || '').trim(),
+            createdAt: new Date().toISOString(),
+            createdBy: session.user.name,
+          }
+
+          ws.bankStatements.unshift(stmtRec)
+          const newTxRows = txs.map((tx, i) => ({
+            id: `tx-${stmtId}-${i + 1}`,
+            statementId: stmtId,
+            statementMonth: monthDerived,
+            txIndex: tx.txIndex || i + 1,
+            txDate: tx.txDate || stmtRec.periodStart,
+            rawDate: tx.rawDate || tx.txDate || '',
+            currency,
+            bankName: stmtRec.bankName,
+            accountIban: stmtRec.iban,
+            direction: tx.direction === 'credit' ? 'credit' : 'debit',
+            operationType: tx.operationType || (tx.direction === 'credit' ? 'incasare' : 'plata'),
+            amount: round2(Math.abs(Number(tx.amount || 0))),
+            debit: tx.debit ? round2(tx.debit) : null,
+            credit: tx.credit ? round2(tx.credit) : null,
+            runningBalance: tx.runningBalance !== undefined && tx.runningBalance !== null ? round2(tx.runningBalance) : null,
+            counterparty: tx.counterparty || null,
+            counterpartyCui: tx.counterpartyCui || null,
+            counterpartyIban: tx.counterpartyIban || null,
+            reference: tx.reference || null,
+            rawDescription: String(tx.rawDescription || '').trim(),
+            matchedInvoiceType: null,
+            matchedInvoiceId: null,
+            resolutionNote: null,
+          }))
+          ws.bankTransactions = [...newTxRows, ...(ws.bankTransactions || [])]
+
+          ws.rev = Number(ws.rev || 0) + 1
+          ws.updatedBy = session.user.name
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          broadcastTenantUpdate(tenantId, { type: 'finance-bank-imported', rev: ws.rev, stmtId })
+
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          sendJson(res, 201, {
+            ok: true,
+            statement: stmtRec,
+            transactionsImported: newTxRows.length,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare import extras.' })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/bank/statement/delete') {
+      if (!['ADMIN', 'FINANCIAR'].includes(session.user.role)) {
+        sendJson(res, 403, { ok: false, error: 'Acces restricționat.' })
+        return true
+      }
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const statementId = String(body.statementId || '').trim()
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+          ws.bankStatements = (ws.bankStatements || []).filter((s) => s && s.id !== statementId)
+          const removedTxIds = new Set(
+            (ws.bankTransactions || []).filter((t) => t && t.statementId === statementId).map((t) => t.id)
+          )
+          ws.bankTransactions = (ws.bankTransactions || []).filter((t) => t && t.statementId !== statementId)
+          ws.externalInvoices = (ws.externalInvoices || []).map((e) =>
+            e && removedTxIds.has(e.paidFromStatementTxId) ? { ...e, isPaid: false, paidAt: '', paidFromStatementTxId: '' } : e
+          )
+          ws.rev = Number(ws.rev || 0) + 1
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          sendJson(res, 200, {
+            ok: true,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare ștergere extras.' })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/bank/reconcile') {
+      if (!['ADMIN', 'FINANCIAR'].includes(session.user.role)) {
+        sendJson(res, 403, { ok: false, error: 'Doar Admin / Financiar pot reconcilia bancar.' })
+        return true
+      }
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+
+          let appliedCount = 0
+          if (body.mode === 'auto') {
+            const info = buildBankReconciliationAndBalances(ws, bnrRateEur)
+            for (const tx of info.transactions) {
+              if (!tx.matchedInvoiceId && tx.suggestedMatch) {
+                const targetTx = (ws.bankTransactions || []).find((t) => t.id === tx.id)
+                if (!targetTx) continue
+                targetTx.matchedInvoiceType = tx.suggestedMatch.type
+                targetTx.matchedInvoiceId = String(tx.suggestedMatch.id)
+                targetTx.resolutionNote = 'Reconciliat automat'
+                if (tx.suggestedMatch.type === 'emitted') {
+                  const inv = (ws.invoices || []).find((i) => i.invoiceNo === tx.suggestedMatch.id)
+                  const alreadyPay = (ws.financePayments || []).some((p) => p.reference === `BTX-${tx.id}`)
+                  if (inv && !alreadyPay) {
+                    const invCur = (inv.currency || 'EUR').toUpperCase()
+                    const amtInInvCur =
+                      tx.currency === invCur
+                        ? Number(tx.amount)
+                        : invCur === 'EUR'
+                          ? round2(Number(tx.amount) / bnrRateEur)
+                          : round2(Number(tx.amount) * bnrRateEur)
+                    ws.financePayments.unshift({
+                      id: `pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      invoiceNo: inv.invoiceNo,
+                      clientName: inv.client,
+                      amount: amtInInvCur,
+                      currency: invCur === 'RON' ? 'RON' : 'EUR',
+                      amountRon: tx.currency === 'RON' ? round2(tx.amount) : round2(Number(tx.amount) * bnrRateEur),
+                      bnrRate: bnrRateEur,
+                      fxDiffRon: 0,
+                      method: 'bank',
+                      reference: `BTX-${tx.id}`,
+                      paidAt: tx.txDate || todayIsoBucharest(),
+                      notes: `Auto-reconciliat din extras ${tx.statementId}`,
+                      createdAt: new Date().toISOString(),
+                      createdBy: session.user.name,
+                    })
+                  }
+                } else if (tx.suggestedMatch.type === 'external') {
+                  const ext = (ws.externalInvoices || []).find((e) => e.id === tx.suggestedMatch.id)
+                  if (ext) {
+                    ext.isPaid = true
+                    ext.paidAt = tx.txDate || todayIsoBucharest()
+                    ext.paidFromStatementTxId = tx.id
+                  }
+                }
+                appliedCount++
+              }
+            }
+          } else {
+            const txId = String(body.txId || '').trim()
+            const targetTx = (ws.bankTransactions || []).find((t) => t && t.id === txId)
+            if (!targetTx) {
+              sendJson(res, 404, { ok: false, error: 'Tranzacția bancară nu există.' })
+              return
+            }
+            const matchType = body.matchType || null
+            const matchId = body.matchId ? String(body.matchId) : null
+            targetTx.matchedInvoiceType = matchType
+            targetTx.matchedInvoiceId = matchId || (matchType === 'exempt' ? 'EXEMPT' : null)
+            targetTx.resolutionNote = String(body.resolutionNote || '').trim() || (matchType === 'exempt' ? 'Scutit de document' : 'Asociat manual')
+            if (matchType === 'external' && matchId) {
+              const ext = (ws.externalInvoices || []).find((e) => e.id === matchId)
+              if (ext) {
+                ext.isPaid = true
+                ext.paidAt = targetTx.txDate || todayIsoBucharest()
+                ext.paidFromStatementTxId = targetTx.id
+              }
+            }
+            appliedCount = 1
+          }
+
+          ws.rev = Number(ws.rev || 0) + 1
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          sendJson(res, 200, {
+            ok: true,
+            appliedCount,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare reconciliere bancară.' })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/sepa/export') {
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+          const ids = new Set(Array.isArray(body.externalInvoiceIds) ? body.externalInvoiceIds : [])
+          const selected = (ws.externalInvoices || []).filter((e) => ids.size === 0 || ids.has(e.id))
+          const xml = buildSepaPain001Xml({
+            debtorName: ws.legalProfile?.companyName || 'BLUE TRANS SPEDITION SRL',
+            debtorIban: ws.legalProfile?.ibanEur || body.debtorIban || '',
+            debtorBic: ws.legalProfile?.swift || 'BTRLRO22',
+            invoices: selected,
+          })
+          sendJson(res, 200, { ok: true, xml, fileName: `SEPA_LOT_${todayIsoBucharest()}.xml` })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare generare SEPA XML.' })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/cash/upsert') {
+      if (!['ADMIN', 'FINANCIAR'].includes(session.user.role)) {
+        sendJson(res, 403, { ok: false, error: 'Acces restricționat.' })
+        return true
+      }
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+
+          const kind = body.kind === 'receipt' ? 'receipt' : 'register'
+          const amount = round2(Math.abs(Number(String(body.amount || 0).replace(',', '.'))))
+          if (!Number.isFinite(amount) || amount <= 0) {
+            sendJson(res, 400, { ok: false, error: 'Introduceți o sumă validă (> 0).' })
+            return
+          }
+          const currency = String(body.currency || 'RON').toUpperCase()
+          const entryDate = normalizeIsoDate(body.entryDate || body.receiptDate) || todayIsoBucharest()
+
+          if (kind === 'receipt') {
+            const count = (ws.cashReceipts || []).length + 1
+            const receiptId = `rcp-${Date.now()}`
+            const series = String(body.series || 'CH').toUpperCase()
+            const number = String(body.number || String(count).padStart(4, '0'))
+            const rec = {
+              id: receiptId,
+              series,
+              number,
+              invoiceNo: String(body.invoiceNo || '').trim() || null,
+              clientName: String(body.clientName || 'Client Numerar').trim(),
+              clientCui: String(body.clientCui || '').trim(),
+              receiptDate: entryDate,
+              amount,
+              currency,
+              description: String(body.description || `Încasare factură ${body.invoiceNo || ''}`).trim(),
+              status: 'valid',
+              createdAt: new Date().toISOString(),
+            }
+            ws.cashReceipts.unshift(rec)
+            ws.cashRegisterEntries.unshift({
+              id: `cash-${Date.now()}`,
+              entryDate,
+              direction: 'in',
+              docType: 'chitanta',
+              docNumber: `${series}-${number}`,
+              partnerName: rec.clientName,
+              partnerCui: rec.clientCui,
+              description: rec.description,
+              amount,
+              currency,
+              cashReceiptId: receiptId,
+            })
+            if (rec.invoiceNo) {
+              const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+              const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+              ws.financePayments.unshift({
+                id: `pay-cash-${Date.now()}`,
+                invoiceNo: rec.invoiceNo,
+                clientName: rec.clientName,
+                amount,
+                currency: currency === 'RON' ? 'RON' : 'EUR',
+                amountRon: currency === 'RON' ? amount : round2(amount * bnrRateEur),
+                bnrRate: bnrRateEur,
+                fxDiffRon: 0,
+                method: 'cash',
+                reference: `${series}-${number}`,
+                paidAt: entryDate,
+                notes: rec.description,
+                createdAt: new Date().toISOString(),
+                createdBy: session.user.name,
+              })
+            }
+          } else {
+            ws.cashRegisterEntries.unshift({
+              id: `cash-${Date.now()}`,
+              entryDate,
+              direction: body.direction === 'out' ? 'out' : 'in',
+              docType: String(body.docType || 'dispozitie_plata'),
+              docNumber: String(body.docNumber || `OP-${Date.now().toString().slice(-4)}`).trim(),
+              partnerName: String(body.partnerName || '').trim(),
+              partnerCui: String(body.partnerCui || '').trim(),
+              description: String(body.description || 'Mișcare casă').trim(),
+              amount,
+              currency,
+            })
+          }
+
+          ws.rev = Number(ws.rev || 0) + 1
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          sendJson(res, 201, {
+            ok: true,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare registru casă.' })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/cash/delete') {
+      if (!['ADMIN', 'FINANCIAR'].includes(session.user.role)) {
+        sendJson(res, 403, { ok: false, error: 'Acces restricționat.' })
+        return true
+      }
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const id = String(body.id || '').trim()
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+          ws.cashReceipts = (ws.cashReceipts || []).filter((r) => r.id !== id)
+          ws.cashRegisterEntries = (ws.cashRegisterEntries || []).filter((e) => e.id !== id && e.cashReceiptId !== id)
+          ws.rev = Number(ws.rev || 0) + 1
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          sendJson(res, 200, {
+            ok: true,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+          })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare ștergere casă.' })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/recurring/upsert') {
+      if (!['ADMIN', 'FINANCIAR'].includes(session.user.role)) {
+        sendJson(res, 403, { ok: false, error: 'Acces restricționat.' })
+        return true
+      }
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+          const id = String(body.id || `rec-${Date.now()}`)
+          const idx = (ws.recurringTemplates || []).findIndex((r) => r.id === id)
+          const template = {
+            id,
+            clientName: String(body.clientName || '').trim(),
+            clientVat: String(body.clientVat || '').trim(),
+            clientEmail: String(body.clientEmail || '').trim(),
+            description: String(body.description || 'Abonament transport lunar').trim(),
+            amount: round2(Number(body.amount || 0)),
+            currency: String(body.currency || 'EUR').toUpperCase(),
+            vatRate: Number(body.vatRate ?? 21),
+            frequency: body.frequency === 'quarterly' ? 'quarterly' : 'monthly',
+            nextRunDate: normalizeIsoDate(body.nextRunDate) || todayIsoBucharest(),
+            active: typeof body.active === 'boolean' ? body.active : true,
+            createdAt: new Date().toISOString(),
+          }
+          if (!template.clientName || template.amount <= 0) {
+            sendJson(res, 400, { ok: false, error: 'Completați clientul și valoarea (> 0).' })
+            return
+          }
+          if (idx >= 0) ws.recurringTemplates[idx] = template
+          else ws.recurringTemplates.unshift(template)
+          ws.rev = Number(ws.rev || 0) + 1
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          sendJson(res, 200, { ok: true, overview: buildFinanceOverviewPayload(ws, bnrRateEur) })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare salvare abonament recurent.' })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/recurring/delete') {
+      if (!['ADMIN', 'FINANCIAR'].includes(session.user.role)) {
+        sendJson(res, 403, { ok: false, error: 'Acces restricționat.' })
+        return true
+      }
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+          ws.recurringTemplates = (ws.recurringTemplates || []).filter((r) => r.id !== String(body.id || ''))
+          ws.rev = Number(ws.rev || 0) + 1
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          sendJson(res, 200, { ok: true, overview: buildFinanceOverviewPayload(ws, bnrRateEur) })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare ștergere recurentă.' })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/saga/export') {
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          const snap = buildReceivablesSnapshot(ws, bnrRateEur)
+          const monthKey = String(body.monthKey || '').trim()
+          const xml = buildSagaAccountingXml(ws, snap.enrichedInvoices || [], bnrRateEur, monthKey)
+          sendJson(res, 200, { ok: true, xml, fileName: `SAGA_${monthKey || todayIsoBucharest().slice(0, 7)}.xml` })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare export XML SAGA.' })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/accountant-portal/manage') {
+      if (!['ADMIN', 'FINANCIAR'].includes(session.user.role)) {
+        sendJson(res, 403, { ok: false, error: 'Doar Admin / Financiar pot gestiona portalul contabil.' })
+        return true
+      }
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+          const action = String(body.action || 'create')
+          let linkRec = null
+          if (body.linkId) {
+            linkRec = (ws.accountantPortalLinks || []).find((l) => l && l.id === String(body.linkId))
+          }
+          if (action === 'delete' && linkRec) {
+            ws.accountantPortalLinks = (ws.accountantPortalLinks || []).filter((l) => l.id !== linkRec.id)
+          } else if (action === 'toggle-enabled' && linkRec) {
+            linkRec.isEnabled = typeof body.isEnabled === 'boolean' ? body.isEnabled : !linkRec.isEnabled
+          } else {
+            linkRec = {
+              id: `acct-${Date.now()}`,
+              label: String(body.label || 'Cabinet Contabilitate').trim(),
+              email: String(body.email || '').trim(),
+              token: generateSecurePortalToken(),
+              isEnabled: true,
+              accessCount: 0,
+              lastAccessedAt: null,
+              createdAt: new Date().toISOString(),
+              createdBy: session.user.name,
+            }
+            ws.accountantPortalLinks.unshift(linkRec)
+          }
+
+          const portalUrl = linkRec ? `${resolveSafeOrigin()}/portal-contabil/${encodeURIComponent(linkRec.token)}` : ''
+          ws.rev = Number(ws.rev || 0) + 1
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          sendJson(res, 200, {
+            ok: true,
+            link: linkRec,
+            portalUrl,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+          })
+        } catch (err) {
+          sendJson(res, err?.statusCode || 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare portal contabil.' })
+        }
+      })()
+      return true
+    }
+
+    sendJson(res, 404, { ok: false, error: 'Endpoint financiar inexistent.' })
     return true
   }
 

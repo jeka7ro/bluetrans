@@ -38,7 +38,7 @@ export const TAHOE_TABLE_STYLE: React.CSSProperties = {
 };
 
 export const TAHOE_CELL_BORDER_STYLE: React.CSSProperties = {
-  borderBottom: '1px solid rgba(148, 163, 184, 0.14)',
+  borderBottom: '1px solid var(--ui-separator, rgba(255, 255, 255, 0.09))',
 };
 
 export const TAHOE_HEADER_STICKY_STYLE: React.CSSProperties = {
@@ -47,7 +47,7 @@ export const TAHOE_HEADER_STICKY_STYLE: React.CSSProperties = {
   zIndex: 10,
   backdropFilter: 'blur(22px) saturate(185%)',
   WebkitBackdropFilter: 'blur(22px) saturate(185%)',
-  borderBottom: '1px solid rgba(148, 163, 184, 0.22)',
+  borderBottom: '1px solid var(--ui-separator-strong, rgba(255, 255, 255, 0.16))',
 };
 
 export function getTahoeRowStyle(
@@ -62,7 +62,7 @@ export function getTahoeRowStyle(
           boxShadow: 'inset 3px 0 0 #0A84FF',
         }
       : idx % 2 === 1
-        ? { backgroundColor: 'rgba(148, 163, 184, 0.045)' }
+        ? { backgroundColor: 'var(--ui-row-alt, rgba(255, 255, 255, 0.025))' }
         : {}),
   };
 }

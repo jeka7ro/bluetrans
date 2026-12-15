@@ -1,5 +1,112 @@
 # Jurnal de modificări (Antigravity ↔ Paperclip)
 
+### 2026-12-15 17:32 — Eliminare carduri promoționale rezumative de sub toate secțiunile (`TmsOperationsView`)
+- **Autor:** Antigravity
+- **Ce s-a făcut:** Șters complet blocul de 3 carduri promoționale de la baza paginilor (`Clienți Salvați în Bază`, `Creștere Medie Venit / Cursă prin Grupaj Dinamic`, `Integrări Tehnice Active Cargo Track API + Tahograf G2V2`) din `src/components/TmsOperationsView.tsx`, curățând `Facturare`, `Flotă` și `Șoferi` de informații redundante.
+- **Fișiere:** `src/components/TmsOperationsView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local)
+- **Build / Teste:** Build + E2E + `audit-gatekeeper` în curs
+
+### 2026-12-15 17:28 — Dezactivare cifre tabulare/monospațiu (`tnum`) pentru tipografie naturală proporțională
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - Dezactivat global feature-ul OpenType `tnum` (`"tnum" 0`, `font-variant-numeric: proportional-nums`) în `index.html`, `src/tahoe-skin.css` și `src/index.css` (păstrând fallback-ul curat `"Inter", "Helvetica Neue", Helvetica, Arial, sans-serif`), și eliminat `tabular-nums` de pe tabelele din `FinanceExternalAndAllView.tsx` și `FinanceAllInOnePanel.tsx`, eliminând aspectul robotizat / spațiat mecanic al datelor (`13.12.2026`, `Scad: 12.01.2027`) și codurilor numerice.
+- **Fișiere:** `index.html`, `src/tahoe-skin.css`, `src/index.css`, `src/components/FinanceExternalAndAllView.tsx`, `src/components/FinanceAllInOnePanel.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local)
+- **Build / Teste:** Build + ambele suite E2E + `audit-gatekeeper` în curs
+
+### 2026-12-15 17:15 — Eliminare completă fonturi monospace/robotizate și fix aliniere A4 factură
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - Eliminate toate clasele `font-mono` din componentele UI (`FinanceBankStatementsView.tsx`, `FinanceSpvRadarAndClosingView.tsx`, `PublicAccountantPortal.tsx`, `ClientOffersView.tsx`, `FleetVinAndDossierModal.tsx`) — 0 apariții `font-mono` în `src/components/`;
+  - Eliminat `tabular-nums` de pe containerul întregii facturi A4 (`FinancePrintableInvoiceSheet.tsx`) și de pe câmpurile alfanumerice (`Factura #`, `CUI`, `Dată`, `Cod UIT`) din `FinanceInvoiceDetailView.tsx`, și adăugat `whitespace-nowrap` / lățime extinsă (`sm:w-[360px]`) astfel încât `BTS-2026-4418`, `3.680,00 EUR` și bara `TOTAL / TOTAL DUE:` să nu se mai rupă pe două rânduri.
+- **Fișiere:** `src/components/FinancePrintableInvoiceSheet.tsx`, `src/components/FinanceInvoiceDetailView.tsx`, `src/components/FinanceBankStatementsView.tsx`, `src/components/FinanceSpvRadarAndClosingView.tsx`, `src/components/PublicAccountantPortal.tsx`, `src/components/FleetVinAndDossierModal.tsx`, `src/components/ClientOffersView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local)
+- **Build / Teste:** Build + ambele suite E2E + `audit-gatekeeper` în curs
+
+### 2026-12-15 17:12 — Logo oficial Blue Trans pe facturi A4, confirmări sold și chitanțe PDF
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - Înlocuit pătratul simplu `BT` din `FinancePrintableInvoiceSheet.tsx` (folosit pentru facturi A4, proforme, storno și descărcări din Portal Client) cu emblema oficială `<DynamicBrandLogo variant="badge" tone="print" />` Blue Trans Spedition și eliminată dublarea orașului `ORADEA` la afișarea adresei;
+  - Adăugat `<DynamicBrandLogo variant="horizontal" tone="print" />` și pe Confirmarea de Sold / Somația PDF (`FinanceAllInOnePanel.tsx`) și pe Chitanța imprimabilă (`FinanceBankStatementsView.tsx`).
+- **Fișiere:** `src/components/FinancePrintableInvoiceSheet.tsx`, `src/components/FinanceAllInOnePanel.tsx`, `src/components/FinanceBankStatementsView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local)
+- **Build / Teste:** Build + E2E paritate (`verify_parity_detail_light.png`) + `audit-gatekeeper` în curs
+
+### 2026-12-15 16:50 — Fix ordine React Hooks înaintea return-urilor timpurii în `FinanceAllInOnePanel.tsx`
+- **Autor:** Antigravity
+- **Ce s-a făcut:** Mutate `sidebarCounts` (`useMemo`) și `onSidebarCountsChange` (`useEffect`) înaintea ramurilor `if (viewRoute.kind === 'emit')` / `if (viewRoute.kind === 'detail')`, prevenind eroarea `Rendered fewer hooks than expected` la deschiderea editorului de emitere factură sau a paginii de detalii A4.
+- **Fișiere:** `src/components/FinanceAllInOnePanel.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local)
+- **Build / Teste:** Verificare `verify_smart_invoice_parity_e2e.mjs` (emitere/detalii/P&L) + `verify_full_smart_invoice_e2e.mjs` + `audit-gatekeeper` în curs
+
+### 2026-12-15 16:48 — Integrare submeniu Smart Invoice direct sub „Facturare” în sidebar-ul principal
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - Eliminat complet al doilea sidebar intern din `FinanceAllInOnePanel.tsx` și mutat arborele de navigare Smart Invoice (`SMART_INVOICE_NAV_CONFIG`: `Facturi ▾`, `Bancă & Extrase ▾` și cele 7 pagini independente cu badge-uri live de numărare) direct în sidebar-ul principal Blue Trans (`<nav aria-label="Meniu principal">`) sub butonul `Facturare` din `App.tsx`, cu transmitere controlată prin `TmsOperationsView.tsx` și păstrarea selectorului compact mobil pe `< lg`;
+  - Ajustat selectorul Light Mode pentru butoane active `.apple-btn-prominent` din `src/index.css` și redat lățimea completă pe desktop tabelului `Facturi Emise`.
+- **Fișiere:** `src/components/FinanceAllInOnePanel.tsx`, `src/components/TmsOperationsView.tsx`, `src/App.tsx`, `src/index.css`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local)
+- **Build / Teste:** `npx tsc -b && npx vite build` PASS; `verify_full_smart_invoice_e2e.mjs` PASS (1 singur `<aside>`, 0 overflow); `audit-gatekeeper` în rulare
+
+### 2026-12-15 16:41 — Aliniere 1:1 cu Smart Invoice (Sidebar Vertical, Canvas Curat, Carduri Lunare & Izolare Deconturi)
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - Înlocuite cele două rânduri suprapuse de pastile și headerul redundant din `FinanceAllInOnePanel.tsx` cu sidebar-ul vertical arborescent 1:1 Smart Invoice (`Navigare Smart Invoice`: `Facturi ▾`, `Bancă & Extrase ▾`, plus secțiunile independente și selector mobil `16px` pe `< lg`) și ajustată lățimea tabelului `Facturi Emise` astfel încât toate butoanele circulare de acțiune să încapă integral pe `1440×900` fără tăiere laterală;
+  - Mutat `<DriverExpensesPanel />` din `TmsOperationsView.tsx` prin prop-ul `driverExpensesSlot` exclusiv în tab-ul `Bonuri & Deconturi` (eliminat de sub restul ecranelor financiare);
+  - Aliniate 1:1 pe canvas ecranele `FinanceExternalAndAllView.tsx` (drag & drop pe pagină, acordeoane lunare colapsabile `Luna [count]` + monedă, butoane circulare + `+ Factură Externă`), `FinanceBankStatementsView.tsx` (toggle inline `Extrase | Evidență Bancă`, `BankBalancesStrip`, acordeoane lunare cu `Inițial → Final`), și `FinanceSpvRadarAndClosingView.tsx` (titluri `<h1>` direct pe canvas și controale `rounded-full`).
+- **Fișiere:** `src/components/FinanceAllInOnePanel.tsx`, `src/components/FinanceExternalAndAllView.tsx`, `src/components/FinanceBankStatementsView.tsx`, `src/components/FinanceSpvRadarAndClosingView.tsx`, `src/components/TmsOperationsView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, în așteptare confirmare push)
+- **Build / Teste:** `npx tsc -b && npx vite build` PASS (`3.52s`); `verify_full_smart_invoice_e2e.mjs` PASS (exit 0: `FULL SMART INVOICE E2E VERIFICATION PASSED 100%!`); `audit-gatekeeper` executat după ultima modificare
+
+### 2026-12-15 16:25 — Eliminare subtitluri explicative din modulul Financiar
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - Șterse complet textele descriptive / subtitlurile lungi de sub titluri din `FinanceAllInOnePanel.tsx` (ex. `Facturare RO e-Factura UBL 2.1 · ...`), `FinanceExternalAndAllView.tsx`, `FinanceBankStatementsView.tsx`, `FinanceSpvRadarAndClosingView.tsx` și `FinancePnlReceivablesView.tsx`, păstrând exclusiv titlul curat, datele financiare și badge-ul Curs BNR (plus verificat 0 emoji în UI).
+- **Fișiere:** `src/components/FinanceAllInOnePanel.tsx`, `src/components/FinanceExternalAndAllView.tsx`, `src/components/FinanceBankStatementsView.tsx`, `src/components/FinanceSpvRadarAndClosingView.tsx`, `src/components/FinancePnlReceivablesView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, în așteptare confirmare push)
+- **Build / Teste:** `npx tsc -b && npx vite build` PASS; `verify_full_smart_invoice_e2e.mjs` PASS; `audit-gatekeeper` în rulare
+
+### 2026-12-15 16:23 — Integrare completă Smart Invoice (Extrase Bancare, Facturi Externe, SEPA, SPV/SAGA, Radar TVA & Portal Contabil)
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - Creat motorul `financeBankAndExternalEngine.mjs` + rutele `/api/tms/finance/{external,bank,sepa,cash,recurring,saga,accountant-portal}*` și `/api/public/accountant-portal*` în `tmsServer.mjs` (parsare extrase bancare PDF/CSV/MT940/CAMT.053 XML + solduri inițiale/finale + Strip IBAN, reconciliere automată/manuală cu plăți, detectare `Documente Lipsă Bancă`, parsare UBL 2.1 XML & PDF facturi externe, export SEPA `pain.001.001.03` XML, export contabil SAGA XML, Radar TVA D300 + proiecție Cash-Flow 30/60 zile și checklist închidere lună);
+  - Adăugat interfața client și parsarea browser (`src/utils/financeFileParserClient.ts`, `src/data/tmsSyncClient.ts`) și modulele UI în macOS Tahoe Dark/Light: `FinanceExternalAndAllView.tsx` (`Evidență Facturi` unificată, `Facturi Externe` cu import PDF/XML & preseturi furnizori, `Bonuri & Deconturi` conectate la `driverExpenses`), `FinanceBankStatementsView.tsx` (`Extrase de Cont`, `Evidență Bancă`, `Documente Lipsă Bancă`, `Casă & Chitanțe` cu tipărire, `Lot Plăți SEPA & Scut IBAN`), `FinanceSpvRadarAndClosingView.tsx` (`Hub SPV ANAF`, `Watchdog 5 Zile & Închidere SAGA`, `Radar TVA & Cash-Flow` cu `AreaChart` Recharts, `Portal Contabil & SAGA`, `Facturi Recurente`) și `PublicAccountantPortal.tsx` (`/portal-contabil/:token`);
+  - Actualizat `FinanceAllInOnePanel.tsx` cu navigare grupată Smart Invoice pe 2 rânduri (5 grupuri + 18 pagini), `src/App.tsx` (`/portal-contabil/:token`), `TmsOperationsView.tsx` (`driverExpenses`), și `src/index.css` (contrast badge-uri pe tab-uri active în Light Mode).
+- **Fișiere:** `financeBankAndExternalEngine.mjs`, `financeEngine.mjs`, `tmsServer.mjs`, `src/data/tmsSyncClient.ts`, `src/utils/financeFileParserClient.ts`, `src/components/FinanceExternalAndAllView.tsx`, `src/components/FinanceBankStatementsView.tsx`, `src/components/FinanceSpvRadarAndClosingView.tsx`, `src/components/PublicAccountantPortal.tsx`, `src/components/FinanceAllInOnePanel.tsx`, `src/components/TmsOperationsView.tsx`, `src/App.tsx`, `src/index.css`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, în așteptare confirmare push)
+- **Build / Teste:** `node --check financeBankAndExternalEngine.mjs financeEngine.mjs tmsServer.mjs server.mjs` PASS; `npx tsc -b && npx vite build` PASS (0 erori); E2E `verify_full_smart_invoice_e2e.mjs` PASS (import CSV extras BT `17.814,50 EUR`, `Auto-Reconciliere`, `Documente Lipsă Bancă` -> creare factură externă, import XML UBL `DKV EURO SERVICE`, `Casă & Chitanțe`, SEPA `pain.001.001.03` XML, SAGA XML export, Radar TVA & Cash-Flow Recharts `AreaChart`, șablon Recurent, Portal Contabil incognito `/portal-contabil/:token` + download XML SAGA `200`, RBAC `SOFER`/`DISPECER` `403`, Mobile `390×844` & `320×568` `0px` overflow & inputuri `>=16px`, `0` erori console/page/HTTP); `audit-gatekeeper`: 48/48 `🟢 VERDE — 100% SIGUR PENTRU PUSH`
+
+### 2026-12-15 15:32 — Paritate completă Smart Invoice în Modulul Financiar (Emitere, Detalii A4, P&L Live Recharts & Creanțe)
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - Înlocuit popup-ul mic de emitere și modalul vechi `viewingInvoice` din `TmsOperationsView.tsx` cu fluxul complet Smart Invoice în workspace: `FinanceEmitInvoiceView.tsx` (editor full-page tip Oblio: Serie/Număr, Data emiterii/scadenței, Monedă multi-valută + Curs BNR + IBAN, căutare & autocomplete client + interogare ANAF/VIES, tabel multi-linie `Linii factură` cu `Cod/Denumire/U.M./Cant./TVA%/Preț/Valoare`, `Calculator Valutar`, `Taxare inversă Art. 196`, câmpuri opționale Transport & Legal, `Previzualizare PDF A4`, `Salvează Ciornă`, `Emite Factura`) și `FinanceInvoiceDetailView.tsx` (`← Înapoi`, bară flotantă `.apple-glass` cu acțiuni + `Trimite în SPV` / `Validată SPV · Nemodificabilă` + `Storno`, **4 carduri Inspector** cu Watchdog 5z ANAF & Cod UIT editabil inline, și previzualizare live `.apple-doc-stage` / `.apple-doc-paper` via `FinancePrintableInvoiceSheet.tsx` cu QR EPC069-12 & UBL 2.1 XML);
+  - Reconstruit `FinanceAllInOnePanel.tsx` pe structura Smart Invoice: header + 5 carduri KPI clicabile, banner Watchdog SPV 5 zile (OUG 120/2021), toolbar pe un singur rând (perioade `Toate|Azi|Lună|Luna trec.|An|Interval`, filtre `Ciornă`/`Emise`/`SPV`, căutare pill), tabel cu butoane circulare `.apple-btn-glass` + rând `tfoot` totaluri + carduri mobile iOS, dialog accesibil de confirmare ștergere (fără `window.confirm`), și modul `FinancePnlReceivablesView.tsx` cu grafic `Recharts` `ComposedChart` 12 luni (`VenituriNete`/`CheltuieliNete`/`ProfitNet`), defalcare lunară P&L, `Recuperare Creanțe` pe praguri (`În termen`, `1–7z`, `8–15z`, `16–29z`, `≥30z`) + `Confirmare Sold PDF`/`Somație PDF` + QR EPC, `Viteză Plată Clienți` (`Rapid`/`Normal`/`Lent`) și `Istoric Încasări`;
+  - Extins `financeEngine.mjs`, `tmsServer.mjs` (`/api/tms/finance/invoice/upsert`, `/delete`, `/send-spv`), `src/data/tmsSyncClient.ts`, `PublicFinanceClientPortal.tsx` (print A4 multi-linie) și `src/index.css` (`.apple-*` Light/Dark parity + fix contrast tab-uri `[role="tab"]` în Light Mode).
+- **Fișiere:** `financeEngine.mjs`, `tmsServer.mjs`, `src/data/tmsSyncClient.ts`, `src/index.css`, `src/components/FinancePrintableInvoiceSheet.tsx`, `src/components/FinanceEmitInvoiceView.tsx`, `src/components/FinanceInvoiceDetailView.tsx`, `src/components/FinancePnlReceivablesView.tsx`, `src/components/FinanceAllInOnePanel.tsx`, `src/components/PublicFinanceClientPortal.tsx`, `src/components/TmsOperationsView.tsx`, `package.json`, `package-lock.json`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, în așteptare confirmare push)
+- **Build / Teste:** `node --check financeEngine.mjs tmsServer.mjs server.mjs authServer.mjs dbPostgres.mjs` PASS; `npx tsc -b && npx vite build` PASS (0 erori); E2E `verify_smart_invoice_parity_e2e.mjs` PASS (`Emite Factura` `201` -> 4 carduri Inspector + A4 paper + UIT + plată parțială + `SPV` lock -> ciornă & ștergere accesibilă -> P&L Recharts Dark/Light + `Recuperare Creanțe` + `Viteză Plată` -> Portal Client incognito izolat + RBAC `SOFER` `403` -> Mobile `390×844` & `320×568` cu `0px` overflow & inputuri `>=16px`, `0` erori console/page/HTTP)
+
+### 2026-12-15 15:06 — Modul Financiar All-in-One Faza 1 (Facturi, Încasări, Restanțe, Remindere, Email & Portal Client)
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - Creat motorul financiar server-side `financeEngine.mjs` (serii automate `BTS`/`PRF`/`STR`/`RF`, TVA 21% RO vs 0% AE UE, curs BNR + diferențe de curs RON, registrul de încasări parțiale/integrale, aging creanțe `Curând`/`1–15z`/`16–30z`/`31–60z+`, Watchdog 5 zile SPV, coduri QR bancare EPC069-12 via `qrcode`, XML UBL 2.1, email politicos + fallback `Resend` / `Brevo` / `Outbox Local`, și linkuri CSPRNG `/portal-client/:token` cu redactare strictă a costurilor/marjelor interne);
+  - Adăugat endpoint-urile `/api/tms/finance/*`, `/api/public/client-portal*`, cron automat de remindere la 30 min (dezactivat în testele izolate), suport `brevoApiKey` și blocare/redactare strictă pentru rolul `SOFER` în `tmsServer.mjs`;
+  - Construit UI Apple Tahoe Light/Dark `FinanceAllInOnePanel.tsx` (sub-tab-uri `Facturi`, `Restanțe & Creanțe` cu PDF Confirmare Sold / Somație + QR EPC, `Linkuri Clienți`, `Email & Remindere`), portal public dedicat `PublicFinanceClientPortal.tsx` (`/portal-client/:token`), alerte clopoțel (`HeaderNotificationsMenu.tsx`), butoane rapide `Link Portal Client` în **Clienți**, inputuri `Resend`/`Brevo`/`Sender Email` în `Integrări API` (`TmsOperationsView.tsx`), tipuri/API în `src/data/tmsSyncClient.ts` și rutare publică în `src/App.tsx`;
+  - Adăugat `smart_invoice_export.zip` și `_smart_invoice_ref/` în `.gitignore` / `.dockerignore`.
+- **Fișiere:** `financeEngine.mjs`, `tmsServer.mjs`, `src/data/tmsSyncClient.ts`, `src/components/FinanceAllInOnePanel.tsx`, `src/components/PublicFinanceClientPortal.tsx`, `src/components/HeaderNotificationsMenu.tsx`, `src/components/TmsOperationsView.tsx`, `src/App.tsx`, `package.json`, `package-lock.json`, `.gitignore`, `.dockerignore`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, în așteptare confirmare push)
+- **Build / Teste:** `node --check` (0 erori); `npx tsc -b && npx vite build` PASS; E2E `verify_finance_faza1_e2e.mjs` PASS (emitere RO 21%, încasare parțială, storno, Confirmare Sold & Somație A4 PDF + EPC QR, Portal Client izolat fără costuri/marje interne + XML, Reminder/Email + sandbox HTML preview, RBAC `SOFER` `403`, iOS `>=16px` + `0px` overflow Dark/Light `1440×900`, `390×844`, `320×568`, `0` erori console/page/HTTP)
+
+### 2026-12-10 20:57 — Eliminare fundal albastru navy de pe antetul tabelelor (`fleet-list-th`) în Dark Mode
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - Înlocuit `background-color: rgba(15, 23, 42, 0.88) !important` de pe `.fleet-list-th` (antetul tabelelor din **Clienți**, **Comenzi & curse**, **Flotă**, **Șoferi**, **Facturare**, **Utilizatori** și **Import**) cu tokenul neutru macOS Tahoe `--ui-thead-bg` (`rgba(34, 34, 36, 0.94)` în Dark Mode și `rgba(246, 246, 248, 0.95)` în Light Mode) în `src/index.css`;
+  - Înlocuit `rgba(148, 163, 184, ...)` din `TAHOE_CELL_BORDER_STYLE`, `TAHOE_HEADER_STICKY_STYLE` și `getTahoeRowStyle` (`src/components/ListViewControls.tsx`) cu `--ui-separator`, `--ui-separator-strong` și `--ui-row-alt`, plus neutralizat backdrop-urile/umbrele navy reziduale din `src/index.css`.
+- **Fișiere:** `src/index.css`, `src/components/ListViewControls.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, în așteptare confirmare push)
+- **Build / Teste:** `npx tsc -b && npx vite build` PASS; Puppeteer `verify_table_header_neutral.mjs` (`Clienți`, `Comenzi & curse`, `Flotă` — Dark `rgba(34, 34, 36, 0.94)` + Light `rgba(246, 246, 248, 0.95)` + `390x844` mobile, `0` erori, `0px` overflow) PASS
+
 ### 2026-12-10 18:38 — Rezolvare geocodare, distanță & clasificare din adresa exactă (eliminare fallback fals Oradea)
 - **Autor:** Antigravity
 - **Ce s-a făcut:**

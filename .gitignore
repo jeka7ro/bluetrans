@@ -7,4 +7,6 @@ dist/
 .env
 .env.*
 !.env.example
+smart_invoice_export.zip
+_smart_invoice_ref/
 

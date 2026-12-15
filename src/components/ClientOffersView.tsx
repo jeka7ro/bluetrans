@@ -763,7 +763,7 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
               </div>
 
               {effectivePublicUrl && (
-                <div className="px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-[11px] text-[#64D2FF] font-mono break-all">
+                <div className="px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-[11px] text-[#64D2FF] break-all">
                   {effectivePublicUrl}
                 </div>
               )}

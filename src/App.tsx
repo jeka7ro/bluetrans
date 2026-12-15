@@ -22,6 +22,9 @@ import {
   BarChart3,
   Lock,
   KeyRound,
+  ChevronDown,
+  FileText,
+  Landmark,
 } from 'lucide-react';
 import {
   INITIAL_TRAILERS,
@@ -45,8 +48,12 @@ import {
   formatCountryBadge,
 } from './data/mockData';
 import { PublicClientOfferView } from './components/PublicClientOfferView';
+import { PublicFinanceClientPortal } from './components/PublicFinanceClientPortal';
+import { PublicAccountantPortal } from './components/PublicAccountantPortal';
 import {
   resolvePublicOfferRouteFromLocation,
+  resolvePublicClientPortalRouteFromLocation,
+  resolvePublicAccountantPortalRouteFromLocation,
   apiGetTmsState,
   apiBootstrapTmsState,
   apiSaveTmsState,
@@ -72,6 +79,7 @@ import {
   type SubmitDriverExpenseInput,
   type OfferLinkRecord,
   type OutboxEntry,
+  type FinanceAlertsSummary,
   type TmsWorkspacePayload,
 } from './data/tmsSyncClient';
 import { ControlCenterView } from './components/ControlCenterView';
@@ -106,6 +114,11 @@ import {
   type ExtendedFleetTechRecord,
   type InvoiceRecord,
 } from './components/TmsOperationsView';
+import {
+  SMART_INVOICE_NAV_CONFIG,
+  type FinanceModuleTab,
+  type FinanceSidebarCounts,
+} from './components/FinanceAllInOnePanel';
 import {
   FLEET_ITEMS_SYNC_EVENT,
   FLEET_VIN_DATABASE,
@@ -408,6 +421,16 @@ export function App() {
     return Boolean(new URLSearchParams(window.location.search).get('invite')?.trim());
   });
   const [activeTab, setActiveTab] = useState<string>(initialSession.activeTab);
+  const [financeModuleTab, setFinanceModuleTab] = useState<FinanceModuleTab>('invoices');
+  const [financeRouteResetNonce, setFinanceRouteResetNonce] = useState<number>(0);
+  const [financeSidebarCounts, setFinanceSidebarCounts] = useState<FinanceSidebarCounts>({});
+  const [sidebarFinanceExpanded, setSidebarFinanceExpanded] = useState<boolean>(
+    () => initialSession.activeTab === 'invoicing'
+  );
+  const [sidebarFinanceGroups, setSidebarFinanceGroups] = useState<{
+    facturi: boolean;
+    banca: boolean;
+  }>({ facturi: true, banca: true });
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     try {
       const saved = localStorage.getItem(THEME_STORAGE_KEY);
@@ -742,6 +765,7 @@ export function App() {
   const [offerLinks, setOfferLinks] = useState<OfferLinkRecord[]>([]);
   const [exchangeMatches, setExchangeMatches] = useState<SmartGroupageMatch[]>([]);
   const [outbox, setOutbox] = useState<OutboxEntry[]>([]);
+  const [financeAlerts, setFinanceAlerts] = useState<FinanceAlertsSummary | null>(null);
   const [driverMessages, setDriverMessages] = useState<
     Record<string, Array<{ id: string; from: 'driver' | 'admin'; text: string; time: string }>>
   >({});
@@ -877,6 +901,7 @@ export function App() {
     if (Array.isArray(ws.offerLinks)) setOfferLinks(ws.offerLinks);
     if (Array.isArray(ws.exchangeMatches)) setExchangeMatches(ws.exchangeMatches);
     if (Array.isArray(ws.outbox)) setOutbox(ws.outbox);
+    if (ws.financeAlerts !== undefined) setFinanceAlerts(ws.financeAlerts || null);
     if (ws.driverMessages) setDriverMessages(ws.driverMessages);
     if (ws.driverCheckins) setDriverCheckins(ws.driverCheckins);
     if (ws.lastCargoTrackSyncAt) setLastCargoTrackSyncAt(ws.lastCargoTrackSyncAt);
@@ -1322,6 +1347,7 @@ export function App() {
     }
     const sameTab = activeTab === tab;
     setActiveTab(tab);
+    setSidebarFinanceExpanded(tab === 'invoicing');
     setMobileMoreOpen(false);
     if (trailerId) {
       setSelectedTrailerId(trailerId);
@@ -3347,8 +3373,12 @@ export function App() {
         id: 'invoicing',
         label: 'Facturare',
         shortLabel: 'Facturi',
-        sub: 'Facturi · CMR · e-Factura XML',
+        sub: 'Facturi · Restanțe · Email · Portal',
         icon: Receipt,
+        badge:
+          financeAlerts && financeAlerts.kpis.overdueInvoicesCount > 0
+            ? `${financeAlerts.kpis.overdueInvoicesCount}`
+            : undefined,
         roles: ['ADMIN', 'DISPECER', 'FINANCIAR'] as UserRoleType[],
       },
       {
@@ -3463,6 +3493,8 @@ export function App() {
     navItems.find((n) => n.id === navGroupOf(activeTab)) || navItems[0];
 
   const publicOfferRoute = resolvePublicOfferRouteFromLocation();
+  const publicClientPortalRoute = resolvePublicClientPortalRouteFromLocation();
+  const publicAccountantPortalRoute = resolvePublicAccountantPortalRouteFromLocation();
 
   const driverPortalRoute = resolveDriverPortalRouteFromLocation(
     trailers.map((t) => t.id)
@@ -3769,7 +3801,29 @@ export function App() {
         }))
         : [];
 
+    const financeOverdueNotifs: HeaderNotificationItem[] =
+      financeAlerts?.overdueInvoices?.map((inv) => ({
+        id: `fin-overdue:${inv.invoiceNo}`,
+        kind: 'finance_overdue' as const,
+        title: `Factură restantă ${inv.invoiceNo} (+${inv.daysDelta}z)`,
+        subtitle: `${inv.client} · Rest ${inv.remainingAmount.toFixed(2)} ${inv.currency} (Scadență ${inv.dueDate})`,
+        timeLabel: inv.dueDate,
+        targetTab: 'invoicing',
+      })) || [];
+
+    const spvWatchdogNotifs: HeaderNotificationItem[] =
+      financeAlerts?.spvExpiringInvoices?.map((inv) => ({
+        id: `fin-spv:${inv.invoiceNo}`,
+        kind: 'spv_watchdog' as const,
+        title: `Watchdog 5 zile SPV: ${inv.invoiceNo}`,
+        subtitle: `${inv.client} · Termen legal SPV: ${inv.spvDueDate}`,
+        timeLabel: inv.spvDueDate,
+        targetTab: 'invoicing',
+      })) || [];
+
     return [
+      ...financeOverdueNotifs,
+      ...spvWatchdogNotifs,
       ...driverChatNotifs,
       ...expenseNotifs,
       ...fleetDocNotifs,
@@ -3780,6 +3834,7 @@ export function App() {
     effectiveNotificationRole,
     effectiveUnitId,
     effectiveUnitTractor,
+    financeAlerts,
     driverMessages,
     planningCards,
     driverExpenses,
@@ -3904,6 +3959,32 @@ export function App() {
       <I18nProvider>
         <PublicClientOfferView
           token={publicOfferRoute.token}
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        />
+      </I18nProvider>
+    );
+  }
+
+  // Link public Portal Client Self-Service (/portal-client/<token> sau ?portal-client=<token>) — fără autentificare
+  if (publicClientPortalRoute.isPublicClientPortal && publicClientPortalRoute.token) {
+    return (
+      <I18nProvider>
+        <PublicFinanceClientPortal
+          token={publicClientPortalRoute.token}
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        />
+      </I18nProvider>
+    );
+  }
+
+  // Link public Portal Contabil & SAGA (/portal-contabil/<token> sau ?portal-contabil=<token>) — fără autentificare
+  if (publicAccountantPortalRoute.isPublicAccountantPortal && publicAccountantPortalRoute.token) {
+    return (
+      <I18nProvider>
+        <PublicAccountantPortal
+          token={publicAccountantPortalRoute.token}
           theme={theme}
           onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         />
@@ -4162,56 +4243,188 @@ export function App() {
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = navGroupOf(activeTab) === item.id;
+              const isFinanceParent = item.id === 'invoicing';
+              const showFinanceTree = isFinanceParent && sidebarFinanceExpanded;
+
+              const selectFinanceSection = (nextSubTab: FinanceModuleTab) => {
+                setFinanceModuleTab(nextSubTab);
+                setFinanceRouteResetNonce((n) => n + 1);
+                if (activeTab !== 'invoicing') {
+                  handleNavigate('invoicing');
+                } else {
+                  setSidebarFinanceExpanded(true);
+                  setMobileMoreOpen(false);
+                }
+              };
 
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-current={isActive ? 'page' : undefined}
-                  onClick={() => {
-                    handleNavigate(navTarget(item.id));
-                    setMobileMoreOpen(false);
-                  }}
-                  className={`tps-nav-tab-btn w-full text-left px-3.5 py-1.5 rounded-[13px] font-semibold border flex items-center justify-between group cursor-pointer ${isActive
-                    ? 'tps-sidebar-item-active'
-                    : 'border-transparent hover:bg-white/8 text-white/80 hover:text-white'
-                    }`}
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <Icon
-                      className={`w-[17px] h-[17px] shrink-0 transition-transform duration-200 group-hover:scale-105 ${isActive
-                        ? ''
-                        : item.highlight
-                          ? 'text-[#FF9F0A]'
-                          : 'text-[var(--tenant-accent-text)] opacity-85'
-                        }`}
-                    />
-                    <div className="truncate">
-                      <div className="tps-sidebar-title text-[13px] font-semibold leading-tight truncate">
-                        {item.label}
-                      </div>
-                      <div
-                        className={`tps-sidebar-sub text-[10.5px] leading-tight truncate mt-0.5 ${isActive ? 'text-white/80' : 'text-white/45'
-                          }`}
-                      >
-                        {item.sub}
-                      </div>
-                    </div>
-                  </div>
-
-                  {item.badge && (
-                    <span
-                      className={`tps-sidebar-badge ml-2 px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${isActive
-                        ? 'bg-white/25 text-white'
-                        : item.highlight
-                          ? 'bg-[#FF9F0A]/20 text-[#FF9F0A] border border-[#FF9F0A]/30'
-                          : 'bg-white/10 text-white/75'
+                <div key={item.id} className="space-y-0.5">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={() => {
+                        if (isFinanceParent && isActive) {
+                          setSidebarFinanceExpanded((prev) => !prev);
+                          setMobileMoreOpen(false);
+                        } else {
+                          handleNavigate(navTarget(item.id));
+                          setMobileMoreOpen(false);
+                        }
+                      }}
+                      className={`tps-nav-tab-btn flex-1 min-w-0 text-left px-3.5 py-1.5 rounded-[13px] font-semibold border flex items-center justify-between group cursor-pointer ${isActive
+                        ? 'tps-sidebar-item-active'
+                        : 'border-transparent hover:bg-white/8 text-white/80 hover:text-white'
                         }`}
                     >
-                      {item.badge}
-                    </span>
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Icon
+                          className={`w-[17px] h-[17px] shrink-0 transition-transform duration-200 group-hover:scale-105 ${isActive
+                            ? ''
+                            : item.highlight
+                              ? 'text-[#FF9F0A]'
+                              : 'text-[var(--tenant-accent-text)] opacity-85'
+                            }`}
+                        />
+                        <div className="truncate">
+                          <div className="tps-sidebar-title text-[13px] font-semibold leading-tight truncate">
+                            {item.label}
+                          </div>
+                          <div
+                            className={`tps-sidebar-sub text-[10.5px] leading-tight truncate mt-0.5 ${isActive ? 'text-white/80' : 'text-white/45'
+                              }`}
+                          >
+                            {item.sub}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0 ml-1">
+                        {item.badge && (
+                          <span
+                            className={`tps-sidebar-badge px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${isActive
+                              ? 'bg-white/25 text-white'
+                              : item.highlight
+                                ? 'bg-[#FF9F0A]/20 text-[#FF9F0A] border border-[#FF9F0A]/30'
+                                : 'bg-white/10 text-white/75'
+                              }`}
+                          >
+                            {item.badge}
+                          </span>
+                        )}
+                        {isFinanceParent && (
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 text-white/55 transition-transform duration-200 ${
+                              showFinanceTree ? '' : '-rotate-90'
+                            }`}
+                          />
+                        )}
+                      </div>
+                    </button>
+                  </div>
+
+                  {showFinanceTree && (
+                    <div
+                      role="group"
+                      aria-label="Submeniu Facturare Smart Invoice"
+                      className="ml-3.5 mt-1 mb-1.5 pl-2.5 border-l border-white/10 space-y-0.5"
+                    >
+                      {(
+                        [
+                          { key: 'facturi', label: 'Facturi', IconComp: FileText, items: SMART_INVOICE_NAV_CONFIG.facturi },
+                          { key: 'banca', label: 'Bancă & Extrase', IconComp: Landmark, items: SMART_INVOICE_NAV_CONFIG.banca },
+                        ] as const
+                      ).map(({ key, label, IconComp, items }) => {
+                        const groupActive = items.some((s) => s.id === financeModuleTab);
+                        const isGroupOpen = sidebarFinanceGroups[key];
+                        return (
+                          <div key={key}>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSidebarFinanceGroups((g) => ({ ...g, [key]: !isGroupOpen }))
+                              }
+                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1 rounded-full text-[12px] font-semibold transition-colors cursor-pointer ${
+                                groupActive
+                                  ? 'text-white bg-white/[0.06]'
+                                  : 'text-white/70 hover:text-white hover:bg-white/[0.05]'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <IconComp className="w-3.5 h-3.5 text-[#64D2FF] shrink-0" />
+                                <span className="truncate">{label}</span>
+                              </span>
+                              <ChevronDown
+                                className={`w-3 h-3 text-white/50 transition-transform ${
+                                  isGroupOpen ? '' : '-rotate-90'
+                                }`}
+                              />
+                            </button>
+
+                            {isGroupOpen && (
+                              <div className="ml-2.5 mt-0.5 mb-1 pl-2 border-l border-white/10 space-y-0.5">
+                                {items.map((sub) => {
+                                  const SubIcon = sub.icon;
+                                  const subActive = isActive && financeModuleTab === sub.id;
+                                  const cnt = financeSidebarCounts[sub.id];
+                                  return (
+                                    <button
+                                      key={sub.id}
+                                      type="button"
+                                      onClick={() => selectFinanceSection(sub.id)}
+                                      className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] transition-all cursor-pointer ${
+                                        subActive
+                                          ? 'apple-btn-prominent font-semibold text-white'
+                                          : 'text-white/70 hover:text-white hover:bg-white/[0.05]'
+                                      }`}
+                                    >
+                                      <span className="flex items-center gap-1.5 min-w-0">
+                                        <SubIcon className="w-3.5 h-3.5 shrink-0" />
+                                        <span className="truncate">{sub.label}</span>
+                                      </span>
+                                      {cnt !== undefined && cnt > 0 && (
+                                        <span className="text-[10px] tabular-nums opacity-75">{cnt}</span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+
+                      {/* Secțiuni independente */}
+                      <div className="pt-1 border-t border-white/10 space-y-0.5">
+                        {SMART_INVOICE_NAV_CONFIG.standalone.map((sub) => {
+                          const SubIcon = sub.icon;
+                          const subActive = isActive && financeModuleTab === sub.id;
+                          const cnt = financeSidebarCounts[sub.id];
+                          return (
+                            <button
+                              key={sub.id}
+                              type="button"
+                              onClick={() => selectFinanceSection(sub.id)}
+                              className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] transition-all cursor-pointer ${
+                                subActive
+                                  ? 'apple-btn-prominent font-semibold text-white'
+                                  : 'text-white/70 hover:text-white hover:bg-white/[0.05]'
+                              }`}
+                            >
+                              <span className="flex items-center gap-1.5 min-w-0">
+                                <SubIcon className="w-3.5 h-3.5 shrink-0" />
+                                <span className="truncate">{sub.label}</span>
+                              </span>
+                              {cnt !== undefined && cnt > 0 && (
+                                <span className="text-[10px] tabular-nums opacity-75">{cnt}</span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   )}
-                </button>
+                </div>
               );
             })}
           </nav>
@@ -4574,6 +4787,10 @@ export function App() {
                   onDeleteDriverExpense={handleDeleteDriverExpense}
                   productionMode={productionMode}
                   onWorkspaceReplaced={applyWorkspacePayload}
+                  financeModuleTab={financeModuleTab}
+                  onFinanceModuleTabChange={setFinanceModuleTab}
+                  financeRouteResetNonce={financeRouteResetNonce}
+                  onFinanceSidebarCountsChange={setFinanceSidebarCounts}
                 />
               )}
 

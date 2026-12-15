@@ -21,7 +21,9 @@ export type HeaderNotificationKind =
   | 'proposal'
   | 'order'
   | 'trip_assigned'
-  | 'doc_expiry';
+  | 'doc_expiry'
+  | 'finance_overdue'
+  | 'spv_watchdog';
 
 export interface HeaderNotificationItem {
   id: string;
@@ -79,6 +81,16 @@ const KIND_META: Record<
     label: 'Expirare act',
     icon: BtsAlertShieldIcon,
     toneClass: 'tps-notif-tone-rose',
+  },
+  finance_overdue: {
+    label: 'Factură restantă',
+    icon: BtsLedgerIcon,
+    toneClass: 'tps-notif-tone-rose',
+  },
+  spv_watchdog: {
+    label: 'Termen SPV 5 zile',
+    icon: BtsAlertShieldIcon,
+    toneClass: 'tps-notif-tone-amber',
   },
 };
 

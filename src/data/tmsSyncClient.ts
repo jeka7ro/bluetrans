@@ -151,6 +151,8 @@ export interface IntegrationStatusPayload {
     emailConfigured: boolean;
     senderEmail: string;
     maskedResend: string;
+    brevoConfigured?: boolean;
+    maskedBrevo?: string;
     whatsappConfigured: boolean;
     whatsappPhoneId: string;
     outboxCount: number;
@@ -568,9 +570,575 @@ export interface TmsWorkspacePayload {
   offerLinks: OfferLinkRecord[];
   exchangeMatches: SmartGroupageMatch[];
   outbox: OutboxEntry[];
+  financePayments?: FinancePaymentRecord[];
+  clientPortalLinks?: ClientPortalLinkRecord[];
+  financeEmailLogs?: FinanceEmailLogRecord[];
+  financeReminderConfig?: FinanceReminderConfig | null;
+  financeAlerts?: FinanceAlertsSummary | null;
   lastCargoTrackSyncAt?: string;
   lastExchangeScanAt?: string;
   integrationStatus?: IntegrationStatusPayload;
+}
+
+export type FinanceDocType = 'invoice' | 'proforma' | 'storno' | 'reinvoice';
+export type FinancePaymentMethod = 'bank' | 'cash' | 'card' | 'compensare';
+
+export interface FinancePaymentRecord {
+  id: string;
+  invoiceNo: string;
+  clientId?: string;
+  clientName: string;
+  amount: number;
+  currency: 'EUR' | 'RON';
+  amountRon: number;
+  bnrRate: number;
+  fxDiffRon: number;
+  method: FinancePaymentMethod;
+  reference: string;
+  paidAt: string;
+  notes?: string;
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface FinanceInvoiceLine {
+  id: string;
+  code?: string;
+  description: string;
+  unit: string;
+  quantity: number;
+  unitPrice: number;
+  vatRate: number;
+  total: number;
+}
+
+export interface MonthlyPnlRow {
+  monthIndex: number;
+  monthKey: string;
+  monthLabel: string;
+  monthShort: string;
+  revenueNetRon: number;
+  revenueVatRon: number;
+  directCostsRon: number;
+  driverExpensesNetRon: number;
+  totalExpensesNetRon: number;
+  operatingProfitNetRon: number;
+  profitMarginPct: number;
+  docsCount: number;
+}
+
+export interface PnlTotalsSummary {
+  year: number;
+  revenueNetRon: number;
+  revenueVatRon: number;
+  directCostsRon: number;
+  driverExpensesNetRon: number;
+  totalExpensesNetRon: number;
+  operatingProfitNetRon: number;
+  profitMarginPct: number;
+  docsCount: number;
+}
+
+export interface ClientPaymentSpeedRow {
+  clientKey: string;
+  clientId: string;
+  clientName: string;
+  clientVat: string;
+  avgDaysToPay: number;
+  hasPaidHistory: boolean;
+  onTimeRatePct: number;
+  paidInvoicesCount: number;
+  openInvoicesCount: number;
+  overdueInvoicesCount: number;
+  totalBilledRon: number;
+  openBalanceRon: number;
+  speedTier: 'fast' | 'normal' | 'slow';
+}
+
+export interface EnrichedFinanceInvoice {
+  id: string;
+  invoiceNo: string;
+  docType: FinanceDocType;
+  series: string;
+  client: string;
+  clientId?: string;
+  clientVat?: string;
+  clientRegCom?: string;
+  clientCountry?: string;
+  clientEmail?: string;
+  clientPhone?: string;
+  clientAddress?: string;
+  clientCity?: string;
+  companyIban?: string;
+  companyBank?: string;
+  tripRef: string;
+  trailerId: string;
+  route: string;
+  currency: 'EUR' | 'RON' | 'USD' | 'GBP';
+  bnrRateUsed: number;
+  issueDate: string;
+  dueDate: string;
+  spvDueDate: string;
+  revenueEur: number;
+  vatPct: number;
+  vatAmount: number;
+  grossTotal: number;
+  grossTotalEur: number;
+  grossTotalRon: number;
+  lines?: FinanceInvoiceLine[];
+  isReverseCharge?: boolean;
+  isDomesticRo: boolean;
+  directCostsEur: number;
+  groupageBonusEur: number;
+  netProfitEur: number;
+  marginPct: number;
+  paidAmount: number;
+  remainingAmount: number;
+  remainingEur: number;
+  remainingRon: number;
+  paymentPercent: number;
+  paymentState: 'unpaid' | 'partial' | 'paid' | 'cancelled';
+  normalizedStatus?: 'draft' | 'sent' | 'paid' | 'overdue' | 'cancelled';
+  isDraft?: boolean;
+  paymentsCount: number;
+  daysDelta: number;
+  isOverdue: boolean;
+  spvStatus: 'netrimis' | 'in_procesare' | 'validat' | 'eroare' | 'neaplicabil' | 'extern';
+  spvIndex?: string;
+  spvSentAt?: string;
+  spvDeadlineDelta: number;
+  spvWatchdogTriggered: boolean;
+  uitCode?: string;
+  stornoOfInvoiceNo?: string;
+  delegat?: string;
+  carteIdentitate?: string;
+  numarAviz?: string;
+  autoPlate?: string;
+  numarComanda?: string;
+  numarContract?: string;
+  dataContract?: string;
+  intocmitDe?: string;
+  punctLucru?: string;
+  notes?: string;
+  status: string;
+  smartBillStatus?: 'issued_live' | 'dry_run_preview';
+  smartBillSeries?: string;
+  smartBillNumber?: string;
+}
+
+export interface ReceivableClientSummary {
+  clientKey: string;
+  clientId: string;
+  clientName: string;
+  clientVat: string;
+  clientCountry: string;
+  clientEmail: string;
+  clientPhone: string;
+  clientAddress: string;
+  recommendedCreditLimitEur: number;
+  totalOpenEur: number;
+  totalOpenRon: number;
+  overdueOpenEur: number;
+  maxOverdueDays: number;
+  paymentSpeedScore: number;
+  creditLimitExceeded: boolean;
+  escalationStage: 'upcoming' | 'reminder' | 'late_notice' | 'summons';
+  buckets: {
+    upcoming: number;
+    d1_15: number;
+    d16_30: number;
+    d31_60: number;
+    d60_plus: number;
+  };
+  openInvoices: EnrichedFinanceInvoice[];
+  portalToken: string | null;
+  portalEnabled: boolean;
+}
+
+export interface ClientPortalLinkRecord {
+  id: string;
+  clientId: string;
+  clientName: string;
+  clientVat: string;
+  clientEmail: string;
+  clientPhone: string;
+  token: string;
+  isEnabled: boolean;
+  allowXmlDownload: boolean;
+  accessCount: number;
+  lastAccessedAt: string | null;
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface FinanceEmailLogRecord {
+  id: string;
+  at: string;
+  kind: 'invoice' | 'proforma' | 'reminder' | 'balance_confirm' | 'summons' | 'portal_invite';
+  invoiceNo: string;
+  recipientEmail: string;
+  recipientName: string;
+  ccEmail?: string;
+  subject: string;
+  status: 'trimis' | 'outbox_local' | 'eroare';
+  deliveryMode: string;
+  providerStatus: string;
+  messageId?: string;
+  sentBy: string;
+  htmlPreview?: string;
+}
+
+export interface FinanceReminderConfig {
+  enabled: boolean;
+  remindBeforeDays: number;
+  overdueDaysCsv: string;
+  ccAccountant: boolean;
+  accountantEmail: string;
+  customFooter: string;
+  ownerDigestEnabled: boolean;
+  ownerDigestEmail: string;
+  lastCronRunAt?: string;
+}
+
+export interface FinanceAlertsSummary {
+  kpis: {
+    totalReceivableEur: number;
+    totalOverdueEur: number;
+    overdueInvoicesCount: number;
+    dueSoonCount: number;
+    spvWatchdogCount: number;
+    collectedThisMonthEur: number;
+    collectionRatePct: number;
+  };
+  overdueInvoices: EnrichedFinanceInvoice[];
+  dueSoonInvoices: EnrichedFinanceInvoice[];
+  spvExpiringInvoices: EnrichedFinanceInvoice[];
+}
+
+export interface ExternalInvoiceRecord {
+  id: string;
+  direction: 'in' | 'out';
+  source: string;
+  supplierName: string;
+  supplierCUI: string;
+  supplierIban?: string;
+  invoiceNumber: string;
+  issueDate: string;
+  dueDate: string;
+  currency: string;
+  netAmount: number;
+  vatAmount: number;
+  total: number;
+  bnrRateUsed?: number;
+  totalRonApprox?: number;
+  category: string;
+  trailerId?: string;
+  fileName?: string;
+  fileType?: string;
+  notes?: string;
+  rawXml?: string | null;
+  isPaid: boolean;
+  paidAt?: string;
+  paidFromStatementTxId?: string;
+  isRead?: boolean;
+  spvIndex?: string;
+  createdAt?: string;
+}
+
+export interface BankStatementRecord {
+  id: string;
+  bankName: string;
+  iban: string;
+  currency: string;
+  statementNumber: string;
+  statementMonth: string;
+  periodStart: string;
+  periodEnd: string;
+  openingBalance: number;
+  closingBalance: number;
+  totalDebit: number;
+  totalCredit: number;
+  transactionsCount: number;
+  fileName: string;
+  fileType: string;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface BankTransactionRecord {
+  id: string;
+  statementId: string;
+  statementMonth: string;
+  txIndex: number;
+  txDate: string;
+  rawDate: string;
+  currency: string;
+  bankName: string;
+  accountIban: string;
+  direction: 'credit' | 'debit';
+  operationType: 'incasare' | 'plata' | 'card' | 'comision' | 'schimb_valutar';
+  amount: number;
+  debit: number | null;
+  credit: number | null;
+  runningBalance: number | null;
+  counterparty: string | null;
+  counterpartyCui: string | null;
+  counterpartyIban: string | null;
+  reference: string | null;
+  rawDescription: string;
+  matchedInvoiceType: 'emitted' | 'external' | 'receipt' | 'exempt' | null;
+  matchedInvoiceId: string | null;
+  resolutionNote?: string | null;
+  suggestedMatch?: { type: 'emitted' | 'external'; id: string; label: string; amount: number } | null;
+}
+
+export interface BankBalanceCardItem {
+  iban: string;
+  bankName: string;
+  currency: string;
+  closingBalance: number;
+  statementMonth: string;
+  totalCredit: number;
+  totalDebit: number;
+}
+
+export interface MissingBankDocsPayload {
+  items: Array<BankTransactionRecord & { status: 'missing' | 'matched' | 'exempt'; amountRonApprox: number }>;
+  summary: {
+    totalCommercialCount: number;
+    missingCount: number;
+    matchedCount: number;
+    exemptCount: number;
+    coveragePercent: number;
+    missingTotalRonApprox: number;
+  };
+}
+
+export interface CashReceiptRecord {
+  id: string;
+  series: string;
+  number: string;
+  invoiceNo?: string | null;
+  clientName: string;
+  clientCui?: string;
+  receiptDate: string;
+  amount: number;
+  currency: string;
+  description: string;
+  status: 'valid' | 'cancelled';
+}
+
+export interface CashRegisterEntryRecord {
+  id: string;
+  entryDate: string;
+  direction: 'in' | 'out';
+  docType: string;
+  docNumber: string;
+  partnerName?: string;
+  partnerCui?: string;
+  description: string;
+  amount: number;
+  currency: string;
+  cashReceiptId?: string | null;
+}
+
+export interface RecurringTemplateRecord {
+  id: string;
+  clientName: string;
+  clientVat?: string;
+  clientEmail?: string;
+  description: string;
+  amount: number;
+  currency: string;
+  vatRate: number;
+  frequency: 'monthly' | 'quarterly';
+  nextRunDate: string;
+  active: boolean;
+}
+
+export interface SpvMessageRecord {
+  id: string;
+  direction: 'trimis' | 'primit';
+  invoiceNo: string;
+  partnerName: string;
+  partnerCui?: string;
+  spvIndex?: string;
+  date: string;
+  amount: number;
+  currency: string;
+  status: string;
+}
+
+export interface AccountantPortalLinkRecord {
+  id: string;
+  label: string;
+  email: string;
+  token: string;
+  isEnabled: boolean;
+  accessCount: number;
+  lastAccessedAt: string | null;
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface VatAndCashFlowRadarData {
+  vatMonth: string;
+  vatDueDate: string;
+  horizonDays: 30 | 60;
+  vatRadar: {
+    collectedVatRon: number;
+    collectedBaseNetRon: number;
+    deductibleVatSpvRon: number;
+    deductibleVatReceiptsRon: number;
+    totalDeductibleVatRon: number;
+    netVatPayableRon: number;
+    direction: 'payable' | 'recoverable' | 'zero';
+  };
+  availableBalances: {
+    totalBankRon: number;
+    totalCashRon: number;
+    startingAvailableRon: number;
+    expectedInflowsRon: number;
+    expectedOutflowsRon: number;
+    projectedEndRon: number;
+  };
+  timeline: Array<{
+    date: string;
+    shortDate: string;
+    projectedBalanceRon: number;
+    inflowsRon: number;
+    outflowsRon: number;
+  }>;
+  upcomingEvents: Array<{
+    id: string;
+    date: string;
+    kind: string;
+    title: string;
+    partnerName: string;
+    amountOriginal: number;
+    currency: string;
+    amountRon: number;
+    signedImpactRon: number;
+    projectedBalanceAfterRon: number;
+    isOverdue: boolean;
+  }>;
+}
+
+export interface MonthEndClosingChecklistData {
+  monthKey: string;
+  readinessPct: number;
+  passedCount: number;
+  totalChecks: number;
+  checks: Array<{
+    id: string;
+    title: string;
+    passed: boolean;
+    detail: string;
+  }>;
+}
+
+export interface FinanceOverviewPayload {
+  today: string;
+  bnrRateEur: number;
+  enrichedInvoices: EnrichedFinanceInvoice[];
+  receivablesByClient: ReceivableClientSummary[];
+  monthlyPnl?: MonthlyPnlRow[];
+  pnlTotals?: PnlTotalsSummary;
+  clientPaymentSpeeds?: ClientPaymentSpeedRow[];
+  kpis: FinanceAlertsSummary['kpis'];
+  payments: FinancePaymentRecord[];
+  emailLogs: FinanceEmailLogRecord[];
+  reminderLogs?: Array<Record<string, unknown>>;
+  reminderConfig: FinanceReminderConfig;
+  clientPortalLinks: ClientPortalLinkRecord[];
+  seq?: {
+    seriesPrefix: string;
+    invoiceNextNum: number;
+    proformaNextNum: number;
+    stornoNextNum: number;
+    reinvoiceNextNum: number;
+  };
+  alerts: FinanceAlertsSummary;
+  externalInvoices?: ExternalInvoiceRecord[];
+  bankStatements?: BankStatementRecord[];
+  bankTransactions?: BankTransactionRecord[];
+  bankBalancesStrip?: BankBalanceCardItem[];
+  totalBankRon?: number;
+  bankMatchedCount?: number;
+  bankSuggestionsCount?: number;
+  missingBankDocs?: MissingBankDocsPayload;
+  cashReceipts?: CashReceiptRecord[];
+  cashRegisterEntries?: CashRegisterEntryRecord[];
+  recurringTemplates?: RecurringTemplateRecord[];
+  spvMessages?: SpvMessageRecord[];
+  accountantPortalLinks?: AccountantPortalLinkRecord[];
+  vatAndCashFlowRadar?: VatAndCashFlowRadarData;
+  monthEndClosing?: MonthEndClosingChecklistData;
+}
+
+export interface PublicClientPortalPayload {
+  supplier: {
+    companyName: string;
+    companyCif: string;
+    companyRegCom: string;
+    companyAddress: string;
+    companyIban: string;
+    companySwift: string;
+  };
+  client: {
+    name: string;
+    vatCode: string;
+    email: string;
+    phone: string;
+    allowXmlDownload: boolean;
+  };
+  summary: {
+    totalInvoices: number;
+    openInvoicesCount: number;
+    overdueCount: number;
+    totalOpenEur: number;
+    overdueEur: number;
+    paidCount: number;
+  };
+  invoices: Array<{
+    invoiceNo: string;
+    docType: FinanceDocType;
+    tripRef: string;
+    route: string;
+    trailerId: string;
+    issueDate: string;
+    dueDate: string;
+    currency: 'EUR' | 'RON';
+    netAmount: number;
+    vatPct: number;
+    vatAmount: number;
+    grossTotal: number;
+    paidAmount: number;
+    remainingAmount: number;
+    paymentPercent: number;
+    paymentState: 'unpaid' | 'partial' | 'paid' | 'cancelled';
+    isOverdue: boolean;
+    daysDelta: number;
+    status: string;
+    spvIndex?: string;
+    uitCode?: string;
+    lines?: FinanceInvoiceLine[];
+    notes?: string;
+    clientRegCom?: string;
+    clientAddress?: string;
+    clientCity?: string;
+    epcQrPayload?: string;
+    epcQrDataUrl?: string;
+  }>;
+  payments: Array<{
+    id: string;
+    invoiceNo: string;
+    amount: number;
+    currency: string;
+    method: string;
+    reference: string;
+    paidAt: string;
+  }>;
 }
 
 export interface PublicOfferSnapshot {
@@ -1238,5 +1806,547 @@ export async function apiSyncOnrcOpenData(
     headers: authHeaders(authToken, tenantId),
     body: JSON.stringify({ tenantId, force }),
   });
+  return res.json();
+}
+
+export function resolvePublicClientPortalRouteFromLocation(): {
+  isPublicClientPortal: boolean;
+  token: string;
+} {
+  if (typeof window === 'undefined') {
+    return { isPublicClientPortal: false, token: '' };
+  }
+  const pathname = decodeURIComponent(window.location.pathname || '/').replace(/\/+$/, '');
+  const params = new URLSearchParams(window.location.search || '');
+  if (pathname.startsWith('/portal-client/')) {
+    const token = pathname.slice('/portal-client/'.length).split('/')[0] || '';
+    return { isPublicClientPortal: Boolean(token), token };
+  }
+  const qToken = params.get('portal-client') || '';
+  if (qToken) {
+    return { isPublicClientPortal: true, token: qToken };
+  }
+  return { isPublicClientPortal: false, token: '' };
+}
+
+export function buildPublicClientPortalUrl(token: string): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  return `${origin}/portal-client/${encodeURIComponent(token)}`;
+}
+
+export function buildPublicClientPortalXmlUrl(token: string, invoiceNo: string): string {
+  return `/api/public/client-portal/xml?token=${encodeURIComponent(token)}&invoiceNo=${encodeURIComponent(invoiceNo)}`;
+}
+
+export async function apiFetchPublicClientPortal(token: string): Promise<{
+  ok: boolean;
+  portal?: PublicClientPortalPayload;
+  error?: string;
+}> {
+  const res = await fetch(`/api/public/client-portal?token=${encodeURIComponent(token)}`);
+  return res.json();
+}
+
+export async function apiFetchFinanceOverview(
+  authToken: string,
+  tenantId: string
+): Promise<{ ok: boolean; overview?: FinanceOverviewPayload; error?: string }> {
+  const res = await fetch(
+    `/api/tms/finance/overview?tenantId=${encodeURIComponent(tenantId)}`,
+    { headers: { Authorization: `Bearer ${authToken}` } }
+  );
+  return res.json();
+}
+
+export async function apiUpsertFinanceInvoice(
+  authToken: string,
+  tenantId: string,
+  payload: Record<string, unknown>
+): Promise<{
+  ok: boolean;
+  invoice?: EnrichedFinanceInvoice;
+  overview?: FinanceOverviewPayload;
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/finance/invoice/upsert', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiUpdateFinanceInvoiceMeta(
+  authToken: string,
+  tenantId: string,
+  payload: Record<string, unknown>
+): Promise<{
+  ok: boolean;
+  overview?: FinanceOverviewPayload;
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/finance/invoice/update-meta', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiDeleteFinanceInvoice(
+  authToken: string,
+  tenantId: string,
+  invoiceNo: string
+): Promise<{
+  ok: boolean;
+  overview?: FinanceOverviewPayload;
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/finance/invoice/delete', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, invoiceNo }),
+  });
+  return res.json();
+}
+
+export async function apiSendFinanceInvoiceToSpv(
+  authToken: string,
+  tenantId: string,
+  invoiceNo: string
+): Promise<{
+  ok: boolean;
+  spvIndex?: string;
+  spvStatus?: string;
+  invoice?: EnrichedFinanceInvoice;
+  overview?: FinanceOverviewPayload;
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/finance/invoice/send-spv', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, invoiceNo }),
+  });
+  return res.json();
+}
+
+export async function apiRecordFinancePayment(
+  authToken: string,
+  tenantId: string,
+  payload: {
+    invoiceNo: string;
+    amount: number;
+    currency?: 'EUR' | 'RON';
+    method: FinancePaymentMethod;
+    reference?: string;
+    paidAt?: string;
+    notes?: string;
+  }
+): Promise<{
+  ok: boolean;
+  payment?: FinancePaymentRecord;
+  overview?: FinanceOverviewPayload;
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/finance/payment/record', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiDeleteFinancePayment(
+  authToken: string,
+  tenantId: string,
+  paymentId: string
+): Promise<{
+  ok: boolean;
+  overview?: FinanceOverviewPayload;
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/finance/payment/delete', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, paymentId }),
+  });
+  return res.json();
+}
+
+export async function apiSendFinanceEmail(
+  authToken: string,
+  tenantId: string,
+  payload: {
+    kind: FinanceEmailLogRecord['kind'];
+    invoiceNo?: string;
+    clientId?: string;
+    clientName?: string;
+    clientVat?: string;
+    toEmail: string;
+    subject?: string;
+    customMessage?: string;
+    attachXml?: boolean;
+  }
+): Promise<{
+  ok: boolean;
+  entry?: FinanceEmailLogRecord;
+  portalUrl?: string;
+  overview?: FinanceOverviewPayload;
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/finance/email/send', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiSendFinanceReminder(
+  authToken: string,
+  tenantId: string,
+  payload: { invoiceNo: string; toEmail?: string }
+): Promise<{
+  ok: boolean;
+  entry?: FinanceEmailLogRecord;
+  overview?: FinanceOverviewPayload;
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/finance/reminder/send', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiSaveFinanceReminderConfig(
+  authToken: string,
+  tenantId: string,
+  payload: Partial<FinanceReminderConfig> & { runNow?: boolean }
+): Promise<{
+  ok: boolean;
+  reminderConfig?: FinanceReminderConfig;
+  runResult?: { checked: number; sent: number; skipped: number } | null;
+  overview?: FinanceOverviewPayload;
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/finance/reminder/config', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiManageClientPortalLink(
+  authToken: string,
+  tenantId: string,
+  payload: {
+    action?: 'get-or-create' | 'toggle-enabled' | 'toggle-xml' | 'regenerate-token';
+    linkId?: string;
+    clientId?: string;
+    clientName?: string;
+    clientVat?: string;
+    clientEmail?: string;
+    clientPhone?: string;
+    isEnabled?: boolean;
+    allowXmlDownload?: boolean;
+  }
+): Promise<{
+  ok: boolean;
+  link?: ClientPortalLinkRecord;
+  portalUrl?: string;
+  overview?: FinanceOverviewPayload;
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/finance/client-portal/manage', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiParseExternalInvoice(
+  authToken: string,
+  tenantId: string,
+  payload: { fileName: string; rawContent?: string; extractedText?: string }
+): Promise<{ ok: boolean; extracted?: Partial<ExternalInvoiceRecord>; error?: string }> {
+  const res = await fetch('/api/tms/finance/external/parse', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiUpsertExternalInvoice(
+  authToken: string,
+  tenantId: string,
+  payload: Partial<ExternalInvoiceRecord>
+): Promise<{
+  ok: boolean;
+  externalInvoice?: ExternalInvoiceRecord;
+  overview?: FinanceOverviewPayload;
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/finance/external/upsert', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiDeleteExternalInvoice(
+  authToken: string,
+  tenantId: string,
+  id: string
+): Promise<{ ok: boolean; overview?: FinanceOverviewPayload; workspace?: TmsWorkspacePayload; error?: string }> {
+  const res = await fetch('/api/tms/finance/external/delete', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, id }),
+  });
+  return res.json();
+}
+
+export async function apiParseBankStatement(
+  authToken: string,
+  tenantId: string,
+  payload: { fileName: string; rawContent?: string; base64?: string; extractedText?: string; currency?: string }
+): Promise<{
+  ok: boolean;
+  parsed?: { header: Partial<BankStatementRecord>; transactions: Array<Partial<BankTransactionRecord>> };
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/finance/bank/statement/parse', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiImportBankStatement(
+  authToken: string,
+  tenantId: string,
+  payload: Record<string, unknown>
+): Promise<{
+  ok: boolean;
+  statement?: BankStatementRecord;
+  transactionsImported?: number;
+  overview?: FinanceOverviewPayload;
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/finance/bank/statement/import', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiDeleteBankStatement(
+  authToken: string,
+  tenantId: string,
+  statementId: string
+): Promise<{ ok: boolean; overview?: FinanceOverviewPayload; error?: string }> {
+  const res = await fetch('/api/tms/finance/bank/statement/delete', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, statementId }),
+  });
+  return res.json();
+}
+
+export async function apiReconcileBankTransactions(
+  authToken: string,
+  tenantId: string,
+  payload: { mode?: 'auto' | 'manual'; txId?: string; matchType?: string | null; matchId?: string | null; resolutionNote?: string }
+): Promise<{
+  ok: boolean;
+  appliedCount?: number;
+  overview?: FinanceOverviewPayload;
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/finance/bank/reconcile', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiExportSepaXml(
+  authToken: string,
+  tenantId: string,
+  externalInvoiceIds: string[],
+  debtorIban?: string
+): Promise<{ ok: boolean; xml?: string; fileName?: string; error?: string }> {
+  const res = await fetch('/api/tms/finance/sepa/export', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, externalInvoiceIds, debtorIban }),
+  });
+  return res.json();
+}
+
+export async function apiUpsertCashEntry(
+  authToken: string,
+  tenantId: string,
+  payload: Record<string, unknown>
+): Promise<{ ok: boolean; overview?: FinanceOverviewPayload; error?: string }> {
+  const res = await fetch('/api/tms/finance/cash/upsert', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiDeleteCashEntry(
+  authToken: string,
+  tenantId: string,
+  id: string
+): Promise<{ ok: boolean; overview?: FinanceOverviewPayload; error?: string }> {
+  const res = await fetch('/api/tms/finance/cash/delete', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, id }),
+  });
+  return res.json();
+}
+
+export async function apiUpsertRecurringTemplate(
+  authToken: string,
+  tenantId: string,
+  payload: Record<string, unknown>
+): Promise<{ ok: boolean; overview?: FinanceOverviewPayload; error?: string }> {
+  const res = await fetch('/api/tms/finance/recurring/upsert', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiDeleteRecurringTemplate(
+  authToken: string,
+  tenantId: string,
+  id: string
+): Promise<{ ok: boolean; overview?: FinanceOverviewPayload; error?: string }> {
+  const res = await fetch('/api/tms/finance/recurring/delete', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, id }),
+  });
+  return res.json();
+}
+
+export async function apiExportSagaXml(
+  authToken: string,
+  tenantId: string,
+  monthKey?: string
+): Promise<{ ok: boolean; xml?: string; fileName?: string; error?: string }> {
+  const res = await fetch('/api/tms/finance/saga/export', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, monthKey }),
+  });
+  return res.json();
+}
+
+export async function apiManageAccountantPortal(
+  authToken: string,
+  tenantId: string,
+  payload: { action?: 'create' | 'toggle-enabled' | 'delete'; linkId?: string; label?: string; email?: string; isEnabled?: boolean }
+): Promise<{ ok: boolean; link?: AccountantPortalLinkRecord; portalUrl?: string; overview?: FinanceOverviewPayload; error?: string }> {
+  const res = await fetch('/api/tms/finance/accountant-portal/manage', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export function buildPublicAccountantPortalUrl(token: string): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  return `${origin}/portal-contabil/${encodeURIComponent(token)}`;
+}
+
+export function resolvePublicAccountantPortalRouteFromLocation(): {
+  isPublicAccountantPortal: boolean;
+  token: string;
+} {
+  if (typeof window === 'undefined') {
+    return { isPublicAccountantPortal: false, token: '' };
+  }
+  const pathname = decodeURIComponent(window.location.pathname || '/').replace(/\/+$/, '');
+  const params = new URLSearchParams(window.location.search || '');
+  if (pathname.startsWith('/portal-contabil/')) {
+    const token = pathname.slice('/portal-contabil/'.length).split('/')[0] || '';
+    return { isPublicAccountantPortal: Boolean(token), token };
+  }
+  const qToken = params.get('portal-contabil') || '';
+  if (qToken) {
+    return { isPublicAccountantPortal: true, token: qToken };
+  }
+  return { isPublicAccountantPortal: false, token: '' };
+}
+
+export function buildPublicAccountantSagaXmlUrl(token: string, month = ''): string {
+  return `/api/public/accountant-portal/saga-xml?token=${encodeURIComponent(token)}${month ? `&month=${encodeURIComponent(month)}` : ''}`;
+}
+
+export interface PublicAccountantPortalPayload {
+  tenantName: string;
+  supplier: { companyName: string; companyCif: string; companyRegCom: string; companyAddress: string };
+  label: string;
+  bnrRateEur: number;
+  emittedInvoices: Array<{
+    invoiceNo: string;
+    docType: FinanceDocType;
+    client: string;
+    clientVat?: string;
+    issueDate: string;
+    dueDate: string;
+    currency: string;
+    netAmount: number;
+    vatPct: number;
+    vatAmount: number;
+    grossTotal: number;
+    grossTotalRon: number;
+    paymentState: string;
+    spvStatus: string;
+    spvIndex?: string;
+  }>;
+  externalInvoices: ExternalInvoiceRecord[];
+  bankStatements: BankStatementRecord[];
+  bankBalancesStrip: BankBalanceCardItem[];
+  vatRadar: VatAndCashFlowRadarData['vatRadar'];
+  monthEndClosing: MonthEndClosingChecklistData;
+}
+
+export async function apiFetchPublicAccountantPortal(token: string): Promise<{
+  ok: boolean;
+  portal?: PublicAccountantPortalPayload;
+  error?: string;
+}> {
+  const res = await fetch(`/api/public/accountant-portal?token=${encodeURIComponent(token)}`);
   return res.json();
 }
