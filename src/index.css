@@ -333,6 +333,57 @@
   color: #d1fae5;
 }
 
+.planning-status-badge[data-workflow-status="PLANIFICAT"] {
+  background-color: rgba(10, 132, 255, 0.16);
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  color: #bfdbfe;
+}
+
+.planning-status-badge[data-workflow-status="DESCARCAT"] {
+  background-color: rgba(6, 182, 212, 0.16);
+  border: 1px solid rgba(34, 211, 238, 0.48);
+  color: #a5f3fc;
+}
+
+.planning-status-badge[data-workflow-status="FINALIZAT"] {
+  background-color: rgba(20, 184, 166, 0.16);
+  border: 1px solid rgba(45, 212, 191, 0.48);
+  color: #99f6e4;
+}
+
+.planning-status-badge[data-workflow-status="FACTURAT"] {
+  background-color: rgba(34, 197, 94, 0.18);
+  border: 1px solid rgba(74, 222, 128, 0.52);
+  color: #bbf7d0;
+}
+
+.planning-trip-card[data-workflow-status="DESCARCAT"] {
+  border-color: rgba(10, 132, 255, 0.52);
+}
+
+.planning-trip-card[data-workflow-status="DESCARCAT"] .planning-card-header {
+  background: linear-gradient(90deg, rgba(10, 132, 255, 0.22) 0%, rgba(28, 28, 30, 0.96) 100%);
+  border-bottom-color: rgba(56, 189, 248, 0.35);
+}
+
+.planning-trip-card[data-workflow-status="FINALIZAT"] {
+  border-color: rgba(48, 209, 88, 0.52);
+}
+
+.planning-trip-card[data-workflow-status="FINALIZAT"] .planning-card-header {
+  background: linear-gradient(90deg, rgba(48, 209, 88, 0.20) 0%, rgba(28, 28, 30, 0.96) 100%);
+  border-bottom-color: rgba(52, 211, 153, 0.35);
+}
+
+.planning-trip-card[data-workflow-status="FACTURAT"] {
+  border-color: rgba(20, 184, 166, 0.60);
+}
+
+.planning-trip-card[data-workflow-status="FACTURAT"] .planning-card-header {
+  background: linear-gradient(90deg, rgba(20, 184, 166, 0.24) 0%, rgba(28, 28, 30, 0.96) 100%);
+  border-bottom-color: rgba(45, 212, 191, 0.42);
+}
+
 /* Light Mode overrides for 7-Day Planning Trip Cards */
 [data-theme="light"] .planning-trip-card {
   background: #ffffff !important;
@@ -491,6 +542,332 @@
   border: 1px solid #34d399 !important;
   color: #065f46 !important;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06) !important;
+}
+
+[data-theme="light"] .planning-status-badge[data-workflow-status="PLANIFICAT"] {
+  background: #eff6ff !important;
+  border: 1px solid #93c5fd !important;
+  color: #1d4ed8 !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05) !important;
+}
+
+[data-theme="light"] .planning-status-badge[data-workflow-status="DESCARCAT"] {
+  background: #ecfeff !important;
+  border: 1px solid #67e8f9 !important;
+  color: #0e7490 !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05) !important;
+}
+
+[data-theme="light"] .planning-status-badge[data-workflow-status="FINALIZAT"] {
+  background: #f0fdfa !important;
+  border: 1px solid #5eead4 !important;
+  color: #0f766e !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05) !important;
+}
+
+[data-theme="light"] .planning-status-badge[data-workflow-status="FACTURAT"] {
+  background: #ecfdf5 !important;
+  border: 1px solid #6ee7b7 !important;
+  color: #047857 !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05) !important;
+}
+
+/* Smart Pending / Warehouse chips & Aligned Table Action Capsules */
+.orders-status-chip[data-order-state="pending"] {
+  background-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #e2e8f0;
+}
+
+.orders-status-chip[data-order-state="warehouse"] {
+  background-color: rgba(14, 165, 233, 0.15);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: #bae6fd;
+}
+
+.orders-waiting-sub {
+  color: #94a3b8;
+}
+
+[data-theme="light"] .orders-status-chip[data-order-state="pending"] {
+  background: #f8fafc !important;
+  border: 1px solid #cbd5e1 !important;
+  color: #334155 !important;
+}
+
+[data-theme="light"] .orders-status-chip[data-order-state="warehouse"] {
+  background: #f0f9ff !important;
+  border: 1px solid #7dd3fc !important;
+  color: #0369a1 !important;
+}
+
+[data-theme="light"] .orders-waiting-sub {
+  color: #475569 !important;
+}
+
+/* 4-step visual progress status inside Comenzi & Curse table (Varianta B) */
+.orders-step-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  background: transparent;
+}
+
+.orders-step-status[data-stage="pending"] .orders-step-label {
+  color: #cbd5e1;
+}
+
+.orders-step-status[data-stage="pending"] .orders-step-dot:first-child {
+  border-color: rgba(255, 159, 10, 0.55);
+}
+
+.orders-step-status[data-stage="warehouse"] .orders-step-label {
+  color: #7dd3fc;
+}
+
+.orders-step-status[data-stage="warehouse"] .orders-step-dot[data-active="true"] {
+  background: #38bdf8;
+  border-color: #38bdf8;
+}
+
+.orders-step-status[data-stage="PLANIFICAT"] .orders-step-label {
+  color: #93c5fd;
+}
+
+.orders-step-status[data-stage="PLANIFICAT"] .orders-step-dot[data-active="true"] {
+  background: #0a84ff;
+  border-color: #0a84ff;
+}
+
+.orders-step-status[data-stage="DESCARCAT"] .orders-step-label {
+  color: #67e8f9;
+}
+
+.orders-step-status[data-stage="DESCARCAT"] .orders-step-dot[data-active="true"] {
+  background: #06b6d4;
+  border-color: #06b6d4;
+}
+
+.orders-step-status[data-stage="FINALIZAT"] .orders-step-label {
+  color: #5eead4;
+}
+
+.orders-step-status[data-stage="FINALIZAT"] .orders-step-dot[data-active="true"] {
+  background: #14b8a6;
+  border-color: #14b8a6;
+}
+
+.orders-step-status[data-stage="FACTURAT"] .orders-step-label {
+  color: #86efac;
+}
+
+.orders-step-status[data-stage="FACTURAT"] .orders-step-dot[data-active="true"] {
+  background: #22c55e;
+  border-color: #22c55e;
+}
+
+.orders-fleet-sub {
+  color: #94a3b8;
+}
+
+[data-theme="light"] .orders-step-dot {
+  border-color: rgba(15, 23, 42, 0.18) !important;
+}
+
+[data-theme="light"] .orders-step-status[data-stage="pending"] .orders-step-label {
+  color: #475569 !important;
+}
+
+[data-theme="light"] .orders-step-status[data-stage="pending"] .orders-step-dot:first-child {
+  border-color: #d97706 !important;
+}
+
+[data-theme="light"] .orders-step-status[data-stage="warehouse"] .orders-step-label {
+  color: #0369a1 !important;
+}
+
+[data-theme="light"] .orders-step-status[data-stage="warehouse"] .orders-step-dot[data-active="true"] {
+  background: #0284c7 !important;
+  border-color: #0284c7 !important;
+}
+
+[data-theme="light"] .orders-step-status[data-stage="PLANIFICAT"] .orders-step-label {
+  color: #1d4ed8 !important;
+}
+
+[data-theme="light"] .orders-step-status[data-stage="PLANIFICAT"] .orders-step-dot[data-active="true"] {
+  background: #0070f3 !important;
+  border-color: #0070f3 !important;
+}
+
+[data-theme="light"] .orders-step-status[data-stage="DESCARCAT"] .orders-step-label {
+  color: #0e7490 !important;
+}
+
+[data-theme="light"] .orders-step-status[data-stage="DESCARCAT"] .orders-step-dot[data-active="true"] {
+  background: #0891b2 !important;
+  border-color: #0891b2 !important;
+}
+
+[data-theme="light"] .orders-step-status[data-stage="FINALIZAT"] .orders-step-label {
+  color: #0f766e !important;
+}
+
+[data-theme="light"] .orders-step-status[data-stage="FINALIZAT"] .orders-step-dot[data-active="true"] {
+  background: #0d9488 !important;
+  border-color: #0d9488 !important;
+}
+
+[data-theme="light"] .orders-step-status[data-stage="FACTURAT"] .orders-step-label {
+  color: #15803d !important;
+}
+
+[data-theme="light"] .orders-step-status[data-stage="FACTURAT"] .orders-step-dot[data-active="true"] {
+  background: #16a34a !important;
+  border-color: #16a34a !important;
+}
+
+[data-theme="light"] .orders-fleet-sub {
+  color: #475569 !important;
+}
+
+.tps-action-capsule {
+  width: 96px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 9999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.tps-action-main {
+  flex: 1 1 0%;
+  min-width: 0;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.tps-action-main[data-variant="primary"] {
+  color: #64d2ff;
+}
+
+.tps-action-main[data-variant="primary"]:hover {
+  background: rgba(10, 132, 255, 0.18);
+  color: #ffffff;
+}
+
+.tps-action-main[data-variant="neutral"] {
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.tps-action-main[data-variant="neutral"]:hover {
+  background: rgba(255, 255, 255, 0.10);
+  color: #ffffff;
+}
+
+.tps-action-divider {
+  width: 1px;
+  height: 14px;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.tps-action-icon {
+  width: 28px;
+  height: 100%;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.72);
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.tps-action-icon:hover {
+  background: rgba(255, 255, 255, 0.10);
+  color: #ffffff;
+}
+
+.tps-action-capsule button:focus,
+.tps-action-capsule button:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+.tps-action-capsule button:focus-visible {
+  background: rgba(10, 132, 255, 0.18);
+}
+
+[data-theme="light"] .tps-action-capsule {
+  background: #ffffff !important;
+  border-color: rgba(15, 23, 42, 0.14) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05) !important;
+}
+
+[data-theme="light"] .tps-action-main[data-variant="primary"] {
+  color: #0070f3 !important;
+}
+
+[data-theme="light"] .tps-action-main[data-variant="primary"]:hover {
+  background: rgba(0, 122, 255, 0.10) !important;
+  color: #0051b3 !important;
+}
+
+[data-theme="light"] .tps-action-main[data-variant="neutral"] {
+  color: #334155 !important;
+}
+
+[data-theme="light"] .tps-action-main[data-variant="neutral"]:hover {
+  background: rgba(15, 23, 42, 0.05) !important;
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .tps-action-divider {
+  background: rgba(15, 23, 42, 0.10) !important;
+}
+
+[data-theme="light"] .tps-action-icon {
+  color: #64748b !important;
+}
+
+[data-theme="light"] .tps-action-icon:hover {
+  background: rgba(15, 23, 42, 0.06) !important;
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .planning-trip-card[data-workflow-status="DESCARCAT"] {
+  border-color: rgba(2, 132, 199, 0.55) !important;
+}
+
+[data-theme="light"] .planning-trip-card[data-workflow-status="DESCARCAT"] .planning-card-header {
+  background: linear-gradient(90deg, rgba(14, 165, 233, 0.18) 0%, rgba(240, 249, 255, 0.96) 100%) !important;
+}
+
+[data-theme="light"] .planning-trip-card[data-workflow-status="FINALIZAT"] {
+  border-color: rgba(22, 163, 74, 0.55) !important;
+}
+
+[data-theme="light"] .planning-trip-card[data-workflow-status="FINALIZAT"] .planning-card-header {
+  background: linear-gradient(90deg, rgba(34, 197, 94, 0.18) 0%, rgba(240, 253, 244, 0.96) 100%) !important;
+}
+
+[data-theme="light"] .planning-trip-card[data-workflow-status="FACTURAT"] {
+  border-color: rgba(13, 148, 136, 0.62) !important;
+}
+
+[data-theme="light"] .planning-trip-card[data-workflow-status="FACTURAT"] .planning-card-header {
+  background: linear-gradient(90deg, rgba(20, 184, 166, 0.20) 0%, rgba(240, 253, 250, 0.96) 100%) !important;
 }
 
 @media (forced-colors: active) {
@@ -1039,8 +1416,11 @@ html.dark .bg-\[\#161f33\] {
 [data-theme="light"] .text-\[\#64D2FF\]\/90,
 [data-theme="light"] .text-sky-200,
 [data-theme="light"] .text-sky-300,
+[data-theme="light"] .text-sky-300\/85,
 [data-theme="light"] .text-sky-400,
+[data-theme="light"] .text-cyan-200,
 [data-theme="light"] .text-cyan-300,
+[data-theme="light"] .text-cyan-300\/85,
 [data-theme="light"] .text-cyan-400 {
   color: #0369a1 !important;
 }
@@ -1061,7 +1441,10 @@ html.dark .bg-\[\#161f33\] {
 [data-theme="light"] .text-\[\#FF9F0A\],
 [data-theme="light"] .text-\[\#FFD60A\],
 [data-theme="light"] .text-amber-200,
+[data-theme="light"] .text-amber-200\/85,
 [data-theme="light"] .text-amber-300,
+[data-theme="light"] .text-amber-300\/85,
+[data-theme="light"] .text-amber-300\/90,
 [data-theme="light"] .text-amber-400 {
   color: #b45309 !important;
 }
@@ -1129,6 +1512,8 @@ html.dark .bg-\[\#161f33\] {
 [data-theme="light"] .bg-blue-600 *,
 [data-theme="light"] .bg-blue-500,
 [data-theme="light"] .bg-blue-500 *,
+[data-theme="light"] .bg-rose-600,
+[data-theme="light"] .bg-rose-600 *,
 [data-theme="light"] .bg-rose-500,
 [data-theme="light"] .bg-rose-500 * {
   color: #ffffff !important;

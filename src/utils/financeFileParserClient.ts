@@ -11,6 +11,22 @@ export async function readFinanceDocumentForImport(file: File): Promise<ReadFina
   const fileName = file.name || 'document';
   const lower = fileName.toLowerCase();
 
+  if (lower.endsWith('.zip') || file.type === 'application/zip' || file.type === 'application/x-zip-compressed') {
+    const buf = await file.arrayBuffer();
+    let binary = '';
+    const bytes = new Uint8Array(buf);
+    const chunk = 8192;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return {
+      fileName,
+      rawContent: '',
+      extractedText: '',
+      base64: btoa(binary),
+    };
+  }
+
   if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
     let extractedText = '';
     try {

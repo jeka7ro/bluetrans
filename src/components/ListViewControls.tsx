@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   CheckSquare,
@@ -313,7 +314,7 @@ export const ViewModeToggle: React.FC<ViewModeToggleProps> = ({
   ariaLabel = 'Mod afișare',
 }) => (
   <div
-    className="tps-segmented-control inline-flex items-center rounded-full border border-white/10 shrink-0"
+    className="tps-segmented-control h-9 p-[3px] inline-flex items-center rounded-full border border-white/10 shrink-0"
     role="group"
     aria-label={ariaLabel}
   >
@@ -330,11 +331,11 @@ export const ViewModeToggle: React.FC<ViewModeToggleProps> = ({
           type="button"
           aria-pressed={active}
           onClick={() => onChange(id)}
-          className={`tps-segmented-item inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold cursor-pointer ${
+          className={`tps-segmented-item h-7 inline-flex items-center gap-1.5 rounded-full px-2.5 text-xs font-semibold leading-none whitespace-nowrap cursor-pointer ${
             active ? 'text-white' : 'text-white/70 hover:text-white'
           }`}
         >
-          <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+          <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           <span>{label}</span>
         </button>
       );
@@ -516,21 +517,27 @@ export const BulkActionBar: React.FC<BulkActionBarProps> = ({
 interface BulkDeleteConfirmModalProps {
   open: boolean;
   title: string;
+  subtitle?: string;
   count: number;
   previewLabels: string[];
   warningNote?: string;
+  confirmLabel?: string;
+  testId?: string;
   loading?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }
 
-/** Modal in-app de confirmare ștergere în masă (fără `window.confirm`). */
+/** Modal in-app de confirmare ștergere (element unic sau în masă, fără `window.confirm`). */
 export const BulkDeleteConfirmModal: React.FC<BulkDeleteConfirmModalProps> = ({
   open,
   title,
+  subtitle,
   count,
   previewLabels,
   warningNote,
+  confirmLabel,
+  testId,
   loading = false,
   onCancel,
   onConfirm,
@@ -538,26 +545,36 @@ export const BulkDeleteConfirmModal: React.FC<BulkDeleteConfirmModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !loading) onCancel();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!loading) onCancel();
+      }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [open, loading, onCancel]);
 
   if (!open) return null;
 
   const visiblePreview = previewLabels.slice(0, 5);
   const remainingCount = Math.max(0, previewLabels.length - visiblePreview.length);
+  const resolvedSubtitle =
+    subtitle ??
+    `${count} ${count === 1 ? 'înregistrare selectată' : 'înregistrări selectate'}`;
+  const resolvedConfirmLabel =
+    confirmLabel ?? (count <= 1 ? 'Confirmă ștergerea' : `Confirmă ștergerea (${count})`);
 
-  return (
+  const modalContent = (
     <div
-      className="fixed inset-0 z-[2100] bg-black/70 backdrop-blur-sm modal-backdrop-lock flex items-center justify-center p-4"
+      className="fixed inset-0 z-[9999] bg-black/70 backdrop-blur-sm modal-backdrop-lock flex items-center justify-center p-4"
       onClick={() => !loading && onCancel()}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="bulk-delete-modal-title"
+        data-testid={testId || 'confirm-delete-modal'}
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-md rounded-[24px] tahoe-glass border border-white/15 p-5 shadow-2xl space-y-4"
       >
@@ -571,7 +588,7 @@ export const BulkDeleteConfirmModal: React.FC<BulkDeleteConfirmModalProps> = ({
                 {title}
               </h3>
               <p className="text-xs text-white/65">
-                {count} {count === 1 ? 'înregistrare selectată' : 'înregistrări selectate'}
+                {resolvedSubtitle}
               </p>
             </div>
           </div>
@@ -590,7 +607,7 @@ export const BulkDeleteConfirmModal: React.FC<BulkDeleteConfirmModalProps> = ({
         {visiblePreview.length > 0 && (
           <div className="rounded-2xl tahoe-card-inner border border-white/10 p-3 space-y-1.5 text-xs">
             <div className="text-[11px] font-bold uppercase tracking-wider text-white/55">
-              Vor fi șterse definitiv:
+              {count <= 1 ? 'Element selectat pentru ștergere:' : 'Vor fi șterse definitiv:'}
             </div>
             <ul className="space-y-1 text-white/90 font-semibold">
               {visiblePreview.map((lbl, idx) => (
@@ -617,6 +634,7 @@ export const BulkDeleteConfirmModal: React.FC<BulkDeleteConfirmModalProps> = ({
           <button
             type="button"
             disabled={loading}
+            data-testid="confirm-delete-cancel-btn"
             onClick={onCancel}
             className="px-4 py-2 rounded-full tahoe-btn-secondary text-xs font-bold text-white cursor-pointer"
           >
@@ -625,15 +643,18 @@ export const BulkDeleteConfirmModal: React.FC<BulkDeleteConfirmModalProps> = ({
           <button
             type="button"
             disabled={loading}
+            data-testid="confirm-delete-submit-btn"
             onClick={onConfirm}
             className="px-4 py-2 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 transition"
           >
-            {loading ? 'Se șterge...' : `Confirmă ștergerea (${count})`}
+            {loading ? 'Se șterge...' : resolvedConfirmLabel}
           </button>
         </div>
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };
 
 interface ListPaginationBarProps {
@@ -739,8 +760,8 @@ export const ExportExcelButton: React.FC<ExportExcelButtonProps> = ({
   onClick,
   disabled = false,
   count,
-  label = 'Export Excel',
-  mobileLabel = 'Excel',
+  label = 'Export',
+  mobileLabel = 'Export',
   title,
   iconOnly = false,
   className = '',
@@ -759,18 +780,22 @@ export const ExportExcelButton: React.FC<ExportExcelButtonProps> = ({
       title={computedTitle}
       aria-label={computedTitle}
       className={`tahoe-btn-secondary ${
-        iconOnly ? 'w-8 h-8 rounded-full justify-center p-0' : 'px-3 py-1.5 gap-1.5'
-      } text-[11px] sm:text-xs font-bold inline-flex items-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 transition ${className}`}
+        iconOnly ? 'w-9 h-9 rounded-full justify-center p-0' : 'h-9 px-3 gap-1.5'
+      } text-xs font-semibold leading-none inline-flex items-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 transition ${className}`}
     >
       <FileSpreadsheet
         className="w-3.5 h-3.5 text-emerald-400 shrink-0"
         aria-hidden="true"
       />
       {!iconOnly && (
-        <>
-          <span className="sm:hidden">{mobileLabel}</span>
-          <span className="hidden sm:inline">{label}</span>
-        </>
+        label === mobileLabel ? (
+          <span>{label}</span>
+        ) : (
+          <>
+            <span className="sm:hidden">{mobileLabel}</span>
+            <span className="hidden sm:inline">{label}</span>
+          </>
+        )
       )}
     </button>
   );
@@ -790,7 +815,7 @@ interface ImportSpreadsheetButtonProps {
 export const ImportSpreadsheetButton: React.FC<ImportSpreadsheetButtonProps> = ({
   onClick,
   disabled = false,
-  label = 'Import Excel/CSV',
+  label = 'Import',
   mobileLabel = 'Import',
   title = 'Importă date din fișier Excel (.xlsx) sau CSV',
   iconOnly = false,
@@ -803,18 +828,22 @@ export const ImportSpreadsheetButton: React.FC<ImportSpreadsheetButtonProps> = (
     title={title}
     aria-label={title}
     className={`tahoe-btn-secondary ${
-      iconOnly ? 'w-8 h-8 rounded-full justify-center p-0' : 'px-3 py-1.5 gap-1.5'
-    } text-[11px] sm:text-xs font-bold inline-flex items-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 transition ${className}`}
+      iconOnly ? 'w-9 h-9 rounded-full justify-center p-0' : 'h-9 px-3 gap-1.5'
+    } text-xs font-semibold leading-none inline-flex items-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 transition ${className}`}
   >
     <Upload
       className="w-3.5 h-3.5 text-[#0A84FF] shrink-0"
       aria-hidden="true"
     />
     {!iconOnly && (
-      <>
-        <span className="sm:hidden">{mobileLabel}</span>
-        <span className="hidden sm:inline">{label}</span>
-      </>
+      label === mobileLabel ? (
+        <span>{label}</span>
+      ) : (
+        <>
+          <span className="sm:hidden">{mobileLabel}</span>
+          <span className="hidden sm:inline">{label}</span>
+        </>
+      )
     )}
   </button>
 );

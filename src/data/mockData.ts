@@ -62,6 +62,23 @@ export interface RouteSegment {
   softReservedLdm?: number; // Pentru regula obligatorie: ofertă în așteptare (ex. 3.0 LDM din 4.2) fără blocare definitivă
 }
 
+import type { OrderWorkflowStatus } from '../utils/orderWorkflowStatus';
+
+export type { OrderWorkflowStatus };
+
+export interface OrderStopCargoSplit {
+  palletType?: CargoPalletType;
+  pallets?: number;
+  weightTons?: number;
+  ldm?: number;
+  colli?: number;
+  tempReq?: number;
+  tempMin?: number;
+  tempMax?: number;
+  stackable?: boolean;
+  palletExchange?: boolean;
+}
+
 export interface OrderStopPoint {
   id: string;
   city: string;
@@ -72,6 +89,17 @@ export interface OrderStopPoint {
   date?: string;
   timeFrom?: string;
   timeTo?: string;
+  stopRef?: string;
+  palletType?: CargoPalletType;
+  pallets?: number;
+  weightTons?: number;
+  ldm?: number;
+  colli?: number;
+  tempReq?: number;
+  tempMin?: number;
+  tempMax?: number;
+  stackable?: boolean;
+  palletExchange?: boolean;
 }
 
 export type OrderDirectionKind = 'Import' | 'Export' | 'Intracomunitar' | 'Național';
@@ -99,10 +127,12 @@ export interface CargoOrder {
     | 'Nealocat'
     | 'Descărcat'
     | 'În depozit';
+  workflowStatus?: OrderWorkflowStatus;
   warehouseLocation?: string;
   warehouseTrailerId?: string;
   warehouseNote?: string;
   warehouseMovedAt?: string;
+  loadingDate?: string;
   loadingWindow: string;
   deliveryDeadline: string;
   stackable: boolean;
@@ -133,6 +163,7 @@ export interface CargoOrder {
   orderNotes?: string;
   extraPickups?: OrderStopPoint[];
   extraDeliveries?: OrderStopPoint[];
+  primaryDeliveryCargo?: OrderStopCargoSplit;
   estimatedCostEur?: number;
   deviationHours?: number;
 }
@@ -1069,8 +1100,9 @@ export const UNASSIGNED_ORDERS: CargoOrder[] = [
     tempZone: 'Zona 2 (Spate)',
     revenueEur: 420,
     status: 'Nealocat',
-    loadingWindow: 'Luni 15:30 - 17:00',
-    deliveryDeadline: 'Marți 16:00',
+    loadingDate: '2026-12-14',
+    loadingWindow: '14.12.2026 15:30 - 17:00',
+    deliveryDeadline: '15.12.2026 16:00',
     stackable: false,
     palletExchange: false,
   },
@@ -1088,8 +1120,9 @@ export const UNASSIGNED_ORDERS: CargoOrder[] = [
     tempZone: 'Zona 2 (Spate)',
     revenueEur: 550,
     status: 'Nealocat',
-    loadingWindow: 'Luni 15:30 - 17:00',
-    deliveryDeadline: 'Marți 16:00',
+    loadingDate: '2026-12-14',
+    loadingWindow: '14.12.2026 15:30 - 17:00',
+    deliveryDeadline: '15.12.2026 16:00',
     stackable: false,
     palletExchange: true,
   },
@@ -1107,8 +1140,9 @@ export const UNASSIGNED_ORDERS: CargoOrder[] = [
     tempZone: 'Zona 2 (Spate)',
     revenueEur: 340,
     status: 'Nealocat',
-    loadingWindow: 'Marți 09:30 - 11:00',
-    deliveryDeadline: 'Marți 16:00',
+    loadingDate: '2026-12-15',
+    loadingWindow: '15.12.2026 09:30 - 11:00',
+    deliveryDeadline: '15.12.2026 16:00',
     stackable: false,
     palletExchange: false,
   },
@@ -1126,8 +1160,9 @@ export const UNASSIGNED_ORDERS: CargoOrder[] = [
     tempZone: 'Zona 2 (Spate)',
     revenueEur: 1120,
     status: 'Nealocat',
-    loadingWindow: 'Luni 15:00 - 16:30',
-    deliveryDeadline: 'Marți 16:00',
+    loadingDate: '2026-12-14',
+    loadingWindow: '14.12.2026 15:00 - 16:30',
+    deliveryDeadline: '15.12.2026 16:00',
     stackable: false,
     palletExchange: true,
   },
@@ -1145,8 +1180,9 @@ export const UNASSIGNED_ORDERS: CargoOrder[] = [
     tempZone: 'Zona 2 (Spate)',
     revenueEur: 480,
     status: 'Nealocat',
-    loadingWindow: 'Luni 15:00 - 16:00',
-    deliveryDeadline: 'Marți 13:00',
+    loadingDate: '2026-12-14',
+    loadingWindow: '14.12.2026 15:00 - 16:00',
+    deliveryDeadline: '15.12.2026 13:00',
     stackable: false,
     palletExchange: false,
   },

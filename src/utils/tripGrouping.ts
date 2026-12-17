@@ -231,7 +231,7 @@ export function resolveStopCountryCode(
   fallbackAddressText = ''
 ): string {
   const combined = [stopText, fallbackAddressText].filter(Boolean).join(' ');
-  const explicitMatch = combined.match(/\(([A-Z]{2})\)/i);
+  const explicitMatch = combined.match(/\((?:[^()]*\b)?([A-Z]{2})\)/i);
   if (explicitMatch) {
     return explicitMatch[1].toUpperCase();
   }

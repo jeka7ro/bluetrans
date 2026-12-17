@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Download,
   Edit3,
+  FileArchive,
   FileCode2,
   FileText,
   Loader2,
@@ -13,6 +14,7 @@ import {
   MailOpen,
   Plus,
   Receipt,
+  RefreshCw,
   Search,
   Trash2,
   Upload,
@@ -20,7 +22,9 @@ import {
 } from 'lucide-react';
 import {
   apiDeleteExternalInvoice,
+  apiImportSpvFiles,
   apiParseExternalInvoice,
+  apiSyncSpv,
   apiUpsertExternalInvoice,
   type EnrichedFinanceInvoice,
   type ExternalInvoiceRecord,
@@ -28,6 +32,7 @@ import {
   type TmsWorkspacePayload,
 } from '../data/tmsSyncClient';
 import { readFinanceDocumentForImport } from '../utils/financeFileParserClient';
+import { SpvConnectAndImportModal, SpvStatusPill } from './FinanceSpvRadarAndClosingView';
 
 export interface FinanceDriverExpenseItem {
   id: string;
@@ -138,6 +143,9 @@ export const FinanceExternalAndAllView: React.FC<FinanceExternalAndAllViewProps>
   const [isSavingExt, setIsSavingExt] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const allInvoicesSpvFileRef = useRef<HTMLInputElement>(null);
+  const [showSpvModal, setShowSpvModal] = useState(false);
+  const [isSyncingSpv, setIsSyncingSpv] = useState(false);
 
   const [fSupplier, setFSupplier] = useState('');
   const [fCui, setFCui] = useState('');
@@ -197,9 +205,77 @@ export const FinanceExternalAndAllView: React.FC<FinanceExternalAndAllViewProps>
     setShowImportModal(true);
   };
 
+  const handleSpvBulkImport = async (files: FileList | File[]) => {
+    const arr = Array.from(files).filter((f) => /\.(xml|zip)$/i.test(f.name));
+    if (arr.length === 0) {
+      onNotify('Selectează fișiere .xml sau arhive .zip descărcate din portalul SPV ANAF.');
+      return;
+    }
+    setIsParsingFile(true);
+    try {
+      const prepared = await Promise.all(
+        arr.map(async (f) => {
+          const doc = await readFinanceDocumentForImport(f);
+          return {
+            fileName: doc.fileName,
+            rawContent: doc.rawContent,
+            extractedText: doc.extractedText,
+            base64: doc.base64,
+          };
+        })
+      );
+      const res = await apiImportSpvFiles(authToken, tenantId, prepared);
+      if (res.ok && res.overview) {
+        onOverviewUpdated(res.overview, res.workspace);
+        const parts: string[] = [];
+        if ((res.importedCount || 0) > 0) parts.push(`${res.importedCount} facturi importate`);
+        if ((res.updatedEmittedCount || 0) > 0) parts.push(`${res.updatedEmittedCount} emise confirmate SPV`);
+        if ((res.duplicateCount || 0) > 0) parts.push(`${res.duplicateCount} duplicate ignorate`);
+        onNotify(parts.join(' · ') || 'Fișierele SPV au fost procesate.');
+      } else {
+        onNotify(res.error || 'Nu s-au putut procesa fișierele XML / ZIP din SPV.');
+      }
+    } catch {
+      onNotify('Eroare la citirea fișierelor SPV.');
+    } finally {
+      setIsParsingFile(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      if (allInvoicesSpvFileRef.current) allInvoicesSpvFileRef.current.value = '';
+    }
+  };
+
+  const handleSyncSpvNow = async () => {
+    if (isSyncingSpv) return;
+    setIsSyncingSpv(true);
+    try {
+      const res = await apiSyncSpv(authToken, tenantId, 60);
+      if (res.ok && res.overview) {
+        onOverviewUpdated(res.overview, res.workspace);
+        onNotify(
+          `SPV sincronizat: ${res.imported || 0} facturi noi importate, ${res.updatedEmitted || 0} emise actualizate${res.limitHit ? ' (limită zilnică ANAF atinsă)' : ''}.`
+        );
+      } else if (res.needsAuth) {
+        setShowSpvModal(true);
+        onNotify(res.error || 'Conectează ANAF SPV sau încarcă arhiva XML / ZIP.');
+      } else {
+        onNotify(res.error || 'Sincronizarea cu ANAF SPV nu a reușit.');
+      }
+    } catch {
+      onNotify('Eroare conexiune la sincronizarea SPV ANAF.');
+    } finally {
+      setIsSyncingSpv(false);
+    }
+  };
+
   const handleFilesSelected = async (files: FileList | File[]) => {
     const arr = Array.from(files);
     if (arr.length === 0) return;
+    const hasZip = arr.some((f) => /\.zip$/i.test(f.name));
+    const allXmlMulti = arr.length > 1 && arr.every((f) => /\.xml$/i.test(f.name));
+    if (hasZip || allXmlMulti) {
+      await handleSpvBulkImport(arr);
+      return;
+    }
     setIsParsingFile(true);
     try {
       const f = arr[0];
@@ -437,9 +513,50 @@ export const FinanceExternalAndAllView: React.FC<FinanceExternalAndAllViewProps>
     return (
       <div className="space-y-3.5">
         <div className="flex items-center justify-between gap-3 flex-wrap px-0.5">
-          <h1 className="text-[22px] sm:text-[26px] font-bold tracking-[-0.026em] text-white leading-tight">
-            Evidență Facturi
-          </h1>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="text-[22px] sm:text-[26px] font-bold tracking-[-0.026em] text-white leading-tight">
+              Evidență Facturi
+            </h1>
+            <SpvStatusPill spvStatus={overview.spvStatus} onClick={() => setShowSpvModal(true)} />
+          </div>
+          {canManageMoney && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <input
+                ref={allInvoicesSpvFileRef}
+                type="file"
+                multiple
+                accept=".xml,.zip"
+                className="hidden"
+                onChange={(e) => e.target.files && void handleSpvBulkImport(e.target.files)}
+              />
+              <button
+                type="button"
+                disabled={isParsingFile}
+                onClick={() => allInvoicesSpvFileRef.current?.click()}
+                className="apple-btn-glass h-9 px-3.5 rounded-full text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {isParsingFile ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FileArchive className="w-3.5 h-3.5 text-[#64D2FF]" />
+                )}
+                <span>Încarcă XML / ZIP SPV</span>
+              </button>
+              <button
+                type="button"
+                disabled={isSyncingSpv}
+                onClick={() => void handleSyncSpvNow()}
+                className="apple-btn-prominent h-9 px-4 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {isSyncingSpv ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                <span>Sincronizează SPV</span>
+              </button>
+            </div>
+          )}
         </div>
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 tabular-nums">
           <div className="apple-surface px-3.5 py-2 flex flex-col justify-center gap-0.5">
@@ -647,6 +764,16 @@ export const FinanceExternalAndAllView: React.FC<FinanceExternalAndAllViewProps>
             </table>
           </div>
         </div>
+        <SpvConnectAndImportModal
+          open={showSpvModal}
+          onClose={() => setShowSpvModal(false)}
+          authToken={authToken}
+          tenantId={tenantId}
+          spvStatus={overview.spvStatus}
+          canManageMoney={canManageMoney}
+          onOverviewUpdated={onOverviewUpdated}
+          onNotify={onNotify}
+        />
       </div>
     );
   }
@@ -738,16 +865,20 @@ export const FinanceExternalAndAllView: React.FC<FinanceExternalAndAllViewProps>
     >
       {/* Header — Direct on Canvas matching Smart Invoice ExternalInvoices.tsx */}
       <div className="flex items-center justify-between gap-3 flex-wrap px-0.5">
-        <h1 className="text-[22px] sm:text-[26px] font-bold tracking-[-0.026em] text-white leading-tight">
-          Facturi Externe
-        </h1>
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <h1 className="text-[22px] sm:text-[26px] font-bold tracking-[-0.026em] text-white leading-tight">
+            Facturi Externe
+          </h1>
+          <SpvStatusPill spvStatus={overview.spvStatus} onClick={() => setShowSpvModal(true)} />
+        </div>
 
         {canManageMoney && (
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
             <input
               ref={fileInputRef}
               type="file"
-              accept=".pdf,.xml"
+              multiple
+              accept=".pdf,.xml,.zip"
               className="hidden"
               onChange={(e) => e.target.files && void handleFilesSelected(e.target.files)}
             />
@@ -755,11 +886,24 @@ export const FinanceExternalAndAllView: React.FC<FinanceExternalAndAllViewProps>
               type="button"
               disabled={isParsingFile}
               onClick={() => fileInputRef.current?.click()}
-              title="Importă PDF / XML"
-              aria-label="Importă PDF / XML"
-              className="apple-btn-glass w-9 h-9 rounded-full inline-flex items-center justify-center cursor-pointer"
+              title="Importă PDF / XML / ZIP SPV"
+              aria-label="Importă PDF / XML / ZIP SPV"
+              className="apple-btn-glass w-9 h-9 rounded-full inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
             >
               {isParsingFile ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              disabled={isSyncingSpv}
+              onClick={() => void handleSyncSpvNow()}
+              className="apple-btn-glass h-9 px-3.5 rounded-full text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {isSyncingSpv ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5 text-[#64D2FF]" />
+              )}
+              <span>Sync SPV</span>
             </button>
             <button
               type="button"
@@ -1316,6 +1460,17 @@ export const FinanceExternalAndAllView: React.FC<FinanceExternalAndAllViewProps>
           </div>,
           document.body
         )}
+
+      <SpvConnectAndImportModal
+        open={showSpvModal}
+        onClose={() => setShowSpvModal(false)}
+        authToken={authToken}
+        tenantId={tenantId}
+        spvStatus={overview.spvStatus}
+        canManageMoney={canManageMoney}
+        onOverviewUpdated={onOverviewUpdated}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

@@ -1279,3 +1279,398 @@ export function buildMonthEndClosingChecklist(ws, enrichedInvoices = [], bnrRate
     checks,
   };
 }
+
+const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+
+export function normalizeSpvCif(raw = '') {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/^RO/i, '')
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+/**
+ * Extrage fișierele XML UBL dintr-o arhivă ZIP descărcată din ANAF SPV
+ * (parsează Central Directory 0x02014b50, compatibil cu ZIP-urile Java cu Data Descriptor 0x08).
+ */
+export function extractXmlStringsFromZipBuffer(zipBuf) {
+  const buf = Buffer.isBuffer(zipBuf) ? zipBuf : Buffer.from(zipBuf || '');
+  if (buf.length < 22) return [];
+
+  const minOffset = Math.max(0, buf.length - 65558);
+  let eocdOffset = -1;
+  for (let i = buf.length - 22; i >= minOffset; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) return [];
+
+  const totalEntries = buf.readUInt16LE(eocdOffset + 10);
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  if (cdOffset >= buf.length || totalEntries === 0) return [];
+
+  const xmlFiles = [];
+  let ptr = cdOffset;
+  const maxEntries = Math.min(totalEntries, 200);
+  const MAX_UNCOMPRESSED_BYTES = 10 * 1024 * 1024;
+
+  for (let i = 0; i < maxEntries && ptr + 46 <= buf.length; i++) {
+    if (buf.readUInt32LE(ptr) !== 0x02014b50) break;
+    const compression = buf.readUInt16LE(ptr + 10);
+    const compSize = buf.readUInt32LE(ptr + 20);
+    const uncompSize = buf.readUInt32LE(ptr + 24);
+    const nameLen = buf.readUInt16LE(ptr + 28);
+    const extraLen = buf.readUInt16LE(ptr + 30);
+    const commentLen = buf.readUInt16LE(ptr + 32);
+    const localHeaderOffset = buf.readUInt32LE(ptr + 42);
+    const entryName = buf.toString('utf8', ptr + 46, Math.min(buf.length, ptr + 46 + nameLen));
+    ptr += 46 + nameLen + extraLen + commentLen;
+
+    const lower = entryName.toLowerCase();
+    if (
+      !lower.endsWith('.xml') ||
+      lower.includes('semnatura') ||
+      lower.startsWith('__macosx/') ||
+      uncompSize > MAX_UNCOMPRESSED_BYTES ||
+      compSize > MAX_UNCOMPRESSED_BYTES
+    ) {
+      continue;
+    }
+
+    if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+      continue;
+    }
+    const lNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+    const lExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen;
+    const dataEnd = dataStart + compSize;
+    if (dataStart < 0 || dataEnd > buf.length) continue;
+
+    const compressedSlice = buf.subarray(dataStart, dataEnd);
+    let outBuf = null;
+    if (compression === 0) {
+      outBuf = compressedSlice;
+    } else if (compression === 8) {
+      outBuf = zlib.inflateRawSync(compressedSlice, { maxOutputLength: MAX_UNCOMPRESSED_BYTES });
+    } else {
+      continue;
+    }
+
+    const xml = outBuf.toString('utf8').replace(/^\uFEFF/, '');
+    if (xml.includes('<') && /<(?:[a-z0-9_-]+:)?(?:Invoice|CreditNote)\b/i.test(xml)) {
+      xmlFiles.push({ entryName, xml });
+    }
+    if (xmlFiles.length >= 50) break;
+  }
+
+  return xmlFiles;
+}
+
+function decodeXmlEntities(raw = '') {
+  return String(raw || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .trim();
+}
+
+function extractUblPartyInfo(partyBlock = '') {
+  const block = String(partyBlock || '');
+  const registrationName = decodeXmlEntities(
+    block.match(/<(?:[a-z0-9_-]+:)?RegistrationName[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?RegistrationName>/i)?.[1] || ''
+  );
+  const partyName = decodeXmlEntities(
+    block.match(/<(?:[a-z0-9_-]+:)?PartyName[^>]*>[\s\S]*?<(?:[a-z0-9_-]+:)?Name[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?Name>/i)?.[1] ||
+      block.match(/<(?:[a-z0-9_-]+:)?Name[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?Name>/i)?.[1] ||
+      ''
+  );
+  const companyIds = Array.from(
+    block.matchAll(/<(?:[a-z0-9_-]+:)?CompanyID[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?CompanyID>/gi)
+  )
+    .map((m) => decodeXmlEntities(m[1]))
+    .filter(Boolean);
+  const normCifs = Array.from(new Set(companyIds.map(normalizeSpvCif).filter(Boolean)));
+  return {
+    name: registrationName || partyName || '',
+    cui: companyIds[0] || '',
+    normCifs,
+  };
+}
+
+function inferExternalCategoryFromText(text = '') {
+  const low = normalizeFinText(text);
+  if (/(dkv|omv|petrom|rompetrol|mol|as24|shell|motorina|diesel|adblue|combustibil|fuel)/i.test(low)) {
+    return 'Combustibil';
+  }
+  if (/(cnair|roviniet|vigneta|vignette|maut|toll|taxe\s+drum|autostrad)/i.test(low)) {
+    return 'Taxe Drum / Vignete';
+  }
+  if (/(service|reparat|anvelope|piese|schmitz|volvo|scania|thermo\s*king|carrier)/i.test(low)) {
+    return 'Service Flotă';
+  }
+  if (/(asigur|rca|casco|cmr|omniasig|allianz|groupama)/i.test(low)) {
+    return 'Asigurări / RCA / CMR';
+  }
+  if (/(aws|amazon|google|azure|cloudflare|soft|cloud|abonament|orange|vodafone|digi)/i.test(low)) {
+    return 'Cloud & Software';
+  }
+  return 'General';
+}
+
+export function parseSpvUblXmlDetailed(xmlText, opts = {}) {
+  const text = String(xmlText || '').replace(/^\uFEFF/, '').trim();
+  const rootMatch = text.match(/<(?:[a-z0-9_-]+:)?(Invoice|CreditNote)\b/i);
+  if (!rootMatch) return null;
+
+  const isCreditNoteRoot = /creditnote/i.test(rootMatch[1]);
+  const typeCode =
+    text.match(/<(?:[a-z0-9_-]+:)?(?:InvoiceTypeCode|CreditNoteTypeCode)[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?(?:InvoiceTypeCode|CreditNoteTypeCode)>/i)?.[1]?.trim() ||
+    '';
+  const isCreditNote = isCreditNoteRoot || typeCode === '381';
+
+  const supBlock =
+    text.match(/<(?:[a-z0-9_-]+:)?AccountingSupplierParty\b[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?AccountingSupplierParty>/i)?.[1] ||
+    '';
+  const cusBlock =
+    text.match(/<(?:[a-z0-9_-]+:)?AccountingCustomerParty\b[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?AccountingCustomerParty>/i)?.[1] ||
+    '';
+  const supInfo = extractUblPartyInfo(supBlock);
+  const cusInfo = extractUblPartyInfo(cusBlock);
+
+  const cleanTenantCif = normalizeSpvCif(opts.tenantCif || '');
+  let direction = opts.direction === 'out' ? 'out' : opts.direction === 'in' ? 'in' : 'in';
+  if (!opts.direction && cleanTenantCif) {
+    if (supInfo.normCifs.includes(cleanTenantCif) && !cusInfo.normCifs.includes(cleanTenantCif)) {
+      direction = 'out';
+    } else if (cusInfo.normCifs.includes(cleanTenantCif)) {
+      direction = 'in';
+    }
+  }
+
+  // Extragem numărul facturii din root (înainte de blocurile Party/Line)
+  const headerPrefix = text.slice(0, Math.min(text.length, 2400)).replace(/<(?:[a-z0-9_-]+:)?(?:UBLExtensions|AccountingSupplierParty|AccountingCustomerParty)[\s\S]*?<\/(?:[a-z0-9_-]+:)?(?:UBLExtensions|AccountingSupplierParty|AccountingCustomerParty)>/gi, '');
+  const invoiceNumber =
+    decodeXmlEntities(
+      headerPrefix.match(/<(?:[a-z0-9_-]+:)?ID[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?ID>/i)?.[1] || ''
+    ) || `SPV-${Date.now().toString().slice(-6)}`;
+  const issueDate =
+    text.match(/<(?:[a-z0-9_-]+:)?IssueDate[^>]*>\s*(\d{4}-\d{2}-\d{2})\s*<\/(?:[a-z0-9_-]+:)?IssueDate>/i)?.[1] ||
+    new Date().toISOString().slice(0, 10);
+  const dueDate =
+    text.match(/<(?:[a-z0-9_-]+:)?DueDate[^>]*>\s*(\d{4}-\d{2}-\d{2})\s*<\/(?:[a-z0-9_-]+:)?DueDate>/i)?.[1] ||
+    issueDate;
+  const currency = (
+    text.match(/<(?:[a-z0-9_-]+:)?DocumentCurrencyCode[^>]*>\s*([A-Z]{3})\s*<\/(?:[a-z0-9_-]+:)?DocumentCurrencyCode>/i)?.[1] ||
+    'RON'
+  ).toUpperCase();
+
+  const monetaryBlock =
+    text.match(/<(?:[a-z0-9_-]+:)?LegalMonetaryTotal\b[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?LegalMonetaryTotal>/i)?.[1] || text;
+  const rawNet = parseStatementAmount(
+    monetaryBlock.match(/<(?:[a-z0-9_-]+:)?TaxExclusiveAmount[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?TaxExclusiveAmount>/i)?.[1]
+  );
+  const rawTotal =
+    parseStatementAmount(
+      monetaryBlock.match(/<(?:[a-z0-9_-]+:)?TaxInclusiveAmount[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?TaxInclusiveAmount>/i)?.[1]
+    ) ??
+    parseStatementAmount(
+      monetaryBlock.match(/<(?:[a-z0-9_-]+:)?PayableAmount[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?PayableAmount>/i)?.[1]
+    ) ??
+    0;
+
+  // Alegem TaxTotal în moneda documentului (UBL RO în valută are 2 blocuri TaxTotal)
+  const taxBlocks = Array.from(
+    text.matchAll(/<(?:[a-z0-9_-]+:)?TaxTotal\b[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?TaxTotal>/gi)
+  ).map((m) => m[1]);
+  const preferredTaxBlock =
+    taxBlocks.find((b) => new RegExp(`currencyID=["']${currency}["']`, 'i').test(b)) || taxBlocks[0] || '';
+  const rawVat =
+    parseStatementAmount(
+      preferredTaxBlock.match(/<(?:[a-z0-9_-]+:)?TaxAmount[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?TaxAmount>/i)?.[1]
+    ) ?? 0;
+
+  const sign = isCreditNote ? -1 : 1;
+  const signedTotal = round2((rawTotal || 0) * sign * (rawTotal < 0 && sign < 0 ? -1 : 1));
+  const signedVat = round2((rawVat || 0) * sign * (rawVat < 0 && sign < 0 ? -1 : 1));
+  const signedNet =
+    rawNet !== null
+      ? round2(rawNet * sign * (rawNet < 0 && sign < 0 ? -1 : 1))
+      : round2(signedTotal - signedVat);
+
+  const supplierIban = decodeXmlEntities(
+    text.match(/<(?:[a-z0-9_-]+:)?PayeeFinancialAccount\b[^>]*>[\s\S]*?<(?:[a-z0-9_-]+:)?ID[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?ID>/i)?.[1] ||
+      ''
+  ).replace(/\s+/g, '').toUpperCase();
+
+  const itemNames = Array.from(
+    text.matchAll(/<(?:[a-z0-9_-]+:)?Item\b[^>]*>[\s\S]*?<(?:[a-z0-9_-]+:)?Name[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?Name>/gi)
+  )
+    .map((m) => decodeXmlEntities(m[1]))
+    .filter(Boolean)
+    .slice(0, 6);
+
+  const partnerInfo = direction === 'out' ? cusInfo : supInfo;
+  const category = inferExternalCategoryFromText(`${partnerInfo.name} ${itemNames.join(' ')}`);
+
+  return {
+    direction,
+    isCreditNote,
+    invoiceNumber,
+    issueDate,
+    dueDate,
+    currency,
+    netAmount: signedNet,
+    vatAmount: signedVat,
+    total: signedTotal,
+    partnerName: partnerInfo.name || (direction === 'out' ? 'Client SPV ANAF' : 'Furnizor SPV ANAF'),
+    partnerCui: partnerInfo.cui || '',
+    supCifs: supInfo.normCifs,
+    cusCifs: cusInfo.normCifs,
+    supplierIban,
+    itemsSummary: itemNames.join('; '),
+    category,
+    rawXml: text,
+  };
+}
+
+export function importSpvXmlIntoWorkspace(
+  ws,
+  {
+    xmlText,
+    direction,
+    tenantCif = '',
+    downloadId = '',
+    spvIndex = '',
+    fileName = 'spv.xml',
+    createdBy = 'SPV ANAF Sync',
+  }
+) {
+  ensureExtendedFinanceWorkspace(ws);
+  const parsed = parseSpvUblXmlDetailed(xmlText, { direction, tenantCif, fileName });
+  if (!parsed) {
+    return { imported: false, duplicate: false, updatedEmitted: false, error: 'XML invalid (lipsește Invoice / CreditNote UBL).' };
+  }
+
+  const cleanTenantCif = normalizeSpvCif(tenantCif);
+  if (cleanTenantCif && (parsed.supCifs.length > 0 || parsed.cusCifs.length > 0)) {
+    const cifMatchesExpected =
+      parsed.direction === 'in'
+        ? parsed.cusCifs.includes(cleanTenantCif) || parsed.cusCifs.length === 0
+        : parsed.supCifs.includes(cleanTenantCif) || parsed.supCifs.length === 0;
+    if (!cifMatchesExpected && optsHasStrictTenantMismatch(parsed, cleanTenantCif)) {
+      return {
+        imported: false,
+        duplicate: true,
+        updatedEmitted: false,
+        reason: `CIF diferit de ${cleanTenantCif}`,
+      };
+    }
+  }
+
+  const normNum = (s) =>
+    String(s || '')
+      .replace(/[^A-Za-z0-9]/g, '')
+      .toUpperCase()
+      .replace(/^0+/, '');
+  const cleanNum = normNum(parsed.invoiceNumber);
+  const cleanPartnerCui = normalizeSpvCif(parsed.partnerCui);
+
+  // Dacă este factură emisă de noi (`out`), actualizăm statusul SPV pe factura emisă fără dublare în Facturi Externe
+  if (parsed.direction === 'out' && cleanNum) {
+    const emittedIdx = (ws.invoices || []).findIndex((inv) => {
+      if (!inv) return false;
+      const eNum = normNum(inv.invoiceNo);
+      if (!eNum || eNum !== cleanNum) return false;
+      const eCui = normalizeSpvCif(inv.clientVat || '');
+      return !cleanPartnerCui || !eCui || eCui === cleanPartnerCui;
+    });
+    if (emittedIdx >= 0) {
+      const target = ws.invoices[emittedIdx];
+      ws.invoices[emittedIdx] = {
+        ...target,
+        spvStatus: 'validat',
+        spvIndex: target.spvIndex || String(spvIndex || downloadId || ''),
+        spvSentAt: target.spvSentAt || new Date().toISOString(),
+      };
+      return { imported: false, duplicate: false, updatedEmitted: true, invoiceNumber: target.invoiceNo };
+    }
+  }
+
+  // Deduplicare pe `spvDownloadId` sau `(număr factură + CUI furnizor)`
+  const dup = (ws.externalInvoices || []).find((ext) => {
+    if (!ext) return false;
+    if (downloadId && ext.spvDownloadId && String(ext.spvDownloadId) === String(downloadId)) return true;
+    const exNum = normNum(ext.invoiceNumber);
+    if (!exNum || !cleanNum || exNum !== cleanNum) return false;
+    const exCui = normalizeSpvCif(ext.supplierCUI || '');
+    if (cleanPartnerCui && exCui) return cleanPartnerCui === exCui;
+    return normalizeFinText(ext.supplierName) === normalizeFinText(parsed.partnerName);
+  });
+
+  if (dup) {
+    if (downloadId && !dup.spvDownloadId) dup.spvDownloadId = String(downloadId);
+    if (spvIndex && !dup.spvIndex) dup.spvIndex = String(spvIndex);
+    return { imported: false, duplicate: true, updatedEmitted: false, record: dup };
+  }
+
+  const rec = {
+    id: `ext-spv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    direction: parsed.direction,
+    source: 'spv_anaf',
+    supplierName: parsed.partnerName,
+    supplierCUI: parsed.partnerCui,
+    supplierIban: parsed.supplierIban,
+    invoiceNumber: parsed.invoiceNumber,
+    issueDate: parsed.issueDate,
+    dueDate: parsed.dueDate,
+    currency: parsed.currency,
+    netAmount: parsed.netAmount,
+    vatAmount: parsed.vatAmount,
+    total: parsed.total,
+    category: parsed.category,
+    trailerId: '',
+    fileName: fileName || (downloadId ? `SPV_${downloadId}.zip` : `${parsed.invoiceNumber}.xml`),
+    fileType: 'xml',
+    notes: parsed.itemsSummary ? `SPV UBL: ${parsed.itemsSummary}` : 'Importat din RO e-Factura SPV ANAF',
+    rawXml: xmlText,
+    isPaid: false,
+    paidAt: '',
+    isRead: false,
+    spvIndex: String(spvIndex || downloadId || ''),
+    spvDownloadId: String(downloadId || ''),
+    createdAt: new Date().toISOString(),
+    createdBy,
+  };
+
+  ws.externalInvoices.unshift(rec);
+
+  const msgId = `spv-${downloadId || `${cleanNum}-${cleanPartnerCui || Date.now()}`}`;
+  if (!(ws.spvMessages || []).some((m) => m && m.id === msgId)) {
+    ws.spvMessages.unshift({
+      id: msgId,
+      direction: parsed.direction === 'out' ? 'trimis' : 'primit',
+      invoiceNo: rec.invoiceNumber,
+      partnerName: rec.supplierName,
+      partnerCui: rec.supplierCUI,
+      spvIndex: rec.spvIndex,
+      date: rec.issueDate,
+      amount: rec.total,
+      currency: rec.currency,
+      status: 'Importată din SPV ANAF',
+    });
+    if (ws.spvMessages.length > 500) ws.spvMessages = ws.spvMessages.slice(0, 500);
+  }
+
+  return { imported: true, duplicate: false, updatedEmitted: false, record: rec };
+}
+
+function optsHasStrictTenantMismatch(parsed, cleanTenantCif) {
+  if (!cleanTenantCif) return false;
+  if (parsed.supCifs.includes(cleanTenantCif) || parsed.cusCifs.includes(cleanTenantCif)) return false;
+  return parsed.supCifs.length > 0 && parsed.cusCifs.length > 0;
+}

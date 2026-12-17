@@ -41,7 +41,6 @@ import {
 } from 'lucide-react';
 import { Temporal } from 'temporal-polyfill';
 import { getRomaniaZonedNow } from '../utils/romaniaTime';
-import { DemoBadge } from './DemoBadge';
 import {
   BulkActionBar,
   BulkCheckbox,
@@ -1377,6 +1376,11 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
   const [bulkClientCountry, setBulkClientCountry] = useState('');
   const [bulkClientPayTerm, setBulkClientPayTerm] = useState('');
   const [showBulkDeleteClients, setShowBulkDeleteClients] = useState(false);
+  const [confirmDeleteClient, setConfirmDeleteClient] = useState<{
+    id: string;
+    name: string;
+    vatCode?: string;
+  } | null>(null);
 
   // Lock background scroll whenever any modal is open
   useEffect(() => {
@@ -1392,6 +1396,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
       showBulkDeleteDrivers ||
       showBulkEditClients ||
       showBulkDeleteClients ||
+      confirmDeleteClient ||
       showProductionResetModal ||
       Boolean(verifyingClientState) ||
       Boolean(importModalEntity)
@@ -1415,6 +1420,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     showBulkDeleteDrivers,
     showBulkEditClients,
     showBulkDeleteClients,
+    confirmDeleteClient,
     showProductionResetModal,
     verifyingClientState,
     importModalEntity,
@@ -1434,6 +1440,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
       showBulkDeleteDrivers ||
       showBulkEditClients ||
       showBulkDeleteClients ||
+      confirmDeleteClient ||
       showProductionResetModal ||
       Boolean(verifyingClientState) ||
       Boolean(importModalEntity)
@@ -1446,7 +1453,8 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
         verifyingClientState ||
         importModalEntity ||
         showBulkDeleteDrivers ||
-        showBulkDeleteClients
+        showBulkDeleteClients ||
+        confirmDeleteClient
       ) {
         return;
       }
@@ -1504,6 +1512,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
     showBulkDeleteDrivers,
     showBulkEditClients,
     showBulkDeleteClients,
+    confirmDeleteClient,
     showProductionResetModal,
     isResettingProduction,
     verifyingClientState,
@@ -2274,7 +2283,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                       value={driverSearch}
                       onChange={(e) => setDriverSearch(e.target.value)}
                       placeholder="Caută șofer, telefon, camion..."
-                      className="w-full tahoe-card-inner rounded-full pl-8 pr-3.5 py-1.5 text-xs text-white border border-white/15"
+                      className="w-full h-9 py-0 tahoe-card-inner rounded-full pl-8 pr-3.5 text-base sm:text-xs leading-none text-white border border-white/15"
                     />
                   </div>
 
@@ -2282,7 +2291,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                     aria-label="Filtrează șoferii după status"
                     value={driverStatusFilter}
                     onChange={(e) => setDriverStatusFilter(e.target.value)}
-                    className="tahoe-card-inner rounded-full px-3 py-1.5 text-xs font-bold text-white border border-white/15 cursor-pointer"
+                    className="h-9 py-0 tahoe-card-inner rounded-full px-3 text-base sm:text-xs font-semibold text-white border border-white/15 cursor-pointer"
                   >
                     <option value="ALL">Toți ({driversList.length})</option>
                     <option value="În cursă activă">În cursă activă</option>
@@ -2325,7 +2334,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                         remainingWeeklyHours: 56.0,
                       })
                     }
-                    className="hidden sm:flex px-4 py-1.5 rounded-full bg-[#0A84FF] hover:bg-[#0070e0] text-white text-xs font-extrabold items-center gap-1.5 cursor-pointer shrink-0"
+                    className="hidden sm:flex h-9 px-4 py-0 rounded-full bg-[#0A84FF] hover:bg-[#0070e0] text-white text-xs font-semibold items-center gap-1.5 leading-none cursor-pointer shrink-0"
                   >
                     <Plus className="w-4 h-4" />
                     <span>Adaugă Șofer Nou</span>
@@ -2711,7 +2720,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                     value={clientSearch}
                     onChange={(e) => setClientSearch(e.target.value)}
                     placeholder="Caută firmă, CUI, tel, email..."
-                    className="w-full tahoe-card-inner rounded-full pl-8 pr-7 py-1.5 text-xs text-white border border-white/15"
+                    className="w-full h-9 py-0 tahoe-card-inner rounded-full pl-8 pr-7 text-base sm:text-xs leading-none text-white border border-white/15"
                   />
                   {clientSearch && (
                     <button
@@ -2735,7 +2744,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                     aria-expanded={countryFilterOpen}
                     aria-haspopup="listbox"
                     onClick={() => setCountryFilterOpen((prev) => !prev)}
-                    className="tahoe-card-inner rounded-full px-3 py-1.5 text-xs font-bold text-white border border-white/15 inline-flex items-center gap-1.5 cursor-pointer hover:border-white/30 transition whitespace-nowrap"
+                    className="h-9 py-0 tahoe-card-inner rounded-full px-3 text-xs font-semibold text-white border border-white/15 inline-flex items-center gap-1.5 leading-none cursor-pointer hover:border-white/30 transition whitespace-nowrap"
                   >
                     {clientsCountryFilter === 'ALL' ? (
                       <>
@@ -2875,7 +2884,7 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                       workLocations: [],
                     })
                   }
-                  className="hidden sm:flex px-3 py-1.5 rounded-full bg-[#0A84FF] hover:bg-[#0070e0] text-white text-xs font-extrabold items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  className="hidden sm:flex h-9 px-3.5 py-0 rounded-full bg-[#0A84FF] hover:bg-[#0070e0] text-white text-xs font-semibold items-center gap-1.5 leading-none cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5 shrink-0" />
                   <span>Adaugă Client</span>
@@ -3027,9 +3036,14 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                           </button>
                           <button
                             type="button"
+                            data-testid={`delete-client-card-btn-${cli.id}`}
                             onClick={(e) => {
                               e.stopPropagation();
-                              handleDeleteClient(cli.id, cli.name);
+                              setConfirmDeleteClient({
+                                id: cli.id,
+                                name: cli.name,
+                                vatCode: cli.vatCode,
+                              });
                             }}
                             className="p-1.5 rounded-full tahoe-btn-secondary text-white/75 hover:text-rose-400 cursor-pointer transition"
                             title="Șterge client"
@@ -3467,9 +3481,14 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
                             </button>
                             <button
                               type="button"
+                              data-testid={`delete-client-row-btn-${cli.id}`}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                handleDeleteClient(cli.id, cli.name);
+                                setConfirmDeleteClient({
+                                  id: cli.id,
+                                  name: cli.name,
+                                  vatCode: cli.vatCode,
+                                });
                               }}
                               className="p-1.5 rounded-full tahoe-btn-secondary text-white/75 hover:text-rose-400 inline-flex items-center justify-center cursor-pointer transition"
                               title="Șterge client"
@@ -5020,12 +5039,14 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
               <div className="pt-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/15">
                 <button
                   type="button"
-                  onClick={() => {
-                    const id = viewingClient.id;
-                    const name = viewingClient.name;
-                    setViewingClient(null);
-                    handleDeleteClient(id, name);
-                  }}
+                  data-testid="delete-client-detail-btn"
+                  onClick={() =>
+                    setConfirmDeleteClient({
+                      id: viewingClient.id,
+                      name: viewingClient.name,
+                      vatCode: viewingClient.vatCode,
+                    })
+                  }
                   title="Șterge client"
                   aria-label="Șterge client"
                   className="w-9 h-9 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-400 inline-flex items-center justify-center cursor-pointer transition"
@@ -5935,6 +5956,35 @@ export const TmsOperationsView: React.FC<TmsOperationsViewProps> = ({
         previewLabels={selectedClientItems.map((c) => `${c.name} (${c.vatCode})`)}
         onCancel={() => setShowBulkDeleteClients(false)}
         onConfirm={handleConfirmBulkDeleteClients}
+      />
+
+      <BulkDeleteConfirmModal
+        open={Boolean(confirmDeleteClient)}
+        title="Ștergi clientul?"
+        subtitle="Operațiune ireversibilă"
+        count={1}
+        previewLabels={
+          confirmDeleteClient
+            ? [
+                confirmDeleteClient.vatCode
+                  ? `${confirmDeleteClient.name} (${confirmDeleteClient.vatCode})`
+                  : confirmDeleteClient.name,
+              ]
+            : []
+        }
+        warningNote="Clientul va fi eliminat din baza de clienți; cursele și facturile existente nu vor fi șterse."
+        confirmLabel="Confirmă ștergerea"
+        testId="confirm-delete-client-modal"
+        onCancel={() => setConfirmDeleteClient(null)}
+        onConfirm={() => {
+          const target = confirmDeleteClient;
+          setConfirmDeleteClient(null);
+          if (!target) return;
+          if (viewingClient?.id === target.id) {
+            setViewingClient(null);
+          }
+          handleDeleteClient(target.id, target.name);
+        }}
       />
 
       {importModalEntity === 'drivers' && (

@@ -1074,6 +1074,21 @@ export interface FinanceOverviewPayload {
   accountantPortalLinks?: AccountantPortalLinkRecord[];
   vatAndCashFlowRadar?: VatAndCashFlowRadarData;
   monthEndClosing?: MonthEndClosingChecklistData;
+  spvStatus?: SpvConnectionStatus;
+}
+
+export interface SpvConnectionStatus {
+  connected: boolean;
+  cif: string;
+  hasClientId: boolean;
+  hasClientSecret: boolean;
+  callbackUrl: string;
+  tokenExpiresAt: string | null;
+  daysRemaining: number | null;
+  maskedAccessToken: string;
+  maskedClientId: string;
+  lastSyncAt: string | null;
+  lastSyncSummary: string;
 }
 
 export interface PublicClientPortalPayload {
@@ -2348,5 +2363,114 @@ export async function apiFetchPublicAccountantPortal(token: string): Promise<{
   error?: string;
 }> {
   const res = await fetch(`/api/public/accountant-portal?token=${encodeURIComponent(token)}`);
+  return res.json();
+}
+
+export async function apiSaveSpvConfig(
+  authToken: string,
+  tenantId: string,
+  payload: {
+    action?: 'disconnect';
+    spvClientId?: string;
+    spvClientSecret?: string;
+    spvRedirectUri?: string;
+    spvAccessToken?: string;
+    spvRefreshToken?: string;
+    anafCompanyCif?: string;
+  }
+): Promise<{
+  ok: boolean;
+  spvStatus?: SpvConnectionStatus;
+  overview?: FinanceOverviewPayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/finance/spv/config', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, ...payload }),
+  });
+  return res.json();
+}
+
+export async function apiGetSpvOAuthUrl(
+  authToken: string,
+  tenantId: string
+): Promise<{
+  ok: boolean;
+  authUrl?: string;
+  callbackUrl?: string;
+  error?: string;
+}> {
+  const qs = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : '';
+  const res = await fetch(`/api/tms/finance/spv/auth${qs}`, {
+    method: 'GET',
+    headers: authHeaders(authToken, tenantId),
+  });
+  return res.json();
+}
+
+export async function apiTestSpvConnection(
+  authToken: string,
+  tenantId: string
+): Promise<{
+  ok: boolean;
+  connected?: boolean;
+  latencyMs?: number;
+  cif?: string;
+  daysRemaining?: number | null;
+  message?: string;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/finance/spv/test', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId }),
+  });
+  return res.json();
+}
+
+export async function apiSyncSpv(
+  authToken: string,
+  tenantId: string,
+  zile = 60
+): Promise<{
+  ok: boolean;
+  needsAuth?: boolean;
+  imported?: number;
+  updatedEmitted?: number;
+  skipped?: number;
+  limitHit?: number;
+  totalMessages?: number;
+  overview?: FinanceOverviewPayload;
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/finance/spv/sync', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, zile }),
+  });
+  return res.json();
+}
+
+export async function apiImportSpvFiles(
+  authToken: string,
+  tenantId: string,
+  files: Array<{ fileName: string; rawContent?: string; extractedText?: string; base64?: string }>
+): Promise<{
+  ok: boolean;
+  importedCount?: number;
+  duplicateCount?: number;
+  updatedEmittedCount?: number;
+  importedNumbers?: string[];
+  overview?: FinanceOverviewPayload;
+  workspace?: TmsWorkspacePayload;
+  error?: string;
+}> {
+  const res = await fetch('/api/tms/finance/spv/import-files', {
+    method: 'POST',
+    headers: authHeaders(authToken, tenantId),
+    body: JSON.stringify({ tenantId, files }),
+  });
   return res.json();
 }

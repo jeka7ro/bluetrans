@@ -1,17 +1,24 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   CalendarClock,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Download,
   ExternalLink,
+  FileArchive,
   FileCheck2,
   FileCode2,
   FileSpreadsheet,
   Globe,
+  KeyRound,
+  Link2,
   Loader2,
+  LogOut,
   Pause,
   Play,
   Plus,
@@ -22,6 +29,7 @@ import {
   TrendingUp,
   Trash2,
   Upload,
+  Wifi,
   X,
 } from 'lucide-react';
 import {
@@ -37,17 +45,22 @@ import {
 import {
   apiDeleteRecurringTemplate,
   apiExportSagaXml,
+  apiGetSpvOAuthUrl,
+  apiImportSpvFiles,
   apiManageAccountantPortal,
-  apiParseExternalInvoice,
+  apiSaveSpvConfig,
   apiSendFinanceInvoiceToSpv,
-  apiUpsertExternalInvoice,
+  apiSyncSpv,
+  apiTestSpvConnection,
   apiUpsertRecurringTemplate,
   buildPublicAccountantPortalUrl,
   type FinanceOverviewPayload,
   type RecurringTemplateRecord,
+  type SpvConnectionStatus,
   type TmsWorkspacePayload,
 } from '../data/tmsSyncClient';
 import { readFinanceDocumentForImport, triggerXmlDownload } from '../utils/financeFileParserClient';
+import { BulkDeleteConfirmModal } from './ListViewControls';
 
 export type SpvRadarClosingMode =
   | 'spv_hub'
@@ -55,6 +68,576 @@ export type SpvRadarClosingMode =
   | 'radar'
   | 'accountant_portal'
   | 'recurring';
+
+export interface SpvStatusPillProps {
+  spvStatus?: SpvConnectionStatus;
+  onClick?: () => void;
+}
+
+/** Compact SPV ANAF OAuth2 connection indicator badge shared across invoice views. */
+export const SpvStatusPill: React.FC<SpvStatusPillProps> = ({ spvStatus, onClick }) => {
+  const connected = Boolean(spvStatus?.connected);
+  const partial = !connected && Boolean(spvStatus?.hasClientId);
+  const label = connected
+    ? spvStatus?.daysRemaining != null
+      ? `SPV Conectat · ${spvStatus.daysRemaining}z`
+      : 'SPV Conectat'
+    : partial
+      ? 'SPV Neautorizat'
+      : 'SPV Neconectat';
+
+  const toneClass = connected
+    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20'
+    : partial
+      ? 'bg-amber-500/15 text-amber-300 border-amber-500/30 hover:bg-amber-500/20'
+      : 'bg-white/[0.06] text-white/70 border-white/15 hover:bg-white/[0.1]';
+
+  const dotClass = connected
+    ? 'bg-emerald-400'
+    : partial
+      ? 'bg-amber-400'
+      : 'bg-current opacity-55';
+
+  const title = spvStatus?.lastSyncSummary
+    ? `Ultimul sync: ${spvStatus.lastSyncSummary}`
+    : 'Configurează conexiunea ANAF SPV OAuth2 sau importă XML / ZIP';
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={title}
+      className={`h-7 px-2.5 rounded-full border text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${toneClass}`}
+    >
+      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotClass}`} />
+      <span>{label}</span>
+    </button>
+  );
+};
+
+export interface SpvConnectAndImportModalProps {
+  open: boolean;
+  onClose: () => void;
+  authToken: string;
+  tenantId: string;
+  spvStatus?: SpvConnectionStatus;
+  canManageMoney: boolean;
+  onOverviewUpdated: (ov: FinanceOverviewPayload, ws?: TmsWorkspacePayload) => void;
+  onNotify: (msg: string) => void;
+}
+
+/** Shared modal for multi-file ANAF SPV XML/ZIP upload and OAuth2 direct connection setup. */
+export const SpvConnectAndImportModal: React.FC<SpvConnectAndImportModalProps> = ({
+  open,
+  onClose,
+  authToken,
+  tenantId,
+  spvStatus,
+  canManageMoney,
+  onOverviewUpdated,
+  onNotify,
+}) => {
+  const modalFileRef = useRef<HTMLInputElement>(null);
+  const [cif, setCif] = useState(spvStatus?.cif || 'RO31894510');
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
+  const [redirectUri, setRedirectUri] = useState(spvStatus?.callbackUrl || '');
+  const [manualAccessToken, setManualAccessToken] = useState('');
+  const [manualRefreshToken, setManualRefreshToken] = useState('');
+  const [showAdvancedToken, setShowAdvancedToken] = useState(false);
+  const [zileSync, setZileSync] = useState<number>(60);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [isImportingFiles, setIsImportingFiles] = useState(false);
+  const [isSavingConfig, setIsSavingConfig] = useState(false);
+  const [isTesting, setIsTesting] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [isAuthorizing, setIsAuthorizing] = useState(false);
+  const [copiedCallback, setCopiedCallback] = useState(false);
+  const [pendingAuthUrl, setPendingAuthUrl] = useState('');
+  const [diagnostic, setDiagnostic] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setCif(spvStatus?.cif || 'RO31894510');
+    if (spvStatus?.callbackUrl) setRedirectUri(spvStatus.callbackUrl);
+    setPendingAuthUrl('');
+  }, [open, spvStatus?.cif, spvStatus?.callbackUrl]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  if (!open || typeof document === 'undefined') return null;
+
+  const effectiveCallback = redirectUri || spvStatus?.callbackUrl || `${window.location.origin}/api/public/spv/callback`;
+
+  async function handleBulkSpvFiles(fileList: FileList | File[]) {
+    const rawFiles = Array.from(fileList);
+    const validFiles = rawFiles.filter((f) => /\.(xml|zip)$/i.test(f.name));
+    if (validFiles.length === 0) {
+      setDiagnostic({ ok: false, text: 'Selectează fișiere .xml sau arhive .zip descărcate din portalul SPV ANAF.' });
+      return;
+    }
+    setIsImportingFiles(true);
+    setDiagnostic(null);
+    try {
+      const prepared = await Promise.all(
+        validFiles.map(async (f) => {
+          const doc = await readFinanceDocumentForImport(f);
+          return {
+            fileName: doc.fileName,
+            rawContent: doc.rawContent,
+            extractedText: doc.extractedText,
+            base64: doc.base64,
+          };
+        })
+      );
+      const res = await apiImportSpvFiles(authToken, tenantId, prepared);
+      if (res.ok && res.overview) {
+        onOverviewUpdated(res.overview, res.workspace);
+        const parts: string[] = [];
+        if ((res.importedCount || 0) > 0) parts.push(`${res.importedCount} facturi noi importate`);
+        if ((res.updatedEmittedCount || 0) > 0) parts.push(`${res.updatedEmittedCount} facturi emise confirmate SPV`);
+        if ((res.duplicateCount || 0) > 0) parts.push(`${res.duplicateCount} duplicate ignorate`);
+        const msg = parts.length > 0 ? parts.join(' · ') : 'Nicio factură nouă identificată în fișierele încărcate.';
+        setDiagnostic({ ok: true, text: msg });
+        onNotify(msg);
+      } else {
+        const err = res.error || 'Nu s-au putut procesa fișierele SPV.';
+        setDiagnostic({ ok: false, text: err });
+        onNotify(err);
+      }
+    } catch {
+      setDiagnostic({ ok: false, text: 'Eroare la citirea sau încărcarea fișierelor XML / ZIP.' });
+    } finally {
+      setIsImportingFiles(false);
+      if (modalFileRef.current) modalFileRef.current.value = '';
+    }
+  }
+
+  async function handleSaveConfig(silentSuccess = false): Promise<boolean> {
+    setIsSavingConfig(true);
+    setDiagnostic(null);
+    try {
+      const res = await apiSaveSpvConfig(authToken, tenantId, {
+        anafCompanyCif: cif.trim(),
+        spvClientId: clientId.trim() || undefined,
+        spvClientSecret: clientSecret.trim() || undefined,
+        spvRedirectUri: redirectUri.trim() || undefined,
+        spvAccessToken: manualAccessToken.trim() || undefined,
+        spvRefreshToken: manualRefreshToken.trim() || undefined,
+      });
+      if (res.ok && res.overview) {
+        onOverviewUpdated(res.overview);
+        setClientSecret('');
+        setManualAccessToken('');
+        setManualRefreshToken('');
+        if (!silentSuccess) {
+          const msg = res.spvStatus?.connected
+            ? 'Configurația SPV ANAF și tokenul au fost salvate.'
+            : 'Datele OAuth2 ANAF SPV au fost salvate.';
+          setDiagnostic({ ok: true, text: msg });
+          onNotify(msg);
+        }
+        return true;
+      }
+      const err = res.error || 'Nu s-a putut salva configurația SPV ANAF.';
+      setDiagnostic({ ok: false, text: err });
+      return false;
+    } finally {
+      setIsSavingConfig(false);
+    }
+  }
+
+  async function handleOAuthConnect() {
+    setIsAuthorizing(true);
+    setDiagnostic(null);
+    try {
+      if (clientId.trim() || clientSecret.trim() || manualAccessToken.trim() || cif.trim() !== (spvStatus?.cif || '')) {
+        const savedOk = await handleSaveConfig(true);
+        if (!savedOk) return;
+      }
+      const res = await apiGetSpvOAuthUrl(authToken, tenantId);
+      if (!res.ok || !res.authUrl) {
+        setDiagnostic({ ok: false, text: res.error || 'Configurează Client ID și Client Secret înainte de autorizare.' });
+        return;
+      }
+      setPendingAuthUrl(res.authUrl);
+      const popup = window.open(res.authUrl, '_blank', 'noopener,noreferrer');
+      setDiagnostic({
+        ok: true,
+        text: popup
+          ? 'Fereastra de autorizare ANAF OAuth2 s-a deschis. După semnarea cu tokenul USB, apasă „Testează” sau „Sincronizează SPV Acum”.'
+          : 'Browserul a blocat fereastra automată — folosește linkul „Deschide Autorizare ANAF” de mai jos.',
+      });
+    } finally {
+      setIsAuthorizing(false);
+    }
+  }
+
+  async function handleTest() {
+    setIsTesting(true);
+    setDiagnostic(null);
+    try {
+      const res = await apiTestSpvConnection(authToken, tenantId);
+      if (res.ok && res.connected) {
+        const msg =
+          res.message ||
+          `Conexiune ANAF SPV activă (${res.cif || cif}${res.latencyMs ? ` · ${res.latencyMs} ms` : ''}${res.daysRemaining != null ? ` · Token ${res.daysRemaining}z` : ''}).`;
+        setDiagnostic({ ok: true, text: msg });
+        onNotify(msg);
+      } else {
+        setDiagnostic({ ok: false, text: res.error || res.message || 'Conexiunea ANAF SPV nu este autorizată.' });
+      }
+    } finally {
+      setIsTesting(false);
+    }
+  }
+
+  async function handleSync() {
+    setIsSyncing(true);
+    setDiagnostic(null);
+    try {
+      const res = await apiSyncSpv(authToken, tenantId, zileSync);
+      if (res.ok && res.overview) {
+        onOverviewUpdated(res.overview, res.workspace);
+        const msg = `SPV sincronizat (${zileSync} zile): ${res.imported || 0} facturi noi importate, ${res.updatedEmitted || 0} emise actualizate${res.skipped ? `, ${res.skipped} deja existente` : ''}${res.limitHit ? ` · ${res.limitHit} blocate de limita zilnică ANAF` : ''}.`;
+        setDiagnostic({ ok: true, text: msg });
+        onNotify(msg);
+      } else {
+        const err = res.error || 'Sincronizarea cu ANAF SPV nu a reușit.';
+        setDiagnostic({ ok: false, text: err });
+        onNotify(err);
+      }
+    } finally {
+      setIsSyncing(false);
+    }
+  }
+
+  async function handleDisconnect() {
+    setIsSavingConfig(true);
+    setDiagnostic(null);
+    try {
+      const res = await apiSaveSpvConfig(authToken, tenantId, { action: 'disconnect' });
+      if (res.ok && res.overview) {
+        onOverviewUpdated(res.overview);
+        setDiagnostic({ ok: true, text: 'Tokenurile OAuth ANAF SPV au fost deconectate.' });
+        onNotify('Conexiunea SPV ANAF a fost deconectată.');
+      }
+    } finally {
+      setIsSavingConfig(false);
+    }
+  }
+
+  function handleCopyCallback() {
+    navigator.clipboard.writeText(effectiveCallback).then(() => {
+      setCopiedCallback(true);
+      onNotify('Callback URI copiat în clipboard.');
+      setTimeout(() => setCopiedCallback(false), 1800);
+    });
+  }
+
+  return createPortal(
+    <div
+      onClick={onClose}
+      className="modal-backdrop-lock fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-3 sm:p-4"
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Sincronizare și Import SPV ANAF"
+        onClick={(e) => e.stopPropagation()}
+        className="apple-surface max-w-2xl w-full p-5 sm:p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h2 className="text-lg font-bold text-white leading-tight">
+                Aducere Facturi din SPV ANAF
+              </h2>
+              <SpvStatusPill spvStatus={spvStatus} />
+            </div>
+            <p className="text-xs text-white/60">
+              Încarcă direct arhive ZIP / XML din spv.anaf.ro sau conectează API-ul OAuth2 ANAF pentru sincronizare automată.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Închide fereastra SPV"
+            className="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/[0.12] flex items-center justify-center text-white/70 shrink-0 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* SECTION 1: Quick Multi-File ZIP / XML SPV Import */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (canManageMoney) setIsDraggingFiles(true);
+          }}
+          onDragLeave={() => setIsDraggingFiles(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDraggingFiles(false);
+            if (canManageMoney && e.dataTransfer.files?.length) {
+              void handleBulkSpvFiles(e.dataTransfer.files);
+            }
+          }}
+          className={`rounded-2xl border border-dashed p-4 transition-colors ${
+            isDraggingFiles
+              ? 'border-[#0A84FF] bg-[#0A84FF]/10'
+              : 'border-white/15 bg-white/[0.025]'
+          }`}
+        >
+          <input
+            ref={modalFileRef}
+            type="file"
+            multiple
+            accept=".xml,.zip"
+            className="hidden"
+            onChange={(e) => e.target.files && void handleBulkSpvFiles(e.target.files)}
+          />
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-[#0A84FF]/15 text-[#64D2FF] flex items-center justify-center shrink-0 mt-0.5">
+                <FileArchive className="w-4 h-4" />
+              </div>
+              <div className="space-y-0.5">
+                <div className="text-xs font-semibold text-white">
+                  1. Import Rapid XML / Arhivă ZIP din portalul spv.anaf.ro
+                </div>
+                <p className="text-[11px] text-white/60 leading-relaxed">
+                  Trage aici sau selectează unul sau mai multe fișiere <span className="font-semibold text-white/80">.zip</span> / <span className="font-semibold text-white/80">.xml</span> descărcate din SPV (dezarhivare automată, fără semnături).
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={!canManageMoney || isImportingFiles}
+              onClick={() => modalFileRef.current?.click()}
+              className="apple-btn-prominent h-9 px-4 rounded-full text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              {isImportingFiles ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+              <span>{isImportingFiles ? 'Se importă...' : 'Alege XML / ZIP'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* SECTION 2: ANAF OAuth2 Connection & Sync */}
+        <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-[#64D2FF]" />
+              <span className="text-xs font-semibold text-white">
+                2. Conexiune Automată ANAF SPV (OAuth2 e-Factura)
+              </span>
+            </div>
+            {spvStatus?.lastSyncAt && (
+              <span className="text-[11px] text-white/50">
+                Ultimul sync: {new Date(spvStatus.lastSyncAt).toLocaleString('ro-RO')}
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-[11px] font-medium text-white/60 mb-1">CIF Firmă SPV</label>
+              <input
+                type="text"
+                value={cif}
+                onChange={(e) => setCif(e.target.value)}
+                placeholder="RO31894510"
+                className="w-full h-9 rounded-xl bg-white/[0.05] border border-white/15 px-3 text-[16px] md:text-[13px] text-white outline-none focus:border-[#0A84FF]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-white/60 mb-1">Interval Sincronizare</label>
+              <select
+                value={zileSync}
+                onChange={(e) => setZileSync(Number(e.target.value))}
+                className="w-full h-9 rounded-xl bg-white/[0.05] border border-white/15 px-3 text-[16px] md:text-[13px] text-white outline-none focus:border-[#0A84FF]"
+              >
+                <option value={7}>Ultimele 7 zile</option>
+                <option value={15}>Ultimele 15 zile</option>
+                <option value={30}>Ultimele 30 zile</option>
+                <option value={60}>Ultimele 60 zile (max ANAF)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-white/60 mb-1">ANAF OAuth2 Client ID</label>
+              <input
+                type="text"
+                value={clientId}
+                onChange={(e) => setClientId(e.target.value)}
+                placeholder={spvStatus?.maskedClientId || 'Client ID din portalul ANAF'}
+                className="w-full h-9 rounded-xl bg-white/[0.05] border border-white/15 px-3 text-[16px] md:text-[13px] text-white outline-none focus:border-[#0A84FF]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-white/60 mb-1">ANAF OAuth2 Client Secret</label>
+              <input
+                type="password"
+                value={clientSecret}
+                onChange={(e) => setClientSecret(e.target.value)}
+                placeholder={spvStatus?.hasClientSecret ? 'Configurat (completează doar la schimbare)' : 'Client Secret ANAF'}
+                className="w-full h-9 rounded-xl bg-white/[0.05] border border-white/15 px-3 text-[16px] md:text-[13px] text-white outline-none focus:border-[#0A84FF]"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-white/60 mb-1">
+              Callback URL pentru aplicația înregistrată în portalul ANAF
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={effectiveCallback}
+                onChange={(e) => setRedirectUri(e.target.value)}
+                className="flex-1 min-w-0 h-9 rounded-xl bg-white/[0.05] border border-white/15 px-3 text-[16px] md:text-[12px] text-white/85 outline-none focus:border-[#0A84FF]"
+              />
+              <button
+                type="button"
+                onClick={handleCopyCallback}
+                className="apple-btn-glass h-9 px-3 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                {copiedCallback ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedCallback ? 'Copiat' : 'Copiază'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <button
+              type="button"
+              onClick={() => setShowAdvancedToken((v) => !v)}
+              className="text-[11px] font-semibold text-white/60 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+            >
+              {showAdvancedToken ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              <span>Opțional: Introducere manuală Access / Refresh Token JWT</span>
+            </button>
+            {showAdvancedToken && (
+              <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-medium text-white/60 mb-1">Access Token (JWT)</label>
+                  <input
+                    type="password"
+                    value={manualAccessToken}
+                    onChange={(e) => setManualAccessToken(e.target.value)}
+                    placeholder={spvStatus?.maskedAccessToken ? `Activ (${spvStatus.maskedAccessToken})` : 'Lipește Access Token ANAF'}
+                    className="w-full h-9 rounded-xl bg-white/[0.05] border border-white/15 px-3 text-[16px] md:text-[13px] text-white outline-none focus:border-[#0A84FF]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-white/60 mb-1">Refresh Token (opțional)</label>
+                  <input
+                    type="password"
+                    value={manualRefreshToken}
+                    onChange={(e) => setManualRefreshToken(e.target.value)}
+                    placeholder="Lipește Refresh Token ANAF"
+                    className="w-full h-9 rounded-xl bg-white/[0.05] border border-white/15 px-3 text-[16px] md:text-[13px] text-white outline-none focus:border-[#0A84FF]"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={!canManageMoney || isSavingConfig}
+                onClick={() => void handleSaveConfig(false)}
+                className="apple-btn-glass h-9 px-3 rounded-full text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {isSavingConfig ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                <span>Salvează Config</span>
+              </button>
+              <button
+                type="button"
+                disabled={!canManageMoney || isAuthorizing}
+                onClick={() => void handleOAuthConnect()}
+                className="apple-btn-glass h-9 px-3 rounded-full text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {isAuthorizing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Link2 className="w-3.5 h-3.5 text-[#64D2FF]" />}
+                <span>Autorizează ANAF</span>
+              </button>
+              <button
+                type="button"
+                disabled={!canManageMoney || isTesting}
+                onClick={() => void handleTest()}
+                className="apple-btn-glass h-9 px-3 rounded-full text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {isTesting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wifi className="w-3.5 h-3.5 text-emerald-400" />}
+                <span>Testează</span>
+              </button>
+              {spvStatus?.connected && (
+                <button
+                  type="button"
+                  disabled={!canManageMoney || isSavingConfig}
+                  onClick={() => void handleDisconnect()}
+                  className="apple-btn-destructive-soft h-9 px-3 rounded-full text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Deconectează</span>
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={!canManageMoney || isSyncing}
+              onClick={() => void handleSync()}
+              className="apple-btn-prominent h-9 px-3.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {isSyncing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+              <span>{isSyncing ? 'Se sincronizează...' : 'Sincronizează SPV'}</span>
+            </button>
+          </div>
+
+          {pendingAuthUrl && (
+            <div className="pt-1">
+              <a
+                href={pendingAuthUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#64D2FF] hover:underline"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Deschide pagina oficială de autentificare ANAF (logincert.anaf.ro)</span>
+              </a>
+            </div>
+          )}
+        </div>
+
+        {diagnostic && (
+          <div
+            className={`rounded-xl px-3.5 py-2.5 text-xs flex items-center gap-2 border ${
+              diagnostic.ok
+                ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-300'
+                : 'bg-rose-500/12 border-rose-500/30 text-rose-300'
+            }`}
+          >
+            {diagnostic.ok ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{diagnostic.text}</span>
+          </div>
+        )}
+      </div>
+    </div>,
+    document.body
+  );
+};
 
 interface FinanceSpvRadarAndClosingViewProps {
   mode: SpvRadarClosingMode;
@@ -85,6 +668,7 @@ export const FinanceSpvRadarAndClosingView: React.FC<FinanceSpvRadarAndClosingVi
 }) => {
   const spvFileRef = useRef<HTMLInputElement | null>(null);
   const [busyAction, setBusyAction] = useState<string>('');
+  const [showSpvModal, setShowSpvModal] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string>('');
   const [selectedClosingMonth, setSelectedClosingMonth] = useState<string>(
     overview.monthEndClosing?.monthKey || overview.today?.slice(0, 7) || new Date().toISOString().slice(0, 7)
@@ -110,6 +694,11 @@ export const FinanceSpvRadarAndClosingView: React.FC<FinanceSpvRadarAndClosingVi
   const [recVatRate, setRecVatRate] = useState('0');
   const [recFreq, setRecFreq] = useState<'monthly' | 'quarterly'>('monthly');
   const [recNextDate, setRecNextDate] = useState(new Date().toISOString().slice(0, 10));
+  const [pendingDeleteTarget, setPendingDeleteTarget] = useState<
+    | { kind: 'accountant'; id: string; label: string }
+    | { kind: 'recurring'; id: string; label: string }
+    | null
+  >(null);
 
   const radar = overview.vatAndCashFlowRadar;
   const closing = overview.monthEndClosing;
@@ -148,42 +737,75 @@ export const FinanceSpvRadarAndClosingView: React.FC<FinanceSpvRadarAndClosingVi
     }
   }
 
-  async function handleImportReceivedSpvXml(file: File) {
+  async function handleImportSpvFiles(fileList: FileList | File[]) {
+    const arr = Array.from(fileList).filter((f) => /\.(xml|zip)$/i.test(f.name));
+    if (arr.length === 0) {
+      setErrorBanner('Selectează fișiere .xml sau arhive .zip descărcate din SPV ANAF.');
+      return;
+    }
     setBusyAction('import-spv-xml');
     setErrorBanner('');
     try {
-      const doc = await readFinanceDocumentForImport(file);
-      const parsedRes = await apiParseExternalInvoice(authToken, tenantId, {
-        fileName: doc.fileName,
-        rawContent: doc.rawContent,
-        extractedText: doc.extractedText,
-      });
-      if (!parsedRes.ok || !parsedRes.extracted) {
-        setErrorBanner(parsedRes.error || 'Nu s-a putut parsa XML-ul e-Factura primit din SPV.');
-        return;
-      }
-      const p = parsedRes.extracted;
-      const upsertRes = await apiUpsertExternalInvoice(authToken, tenantId, {
-        supplierName: p.supplierName || 'Furnizor SPV ANAF',
-        supplierCUI: p.supplierCUI || '',
-        supplierIban: p.supplierIban || '',
-        invoiceNumber: p.invoiceNumber || `SPV-${Date.now().toString().slice(-5)}`,
-        issueDate: p.issueDate || new Date().toISOString().slice(0, 10),
-        dueDate: p.dueDate || p.issueDate || new Date().toISOString().slice(0, 10),
-        currency: p.currency || 'RON',
-        netAmount: p.netAmount || 0,
-        vatAmount: p.vatAmount || 0,
-        total: p.total || 0,
-        category: p.category || 'General',
-        source: 'spv_xml',
-        spvIndex: doc.fileName.replace(/\.\w+$/, ''),
-        rawXml: doc.rawContent || undefined,
-      });
-      if (upsertRes.ok && upsertRes.overview) {
-        onOverviewUpdated(upsertRes.overview, upsertRes.workspace);
-        onNotify(`Factura primită din SPV (${upsertRes.externalInvoice?.invoiceNumber || ''}) a fost importată în Facturi Externe.`);
+      const prepared = await Promise.all(
+        arr.map(async (f) => {
+          const doc = await readFinanceDocumentForImport(f);
+          return {
+            fileName: doc.fileName,
+            rawContent: doc.rawContent,
+            extractedText: doc.extractedText,
+            base64: doc.base64,
+          };
+        })
+      );
+      const res = await apiImportSpvFiles(authToken, tenantId, prepared);
+      if (res.ok && res.overview) {
+        onOverviewUpdated(res.overview, res.workspace);
+        const parts: string[] = [];
+        if ((res.importedCount || 0) > 0) parts.push(`${res.importedCount} facturi importate în Facturi Externe`);
+        if ((res.updatedEmittedCount || 0) > 0) parts.push(`${res.updatedEmittedCount} emise confirmate SPV`);
+        if ((res.duplicateCount || 0) > 0) parts.push(`${res.duplicateCount} duplicate ignorate`);
+        onNotify(parts.join(' · ') || 'Fișierele SPV au fost procesate.');
       } else {
-        setErrorBanner(upsertRes.error || 'Eroare salvare factură SPV.');
+        setErrorBanner(res.error || 'Nu s-a putut procesa arhiva / XML-ul din SPV.');
+      }
+    } finally {
+      setBusyAction('');
+      if (spvFileRef.current) spvFileRef.current.value = '';
+    }
+  }
+
+  async function handleTestSpv() {
+    setBusyAction('test-spv');
+    setErrorBanner('');
+    try {
+      const res = await apiTestSpvConnection(authToken, tenantId);
+      if (res.ok && res.connected) {
+        onNotify(
+          res.message ||
+            `Conexiune ANAF SPV activă (${res.cif || ''}${res.latencyMs ? ` · ${res.latencyMs} ms` : ''}).`
+        );
+      } else {
+        setErrorBanner(res.error || res.message || 'Conexiunea ANAF SPV nu este autorizată.');
+        setShowSpvModal(true);
+      }
+    } finally {
+      setBusyAction('');
+    }
+  }
+
+  async function handleSyncSpv() {
+    setBusyAction('sync-spv');
+    setErrorBanner('');
+    try {
+      const res = await apiSyncSpv(authToken, tenantId, 60);
+      if (res.ok && res.overview) {
+        onOverviewUpdated(res.overview, res.workspace);
+        onNotify(
+          `SPV sincronizat: ${res.imported || 0} facturi noi, ${res.updatedEmitted || 0} emise actualizate${res.limitHit ? ' (limită zilnică ANAF atinsă)' : ''}.`
+        );
+      } else {
+        if (res.needsAuth) setShowSpvModal(true);
+        setErrorBanner(res.error || 'Conectează ANAF OAuth2 sau încarcă XML / ZIP din SPV.');
       }
     } finally {
       setBusyAction('');
@@ -281,37 +903,84 @@ export const FinanceSpvRadarAndClosingView: React.FC<FinanceSpvRadarAndClosingVi
       {mode === 'spv_hub' && (
         <div className="space-y-4">
           <div className="flex items-center justify-between gap-3 flex-wrap px-0.5">
-            <h1 className="text-[22px] sm:text-[26px] font-bold tracking-[-0.026em] text-white leading-tight">
-              SPV ANAF
-            </h1>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h1 className="text-[22px] sm:text-[26px] font-bold tracking-[-0.026em] text-white leading-tight">
+                SPV ANAF
+              </h1>
+              <SpvStatusPill spvStatus={overview.spvStatus} onClick={() => setShowSpvModal(true)} />
+            </div>
             {canManageMoney && (
-              <>
+              <div className="flex items-center gap-2 flex-wrap">
                 <input
                   ref={spvFileRef}
                   type="file"
-                  accept=".xml,.pdf"
+                  multiple
+                  accept=".xml,.zip"
                   className="hidden"
                   onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void handleImportReceivedSpvXml(f);
+                    if (e.target.files?.length) void handleImportSpvFiles(e.target.files);
                   }}
                 />
                 <button
                   type="button"
+                  disabled={busyAction === 'test-spv'}
+                  onClick={() => void handleTestSpv()}
+                  className="apple-btn-glass h-9 px-3.5 rounded-full text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  {busyAction === 'test-spv' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Wifi className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
+                  <span>Testează</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSpvModal(true)}
+                  className="apple-btn-glass h-9 px-3.5 rounded-full text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-[#64D2FF]" />
+                  <span>Conectare ANAF</span>
+                </button>
+                <button
+                  type="button"
                   disabled={busyAction === 'import-spv-xml'}
                   onClick={() => spvFileRef.current?.click()}
-                  className="apple-btn-prominent h-9 px-4 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  className="apple-btn-glass h-9 px-3.5 rounded-full text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
                 >
                   {busyAction === 'import-spv-xml' ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
                     <Upload className="w-3.5 h-3.5" />
                   )}
-                  <span>Încarcă XML</span>
+                  <span>Încarcă XML / ZIP</span>
                 </button>
-              </>
+                <button
+                  type="button"
+                  disabled={busyAction === 'sync-spv'}
+                  onClick={() => void handleSyncSpv()}
+                  className="apple-btn-prominent h-9 px-4 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  {busyAction === 'sync-spv' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  <span>Sync SPV</span>
+                </button>
+              </div>
             )}
           </div>
+          <SpvConnectAndImportModal
+            open={showSpvModal}
+            onClose={() => setShowSpvModal(false)}
+            authToken={authToken}
+            tenantId={tenantId}
+            spvStatus={overview.spvStatus}
+            canManageMoney={canManageMoney}
+            onOverviewUpdated={onOverviewUpdated}
+            onNotify={onNotify}
+          />
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
             <div className="apple-surface px-3.5 py-2.5">
               <div className="text-[11px] font-medium text-white/55">Facturi Netrimise SPV</div>
@@ -816,17 +1485,16 @@ export const FinanceSpvRadarAndClosingView: React.FC<FinanceSpvRadarAndClosingVi
                             </button>
                             <button
                               type="button"
-                              onClick={async () => {
-                                const res = await apiManageAccountantPortal(authToken, tenantId, {
-                                  action: 'delete',
-                                  linkId: lnk.id,
-                                });
-                                if (res.ok && res.overview) {
-                                  onOverviewUpdated(res.overview);
-                                  onNotify('Link Portal Contabil șters.');
-                                }
-                              }}
-                              className="apple-btn-destructive-soft p-2 rounded-xl"
+                              onClick={() =>
+                                setPendingDeleteTarget({
+                                  kind: 'accountant',
+                                  id: lnk.id,
+                                  label: lnk.label || lnk.email || 'Link Portal Contabil',
+                                })
+                              }
+                              title="Șterge link Portal Contabil"
+                              aria-label={`Șterge link ${lnk.label || 'Portal Contabil'}`}
+                              className="apple-btn-destructive-soft p-2 rounded-xl cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -905,14 +1573,16 @@ export const FinanceSpvRadarAndClosingView: React.FC<FinanceSpvRadarAndClosingVi
                       {canManageMoney && (
                         <button
                           type="button"
-                          onClick={async () => {
-                            const res = await apiDeleteRecurringTemplate(authToken, tenantId, tpl.id);
-                            if (res.ok && res.overview) {
-                              onOverviewUpdated(res.overview);
-                              onNotify('Șablon recurent șters.');
-                            }
-                          }}
-                          className="apple-btn-destructive-soft p-2 rounded-xl"
+                          onClick={() =>
+                            setPendingDeleteTarget({
+                              kind: 'recurring',
+                              id: tpl.id,
+                              label: `${tpl.clientName} (${Number(tpl.amount).toLocaleString('ro-RO', { minimumFractionDigits: 2 })} ${tpl.currency})`,
+                            })
+                          }
+                          title="Șterge șablon recurent"
+                          aria-label={`Șterge șablon ${tpl.clientName}`}
+                          className="apple-btn-destructive-soft p-2 rounded-xl cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1072,6 +1742,49 @@ export const FinanceSpvRadarAndClosingView: React.FC<FinanceSpvRadarAndClosingVi
           </div>,
           document.body
         )}
+
+      <BulkDeleteConfirmModal
+        open={Boolean(pendingDeleteTarget)}
+        title={
+          pendingDeleteTarget?.kind === 'accountant'
+            ? 'Ștergi linkul Portal Contabil?'
+            : 'Ștergi șablonul recurent?'
+        }
+        subtitle="Operațiune ireversibilă"
+        count={1}
+        previewLabels={pendingDeleteTarget ? [pendingDeleteTarget.label] : []}
+        confirmLabel="Confirmă ștergerea"
+        loading={busyAction === 'delete-target'}
+        onCancel={() => setPendingDeleteTarget(null)}
+        onConfirm={() => {
+          const target = pendingDeleteTarget;
+          if (!target) return;
+          void (async () => {
+            setBusyAction('delete-target');
+            try {
+              if (target.kind === 'accountant') {
+                const res = await apiManageAccountantPortal(authToken, tenantId, {
+                  action: 'delete',
+                  linkId: target.id,
+                });
+                if (res.ok && res.overview) {
+                  onOverviewUpdated(res.overview);
+                  onNotify('Link Portal Contabil șters.');
+                }
+              } else {
+                const res = await apiDeleteRecurringTemplate(authToken, tenantId, target.id);
+                if (res.ok && res.overview) {
+                  onOverviewUpdated(res.overview);
+                  onNotify('Șablon recurent șters.');
+                }
+              }
+            } finally {
+              setBusyAction('');
+              setPendingDeleteTarget(null);
+            }
+          })();
+        }}
+      />
     </div>
   );
 };

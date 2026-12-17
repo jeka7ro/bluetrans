@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import { DemoBadge } from './DemoBadge';
 import {
   Truck,
   Search,
@@ -7534,7 +7533,7 @@ export const MasinileMeleFleetBoard: React.FC<{
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Caută număr, VIN, marcă sau model..."
-              className="w-full tahoe-card-inner rounded-full pl-9 sm:pl-10 pr-3.5 sm:pr-4 py-2 sm:py-2.5 text-xs sm:text-sm font-semibold text-white border border-white/15 focus:outline-none focus:border-[#0A84FF]"
+              className="w-full h-9 py-0 tahoe-card-inner rounded-full pl-9 sm:pl-10 pr-3.5 sm:pr-4 text-base sm:text-xs leading-none font-semibold text-white border border-white/15 focus:outline-none focus:border-[#0A84FF]"
             />
           </div>
 
@@ -7547,7 +7546,7 @@ export const MasinileMeleFleetBoard: React.FC<{
                 )
               }
               aria-label="Ordine sortare flotă"
-              className="min-w-0 w-full sm:w-auto tahoe-card-inner rounded-full px-3 sm:px-4 py-2 sm:py-2.5 text-[11px] sm:text-xs font-bold text-white border border-white/15 cursor-pointer truncate"
+              className="min-w-0 w-full sm:w-auto h-9 py-0 tahoe-card-inner rounded-full px-3 sm:px-4 text-base sm:text-xs font-semibold text-white border border-white/15 cursor-pointer truncate"
             >
               <option value="default">Sortează: Implicit</option>
               <option value="rca">Expirare RCA (Urgent)</option>
@@ -7569,7 +7568,7 @@ export const MasinileMeleFleetBoard: React.FC<{
                 )
               }
               aria-label="Filtru categorie vehicule"
-              className="min-w-0 w-full sm:w-auto tahoe-card-inner rounded-full px-3 sm:px-4 py-2 sm:py-2.5 text-[11px] sm:text-xs font-bold text-white border border-white/15 cursor-pointer truncate"
+              className="min-w-0 w-full sm:w-auto h-9 py-0 tahoe-card-inner rounded-full px-3 sm:px-4 text-base sm:text-xs font-semibold text-white border border-white/15 cursor-pointer truncate"
             >
               <option value="all">Toate ({items.length})</option>
               <option value="tractor">Capete Tractor</option>
@@ -7585,7 +7584,7 @@ export const MasinileMeleFleetBoard: React.FC<{
               type="button"
               aria-pressed={compactMode}
               onClick={() => setCompactMode((p) => !p)}
-              className={`px-3.5 sm:px-4 py-1.5 sm:py-2.5 rounded-full text-[11px] sm:text-xs font-semibold border transition cursor-pointer shrink-0 inline-flex items-center gap-1.5 ${
+              className={`h-9 px-3.5 py-0 rounded-full text-xs font-semibold leading-none border transition cursor-pointer shrink-0 inline-flex items-center gap-1.5 ${
                 compactMode
                   ? 'bg-[#0A84FF]/15 text-[#0A84FF] border-[#0A84FF]/35'
                   : 'tahoe-card-inner text-white border-white/15'
@@ -7604,22 +7603,14 @@ export const MasinileMeleFleetBoard: React.FC<{
             <ImportSpreadsheetButton
               onClick={() => setShowImportModal(true)}
               title="Importă camioane/remorci din Excel (.xlsx) sau CSV"
-              className="sm:py-2"
             />
 
             <ExportExcelButton
               onClick={() => handleExportFleetExcel(exportFleetRows)}
               count={exportFleetRows.length}
               disabled={exportFleetRows.length === 0}
-              className="sm:py-2"
             />
           </div>
-
-          <DemoBadge
-            className="hidden sm:inline-flex"
-            label="ilustrații studio"
-            title="Culorile, seriile VIN, modelele, anii și polițele sunt 100% reale din Cărțile de Identitate RAR (CIV) și evidența flotei. Fotografiile și modelele 3D sunt randări de studio în culoarea exactă din CIV."
-          />
         </div>
 
         {addFeedback && (

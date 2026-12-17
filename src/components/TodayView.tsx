@@ -9,7 +9,6 @@ import {
 import type { CargoOrder, ClientShipmentProposal, TrailerUnit } from '../data/mockData';
 import { rankTrailersForOrder } from '../data/ldmEngine';
 import { OrderDecisionModal } from './OrderDecisionModal';
-import { DemoBadge } from './DemoBadge';
 import { FloatingToast } from './FloatingToast';
 import {
   getRealFleet,
@@ -43,9 +42,8 @@ const SectionTitle: React.FC<{
   icon: React.ReactNode;
   title: string;
   count: number;
-  demo?: boolean;
   tone: string;
-}> = ({ icon, title, count, demo, tone }) => (
+}> = ({ icon, title, count, tone }) => (
   <div className="flex items-center justify-between gap-2 mb-3">
     <div className="flex items-center gap-2 min-w-0">
       <span
@@ -64,7 +62,6 @@ const SectionTitle: React.FC<{
         {count}
       </span>
     </div>
-    {demo && <DemoBadge className="hidden sm:inline-flex" label="date de test" />}
   </div>
 );
 
@@ -231,7 +228,6 @@ export const TodayView: React.FC<TodayViewProps> = ({
             title="De plasat"
             count={unassignedOrders.length}
             tone="#0A84FF"
-            demo
           />
           {unassignedOrders.length === 0 ? (
             <div className="text-xs text-white/55 py-4">Toate comenzile sunt plasate.</div>
@@ -295,7 +291,6 @@ export const TodayView: React.FC<TodayViewProps> = ({
             title="De răspuns"
             count={pendingProposals.length}
             tone="#FF9F0A"
-            demo
           />
           {pendingProposals.length === 0 ? (
             <div className="text-xs text-white/55 py-4">Nicio ofertă în așteptare.</div>
@@ -442,7 +437,6 @@ export const TodayView: React.FC<TodayViewProps> = ({
                 <span className="text-[11px] font-bold uppercase tracking-wider text-white/45">
                   Șoferi aproape de limita de condus
                 </span>
-                <DemoBadge />
               </div>
               {lowDrive.length === 0 ? (
                 <div className="text-xs text-white/55">Niciun șofer sub {LOW_DRIVE_HOURS} h.</div>
@@ -484,7 +478,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
           </span>
           <span className="flex items-center gap-2">
             <b className="text-white">{inTransit}</b> din {trailers.length} remorci din plan sunt pe
-            drum <DemoBadge />
+            drum
           </span>
           <button
             onClick={() => onNavigate('control')}

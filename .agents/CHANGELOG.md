@@ -1,5 +1,137 @@
 # Jurnal de modificări (Antigravity ↔ Paperclip)
 
+### 2026-12-17 17:49 — Butoane icon-only compacte pe controalele hărții (`Glob`, `Zi / Noapte`, `Vreme`, `Full Screen`)
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - `src/components/EuropeLiveMap.tsx`: eliminate textele `Glob / Coridor`, `Zi / Noapte`, `Vreme` și `Full Screen` de pe cele două pastile de control de pe hartă; toate cele 6 acțiuni (`Globe`, `SunMoon`, `CloudSun`, `Plus`, `Minus`, `Maximize2`) sunt acum butoane circulare icon-only (`w-7 h-7`) cu `aria-label` și tooltip (`title`).
+- **Fișiere:** `src/components/EuropeLiveMap.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, necomitat)
+- **Build / Teste:** `npx tsc -b && npx vite build && node --check server.mjs tmsServer.mjs`, verificare vizuală Chrome `Control Center` + `verify_apple_hig_all_pages.mjs` și `run_prepush_audit.py`.
+
+### 2026-12-17 17:46 — Simplificare și curățare 100% RO pe „Planificare → Oferte clienți” (Varianta 1)
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - `src/components/ClientOffersView.tsx`: eliminat complet amestecul RO/EN (`New shipment proposal`, `Pending review`, scrisoarea permanentă în engleză din stânga, `Submit Your Shipment...`), textele demo lungi (`ATENȚIE REGULĂ SOFT-LOCK...`, cardul explicativ de jos) și etichetele `Luni` / `Marți` (înlocuite cu date calendaristice reale via `formatShortOrderDateLabel`).
+  - Reorganizat ecranul cu antet uniform `h-9` + filtre segmentate (`Toate`, `În așteptare`, `Acceptate`), grid clar pe toată lățimea cu steaguri SVG pe rute, 3 metrici financiare concise, alertă de capacitate pe 1 rând și mutarea compozitorului de link/email (implicit RO cu toggle `Română / English`) în modalul dedicat `Link / Email ofertă`.
+- **Fișiere:** `src/components/ClientOffersView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, necomitat)
+- **Build / Teste:** `npx tsc -b && npx vite build && node --check server.mjs tmsServer.mjs`, `verify_client_offers_clean_e2e.mjs`, `verify_delete_confirm_e2e.mjs`, `verify_remus_planning_orders_e2e.mjs` și `run_prepush_audit.py`.
+
+### 2026-12-17 17:40 — Confirmare modală obligatorie înaintea oricărei ștergeri (Clienți, Comenzi/Planificare, Portal Contabil & Șabloane Recurente)
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - `src/components/ListViewControls.tsx` & `src/index.css`: extins `BulkDeleteConfirmModal` cu randare prin `createPortal` (`z-[9999]`), suport pentru ștergeri individuale (`subtitle`, `confirmLabel`, `testId`), izolare `Escape` pe faza capture ca să nu închidă modalele părinte și text alb garantat pe `.bg-rose-600` în Light Mode.
+  - `src/components/TmsOperationsView.tsx`: adăugată fereastră de confirmare (`Ștergi clientul?`) pe toate cele 3 declanșatoare de ștergere client (rând tabel, card și modal detalii), eliminând ștergerea accidentală instantanee.
+  - `src/components/UnifiedOrderDetailModal.tsx` & `src/components/FinanceSpvRadarAndClosingView.tsx`: adăugată confirmare înaintea ștergerii partidei/comenzii din Planificare, documentelor PDF atașate, linkurilor Portal Contabil și șabloanelor de factură recurentă.
+- **Fișiere:** `src/components/ListViewControls.tsx`, `src/index.css`, `src/components/TmsOperationsView.tsx`, `src/components/UnifiedOrderDetailModal.tsx`, `src/components/FinanceSpvRadarAndClosingView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, necomitat)
+- **Build / Teste:** `npx tsc -b && npx vite build && node --check server.mjs tmsServer.mjs`, `verify_delete_confirm_e2e.mjs`, `verify_remus_planning_orders_e2e.mjs` și `run_prepush_audit.py` executate după modificare.
+
+### 2026-12-17 17:30 — Eliminat toate etichetele DEMO din UI (Varianta 1 — fără ștergere date de test)
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - `src/App.tsx`, `src/components/TodayView.tsx`, `src/components/FleetVinAndDossierModal.tsx`, `src/components/TmsOperationsView.tsx`: scos complet toate pastilele și textele `DEMO` / `DEMO · date de test` / `DEMO · ...` (`DemoBadge`, `DEMO_PAGES`) din toate paginile (*Comenzi & curse*, *Operațional*, *Planificare*, *Flotă*, *Facturare* etc.), păstrând cursele și datele existente intacte.
+- **Fișiere:** `src/App.tsx`, `src/components/TodayView.tsx`, `src/components/FleetVinAndDossierModal.tsx`, `src/components/TmsOperationsView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, necomitat)
+- **Build / Teste:** `npx tsc -b && npx vite build && node --check server.mjs tmsServer.mjs`, `verify_remus_planning_orders_e2e.mjs` (`demoBadgeCount === 0`) și `run_prepush_audit.py`.
+
+### 2026-12-17 17:21 — Eliminat sub-tabul „Vedere șofer (cabină)” din Comenzi & Curse + uniformizare carduri KPI Dark Mode
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - `src/App.tsx`: scos `{ id: 'driver', label: 'Vedere șofer (cabină)' }` din `TAB_BARS.orders`, astfel încât Admin/Dispecer nu mai văd tab-ul redundant în *Comenzi & curse*, iar șoferii (`SOFER`) își păstrează portalul separat normal la autentificare.
+  - `src/components/OrdersAndTripsView.tsx`: înlocuit `.tahoe-card-inner` cu `.tahoe-glass` pe cele 6 carduri KPI pentru același fundal solid `#1C1C1E` în Dark Mode ca antetul și panoul de jos, și uniformizat input-ul `Caută...` (`.tahoe-card-inner` neutru în loc de `bg-[#0b101d]`).
+- **Fișiere:** `src/App.tsx`, `src/components/OrdersAndTripsView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, necomitat)
+- **Build / Teste:** `npx tsc -b && npx vite build && node --check server.mjs tmsServer.mjs`, `verify_remus_planning_orders_e2e.mjs` (fără tab „Vedere șofer”, carduri KPI uniforme `#1C1C1E`) și `run_prepush_audit.py`.
+
+### 2026-12-17 17:18 — Bife și acțiuni în masă pe toate rândurile din Comenzi & Curse (inclusiv CMD-...)
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - `src/App.tsx` & `src/components/OrdersAndTripsView.tsx`: extins selecția (`useTableSelection`), editarea în masă (`onBulkUpdatePendingOrders`), ștergerea în masă (`onDeletePendingOrders`) și exportul Excel (`sortedUnifiedRows` / `selectedUnifiedRows`) asupra tuturor rândurilor din tabel și carduri (atât curse alocate `LD-...`, cât și comenzi nealocate/depozit `CMD-...`).
+- **Fișiere:** `src/App.tsx`, `src/components/OrdersAndTripsView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, necomitat)
+- **Build / Teste:** `npx tsc -b && npx vite build && node --check server.mjs tmsServer.mjs`, `verify_remus_planning_orders_e2e.mjs` (bifă pe 10/10 rânduri + test selecție `CMD-953`) și `run_prepush_audit.py`.
+
+### 2026-12-17 17:11 — Steaguri SVG uniforme pe fiecare rând/card în Client & Rută (Comenzi & Curse)
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - `src/utils/tripGrouping.ts` & `src/components/OrdersAndTripsView.tsx`: adăugat `renderOrderRouteWithFlags` cu `CountrySvgFlag` și `resolveStopCountryCode` pe fiecare rând de tabel și card (eliminând inconsistența dintre emoji-uri vechi și rute fără steag ca `CMD-950..954` / `Petershagen → Goch`).
+- **Fișiere:** `src/utils/tripGrouping.ts`, `src/components/OrdersAndTripsView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, necomitat)
+- **Build / Teste:** `npx tsc -b && npx vite build && node --check server.mjs tmsServer.mjs`, `verify_remus_planning_orders_e2e.mjs` (toate rutele au 2 steaguri SVG fără emoji, `1280×800` + `1440×900` fără overflow) și `run_prepush_audit.py`.
+
+### 2026-12-17 17:03 — Indicator progres în 4 pași (Varianta B) + flotă curată în tabelul Comenzi & Curse
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - `src/components/OrdersAndTripsView.tsx` & `src/index.css`: înlocuit pastilele cu chenar și plăcuțele grafice din coloana `Status / Flotă` cu indicatorul minimalist în 4 pași (`.orders-step-status`: 4 puncte progresive `0/4` `Nealocată`, `1/4` `Planificat`, `2/4` `Descărcat`, `3/4` `Finalizat`, `4/4` `Facturat`) cu suport Dark/Light, text curat pentru camion (`BH 46 STS · BH 67 STS`) și eliminarea textului redundant „În așteptare” de sub `Nealocată`.
+- **Fișiere:** `src/components/OrdersAndTripsView.tsx`, `src/index.css`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, necomitat)
+- **Build / Teste:** `npx tsc -b && npx vite build && node --check server.mjs tmsServer.mjs`, `verify_remus_planning_orders_e2e.mjs` (4-step progress assertions Dark/Light + 1280px/1440px) și `run_prepush_audit.py`.
+
+### 2026-12-17 16:57 — Mutat coloana Acțiuni ca ultima coloană în tabelul Comenzi & Curse
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - `src/components/OrdersAndTripsView.tsx`: reordonat coloana `Acțiuni` (cu capsulele segmentate `[ Alocă | ••• ]` / `[ CMR | 🖨 ]`) ca ultima coloană din dreapta tabelului (`Checkbox | Comandă | Client & Rută | Încărcare / Desc. | Marfă & Temp. | Tarif | Status / Flotă | Acțiuni`).
+- **Fișiere:** `src/components/OrdersAndTripsView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, necomitat)
+- **Build / Teste:** `npx tsc -b && npx vite build && node --check server.mjs tmsServer.mjs`, `verify_remus_planning_orders_e2e.mjs`, `run_prepush_audit.py`.
+
+### 2026-12-17 16:55 — Ordine `#1` deasupra numărului de comandă în tabelul Comenzi & Curse
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - `src/components/OrdersAndTripsView.tsx`: mutat indexul `#1`, `#2`... deasupra ID-ului comenzii (`LD-9022`, `CMD-953`) atât pe rândurile active, cât și pe cele nealocate/depozit.
+- **Fișiere:** `src/components/OrdersAndTripsView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, necomitat)
+- **Build / Teste:** `npx tsc -b && npx vite build && node --check server.mjs tmsServer.mjs`, `verify_remus_planning_orders_e2e.mjs`, `run_prepush_audit.py`.
+
+### 2026-12-17 16:53 — Aliniere capsule Acțiuni 96×28px și eliminare completă tonuri maronii din Status / Flotă
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - `src/index.css` & `src/utils/orderWorkflowStatus.ts`: eliminat fundalurile maronii (`#451a03` / amber transparent pe fond închis) din badge-urile `PLANIFICAT` și `Nealocată`, înlocuindu-le cu o paletă Apple curată în Dark & Light Mode (`PLANIFICAT` albastru `#0A84FF`, `DESCARCAT` cyan `#06B6D4`, `FINALIZAT` mint-teal `#14B8A6`, `FACTURAT` emerald `#30D158`, `Nealocată` gri-neutru cu indicator portocaliu + text secundar `#94a3b8` / `#475569`).
+  - `src/components/OrdersAndTripsView.tsx` & `src/index.css`: aliniat identic întreaga coloană `Acțiuni` cu capsule segmentate `96×28px` (`.tps-action-capsule`: `[ Alocă | ••• ]` pe comenzile nealocate/depozit cu meniu portal pentru `+ Trip nou`, `Mută în depozit`, `Detalii & editare`, și `[ CMR | 🖨 ]` pe cursele alocate), plus curățat focus ring-ul intern și actualizat badge-urile din Card view (`.orders-status-chip`).
+- **Fișiere:** `src/index.css`, `src/utils/orderWorkflowStatus.ts`, `src/components/OrdersAndTripsView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, necomitat)
+- **Build / Teste:** `npx tsc -b && npx vite build && node --check server.mjs tmsServer.mjs`, `verify_remus_planning_orders_e2e.mjs` (`capsuleWidthSpread<=1`, `capsuleLeftSpread<=1`, 0 pastile maronii, Dark + Light + 1280px laptop) și `run_prepush_audit.py`.
+
+### 2026-12-17 16:48 — Tabel compact 8 coloane (1280px laptop), înălțime uniformă 36px, butoane scurte Import/Export și date calendaristice reale
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - `src/components/OrdersAndTripsView.tsx`: combinat `# + Comandă` și `Ansamblu + Status` în `Status / Flotă` reducând tabelul de la 10 la 8 coloane compacte (încape fără tăiere chiar și pe laptop `1280×800` cu sidebar deschis); aliniat bara de filtre + search + acțiuni la `h-9` (`36px`).
+  - `src/components/ListViewControls.tsx`, `src/components/TmsOperationsView.tsx`, `src/components/UsersAdminView.tsx`, `src/components/FleetVinAndDossierModal.tsx`, `src/components/Planning7DaysView.tsx`: uniformizat înălțimea tuturor barelor de filtre, căutare, selectoare, `ViewModeToggle`, `Import` și `Export` (`h-9` / `h-7` intern pe controale segmentate) și scurtat etichetele implicite ale butoanelor `ImportSpreadsheetButton` / `ExportExcelButton` la `Import` și `Export` (păstrând tooltip-urile complete Excel/CSV).
+  - `src/data/mockData.ts` & `src/utils/orderWorkflowStatus.ts`: înlocuit etichetele vagi `Luni` / `Marți` de pe `UNASSIGNED_ORDERS` (`CMD-950..954`) cu date reale (`14.12.2026`, `15.12.2026`) și adăugat conversie/normalizare deterministă în `formatShortOrderDateLabel` + `resolveOrderDateDisplay` pentru orice înregistrări vechi cu zile ale săptămânii din `localStorage`.
+- **Fișiere:** `src/components/OrdersAndTripsView.tsx`, `src/components/ListViewControls.tsx`, `src/components/TmsOperationsView.tsx`, `src/components/UsersAdminView.tsx`, `src/components/FleetVinAndDossierModal.tsx`, `src/components/Planning7DaysView.tsx`, `src/data/mockData.ts`, `src/utils/orderWorkflowStatus.ts`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, necomitat)
+- **Build / Teste:** `npx tsc -b && npx vite build && node --check server.mjs tmsServer.mjs` PASS (0 erori); `verify_remus_planning_orders_e2e.mjs` PASS (`thCount=8`, `heightSpread<=1.5` la `36px`, `tableHorizClip<=2` atât la `1440×900` cât și la `1280×800`, 0 zile vagi `Luni/Marți`, etichete `Import`/`Export`).
+
+### 2026-12-17 16:34 — Curățare tabel & toolbar Comenzi & Curse (Light/Dark) + încadrare completă 1440px
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - `src/index.css`: adăugat suprascrieri dedicate pentru Light Mode (`[data-theme="light"]`) pe variantele cu opacitate ale textelor (`text-amber-300/85`, `text-amber-300/90`, `text-amber-200/85`, `text-sky-300/85`, `text-cyan-200`, `text-cyan-300/85`), transformând eticheta „În așteptare” din galben ilizibil pe alb în amber închis contrastant (`#b45309`).
+  - `src/components/OrdersAndTripsView.tsx`: reorganizat bara de sus cu wrap flexibil și tab-uri scurte (`Active (5)`, `Depozit (0)`) fără tăieri și fără buton orfan `Export Excel`; consolidat tabelul în 10 coloane compacte cu încadrare completă la `1440px` (inclusiv coloana `Status`, fără scroll orizontal); înlocuit butonul redundant de ochi din tabel (click pe rând deschide modalul unificat); aplicat clase de pill `px-2.5 py-0.5 rounded-full` pe badge-urile `.planning-status-badge` și fallback pentru datele `Încărcare / Descărcare` din seed-urile `LD-9020..9023`.
+- **Fișiere:** `src/index.css`, `src/components/OrdersAndTripsView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, necomitat)
+- **Build / Teste:** `npx tsc -b && npx vite build && node --check server.mjs tmsServer.mjs` PASS (0 erori); `verify_remus_planning_orders_e2e.mjs` PASS (`tableHorizClip <= 2`, `lastColRightClip <= 2`, `waitingColor = rgb(180, 83, 9)`, verificare vizuală Light & Dark PNG).
+
+### 2026-12-17 15:54 — Status cursa/trip 4 stări (Planificare), formular succesiv Încărcare/Descărcare cu split marfă, modale unificate și ordine cronologică (Comenzi & Curse)
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - `src/utils/orderWorkflowStatus.ts`, `src/data/mockData.ts`, `src/index.css`: model comun de status workflow în 4 stări (`PLANIFICAT`, `DESCARCAT`, `FINALIZAT`, `FACTURAT`), agregator `summarizeTripWorkflowStatus` (ex: `1 cursă finalizată / 1 planificată` și `1 Fin / 1 Plan`), agregare multi-oprire/split marfă (`OrderStopCargoSplit`, `sumStopsCargoMetrics`, `computeStopAutoLdm`) și comparator cronologic (`parseOrderChronologicalMs`, `formatShortOrderDateLabel`), plus temă Light/Dark fără mov/indigo.
+  - `src/components/StopCargoEditorList.tsx`, `src/components/PdfOrderUploadBox.tsx` & `src/components/UnifiedOrderDetailModal.tsx`: editor succesiv reutilizabil pentru `Încărcare & Detalii Marfă` (`+ Adaugă Încărcare`) -> `Descărcare & Detalii Marfă` (`+ Adaugă Descărcare`, cu reconciliere live împărțire paleți/LDM între descărcări ex. `10 = 4 + 6`), respectiv modal unic identic pentru **toate** comenzile (alocate, nealocate, depozit sau Planificare -> Trip -> Cursă) cu switcher 4 stări, păstrare documente legate pe `tripRef` inclusiv după alocare, link direct `Deschide Comandă Client PDF` (auto-atașat și din `+ Cursă / Comandă nouă` la upload PDF) și breadcrumb `← Înapoi la TRIP-xxxx`.
+  - `src/components/Planning7DaysView.tsx`: înlocuit badge-ul pasiv `TRECUT/ACTIV/PLAN` de pe cardurile Trip cu buton interactiv legat la ultima cursă și sumar mixt pentru trip-uri multi-cursă, selector 4 stări pe fiecare rând înglobat în modalul Trip Detail, buton interactiv de status și pe modul *Curse*, plus `<UnifiedOrderDetailModal>` păstrând harta 40T și schema Bi-Temp 2D.
+  - `src/components/OrdersAndTripsView.tsx` & `src/App.tsx`: sortare cronologică implicită pe toate tab-urile (`Toate`, `Active`, `Nealocate`, `Finalizate`, `Marfă în depozit`), afișare ambele date (`Încărcare` + `Descărcare`) pe carduri și tabel (inclusiv pentru cursele inițiale `LD-9020..9023`), deschidere/editare comenzi nealocate/depozit în același `<UnifiedOrderDetailModal>` (`onUpdatePendingOrder`), formular succesiv `+ Cursă / Comandă nouă` și sincronizare completă (`pickOrderWoopExtras`, `handleUpdateCardSync`, `handleUpdateActiveLoadSync`, `invoicedTripRefs`).
+- **Fișiere:** `src/utils/orderWorkflowStatus.ts`, `src/data/mockData.ts`, `src/index.css`, `src/components/ExpiryCalendarField.tsx`, `src/components/PdfOrderUploadBox.tsx`, `src/components/StopCargoEditorList.tsx`, `src/components/UnifiedOrderDetailModal.tsx`, `src/components/Planning7DaysView.tsx`, `src/components/OrdersAndTripsView.tsx`, `src/App.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (local, necomitat)
+- **Build / Teste:** `npx tsc -b && npx vite build && node --check server.mjs tmsServer.mjs` PASS (0 erori); `verify_remus_planning_orders_e2e.mjs` PASS (Desktop Dark/Light + Mobile `390x844` / `320x568`, `0px` overflow, inputuri `>=16px`, deschidere atât comenzi active cât și pending, persistență reload); `run_prepush_audit.py` **48/48 VERDE** (`0` avertismente, `0` erori).
+
+### 2026-12-15 20:06 — Sincronizare SPV ANAF OAuth2 + Import Bulk XML / Arhive ZIP în Smart Invoice
+- **Autor:** Antigravity
+- **Ce s-a făcut:**
+  - Backend (`financeBankAndExternalEngine.mjs`, `tmsServer.mjs`): dezarhivator nativ Node (`node:zlib`) pentru arhive `.zip` din `spv.anaf.ro` (fără `semnatura*.xml`), parser RO e-Factura UBL 2.1 (`<Invoice>` + `<CreditNote>`) cu filtru strict pe CIF-ul companiei și deduplicare pe `spvDownloadId` / număr + CUI, flux OAuth2 ANAF complet cu state semnat HMAC-SHA256 (`timingSafeEqual`), refresh token și sincronizare `listaMesajeFactura` + `descarcare` (`/api/tms/finance/spv/config|auth|test|sync|import-files` + callback public `/api/public/spv/callback`).
+  - Frontend (`FinanceSpvRadarAndClosingView.tsx`, `FinanceExternalAndAllView.tsx`, `financeFileParserClient.ts`, `tmsSyncClient.ts`): componentele reutilizabile `SpvStatusPill` și `SpvConnectAndImportModal` + butoane directe `Sincronizează SPV` / `Încarcă XML / ZIP SPV` / `Testează` / `Conectare ANAF` în `Evidență Facturi`, `Facturi Externe` (cu suport drag-and-drop multi-XML / ZIP) și `SPV ANAF`.
+- **Fișiere:** `financeBankAndExternalEngine.mjs`, `tmsServer.mjs`, `src/utils/financeFileParserClient.ts`, `src/data/tmsSyncClient.ts`, `src/components/FinanceSpvRadarAndClosingView.tsx`, `src/components/FinanceExternalAndAllView.tsx`, `.agents/CHANGELOG.md`
+- **Ramură / Commit:** `main` (necomitat local, bazat pe `a5bfa4c`)
+- **Build / Teste:** `npx tsc -b && npx vite build` (0 erori); `verify_spv_sync_and_zip_e2e.mjs` PASS (ZIP Deflate/Store, deduplicare, OAuth2, RBAC `SOFER` `403`, mobil 390px, Light/Dark); `verify_smart_invoice_parity_e2e.mjs` PASS; `verify_full_smart_invoice_e2e.mjs` PASS; `run_prepush_audit.py` 48/48 VERDE.
+
 ### 2026-12-15 17:32 — Eliminare carduri promoționale rezumative de sub toate secțiunile (`TmsOperationsView`)
 - **Autor:** Antigravity
 - **Ce s-a făcut:** Șters complet blocul de 3 carduri promoționale de la baza paginilor (`Clienți Salvați în Bază`, `Creștere Medie Venit / Cursă prin Grupaj Dinamic`, `Integrări Tehnice Active Cargo Track API + Tahograf G2V2`) din `src/components/TmsOperationsView.tsx`, curățând `Facturare`, `Flotă` și `Șoferi` de informații redundante.

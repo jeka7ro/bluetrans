@@ -43,10 +43,12 @@ import {
   CargoTransferOpportunity,
   OrderDirectionKind,
   OrderLoadType,
+  OrderStopCargoSplit,
   OrderStopPoint,
   OrderTariffMode,
   formatCountryBadge,
 } from './data/mockData';
+import type { OrderWorkflowStatus } from './utils/orderWorkflowStatus';
 import { PublicClientOfferView } from './components/PublicClientOfferView';
 import { PublicFinanceClientPortal } from './components/PublicFinanceClientPortal';
 import { PublicAccountantPortal } from './components/PublicAccountantPortal';
@@ -86,7 +88,6 @@ import { ControlCenterView } from './components/ControlCenterView';
 import { ReportsView } from './components/ReportsView';
 import { applyTenantTheme } from './utils/tenantTheme';
 import { TodayView } from './components/TodayView';
-import { DemoBadge } from './components/DemoBadge';
 import { DynamicBrandLogo } from './components/DynamicBrandLogo';
 import { assignAscendingTripNumbers, getNextAvailableTripNumber } from './utils/tripGrouping';
 import {
@@ -828,6 +829,18 @@ export function App() {
     loadSavedClients()
   );
   const [invoices, setInvoices] = useState<InvoiceRecord[]>(INITIAL_INVOICES);
+  const invoicedTripRefs = useMemo(() => {
+    const set = new Set<string>();
+    for (const inv of invoices) {
+      if (
+        inv.tripRef &&
+        (inv.status === 'Achitată' || inv.status.startsWith('Emisă'))
+      ) {
+        set.add(inv.tripRef.trim().toUpperCase());
+      }
+    }
+    return set;
+  }, [invoices]);
   const [uitCodes, setUitCodes] = useState<Record<string, string>>(INITIAL_UIT_CODES);
   const masterSeedsRef = useRef<{
     fleet?: boolean;
@@ -1599,9 +1612,13 @@ export function App() {
     orderNotes?: string;
     extraPickups?: OrderStopPoint[];
     extraDeliveries?: OrderStopPoint[];
+    primaryDeliveryCargo?: OrderStopCargoSplit;
     estimatedCostEur?: number;
     deviationHours?: number;
+    loadingDate?: string;
+    loadingWindow?: string;
     deliveryDeadline?: string;
+    workflowStatus?: OrderWorkflowStatus;
   }) => ({
     ...(src.orderKind ? { orderKind: src.orderKind } : {}),
     ...(src.loadType ? { loadType: src.loadType } : {}),
@@ -1616,9 +1633,13 @@ export function App() {
     ...(src.orderNotes ? { orderNotes: src.orderNotes } : {}),
     ...(src.extraPickups?.length ? { extraPickups: src.extraPickups } : {}),
     ...(src.extraDeliveries?.length ? { extraDeliveries: src.extraDeliveries } : {}),
+    ...(src.primaryDeliveryCargo ? { primaryDeliveryCargo: src.primaryDeliveryCargo } : {}),
     ...(src.estimatedCostEur !== undefined ? { estimatedCostEur: src.estimatedCostEur } : {}),
     ...(src.deviationHours !== undefined ? { deviationHours: src.deviationHours } : {}),
+    ...(src.loadingDate ? { loadingDate: src.loadingDate } : {}),
+    ...(src.loadingWindow ? { loadingWindow: src.loadingWindow } : {}),
     ...(src.deliveryDeadline ? { deliveryDeadline: src.deliveryDeadline } : {}),
+    ...(src.workflowStatus ? { workflowStatus: src.workflowStatus } : {}),
   });
 
   const buildWarehouseOrderFromCard = (
@@ -1843,6 +1864,7 @@ export function App() {
     const loadId = updatedCard.linkedLoadId;
     if (!loadId) return;
     const formattedTemp = `${updatedCard.tempCelsius > 0 ? `+${updatedCard.tempCelsius}` : updatedCard.tempCelsius}°C`;
+    const nextWf = updatedCard.workflowStatus;
     setActiveLoads((prev) =>
       prev.map((l) => {
         if (l.id !== loadId) return l;
@@ -1851,8 +1873,19 @@ export function App() {
           Number.isFinite(prevTempNum) && prevTempNum === updatedCard.tempCelsius
             ? l.temp
             : formattedTemp;
+        const nextStatus: ActiveLoadItem['status'] =
+          nextWf === 'FINALIZAT' || nextWf === 'FACTURAT' || updatedCard.completed
+            ? 'Finalizată'
+            : nextWf === 'DESCARCAT'
+              ? 'Descărcare'
+              : nextWf === 'PLANIFICAT' && l.status === 'Finalizată'
+                ? 'Planificată'
+                : l.status;
         return {
           ...l,
+          ...(updatedCard.routeLabel ? { route: updatedCard.routeLabel } : {}),
+          ldm: updatedCard.ldm,
+          weightTons: updatedCard.weightTons,
           pickupAddress: updatedCard.pickupAddress,
           deliveryAddress: updatedCard.deliveryAddress,
           clientRef: updatedCard.clientRef,
@@ -1868,6 +1901,7 @@ export function App() {
           crossingInfo: updatedCard.crossingInfo,
           subcontractorInfo: updatedCard.subcontractorInfo,
           ...pickOrderWoopExtras(updatedCard),
+          status: nextStatus,
           temp: nextTemp,
         };
       })
@@ -1876,11 +1910,21 @@ export function App() {
 
   const handleUpdateActiveLoadSync = (updatedLoad: ActiveLoadItem) => {
     const parsedTemp = parseFloat(String(updatedLoad.temp || '').replace(',', '.'));
+    const nextWf = updatedLoad.workflowStatus;
     setPlanningCards((prev) =>
       prev.map((c) => {
         if (c.linkedLoadId !== updatedLoad.id) return c;
+        const nextCompleted =
+          nextWf !== undefined
+            ? nextWf === 'FINALIZAT' || nextWf === 'FACTURAT'
+            : updatedLoad.status === 'Finalizată'
+              ? true
+              : c.completed;
         return {
           ...c,
+          ...(updatedLoad.route ? { routeLabel: updatedLoad.route } : {}),
+          ldm: updatedLoad.ldm,
+          weightTons: updatedLoad.weightTons,
           pickupAddress: updatedLoad.pickupAddress,
           deliveryAddress: updatedLoad.deliveryAddress,
           clientRef: updatedLoad.clientRef,
@@ -1896,6 +1940,7 @@ export function App() {
           crossingInfo: updatedLoad.crossingInfo,
           subcontractorInfo: updatedLoad.subcontractorInfo,
           ...pickOrderWoopExtras(updatedLoad),
+          ...(nextCompleted !== undefined ? { completed: nextCompleted } : {}),
           ...(Number.isFinite(parsedTemp) ? { tempCelsius: parsedTemp } : {}),
         };
       })
@@ -3431,21 +3476,7 @@ export function App() {
     ],
     orders: [
       { id: 'orders', label: 'Comenzi & curse', mobileLabel: 'Comenzi & curse', roles: ['ADMIN', 'DISPECER', 'FINANCIAR'] },
-      { id: 'driver', label: 'Vedere șofer (cabină)', mobileLabel: 'Vedere șofer', roles: ['ADMIN', 'DISPECER'] },
     ],
-  };
-  const DEMO_PAGES: Record<string, string> = {
-    planning: 'comenzi, curse și remorci din calendar',
-    groupage: 'grupaje și disponibilități',
-    swap: 'scenarii de schimb',
-    offers: 'oferte de la clienți',
-    orders: 'comenzi și curse',
-    driver: 'ruta și șoferul',
-    control: 'KPI și poziții GPS',
-    clients: 'clienți și contracte',
-    tacho: 'șoferi, permise și tahograf',
-    invoicing: 'facturi, CMR și e-Factura XML',
-    reports: 'rapoarte financiare, LDM și flotă',
   };
   const tabBar = (TAB_BARS[navGroupOf(activeTab)] || []).filter((tb) =>
     tb.roles.includes(userRole)
@@ -4542,59 +4573,49 @@ export function App() {
 
           {/* Main View Container — Full Width normally, Balanced Cockpit Container on Ultra-Wide */}
           <main className="tps-main-workspace p-3 sm:p-4 lg:px-4 lg:py-4 pb-28 lg:pb-8 flex-1 max-w-full w-full mx-auto">
-            {(tabBar.length > 1 || (!productionMode && userRole !== 'SOFER' && DEMO_PAGES[activeTab])) && (
-              <div
-                className={`${tabBar.length > 1 ? 'flex' : 'hidden sm:flex'
-                  } flex-nowrap items-center justify-between gap-2 mb-2.5 sm:mb-3`}
-              >
-                {tabBar.length > 1 && (
-                  <div
-                    role="group"
-                    aria-label="Sub-navigare secțiune"
-                    className={`tps-subtab-scroller tps-segmented-control w-full grid ${tabBar.length === 4
-                      ? 'grid-cols-4'
-                      : tabBar.length === 3
-                        ? 'grid-cols-3'
-                        : 'grid-cols-2'
-                      } gap-1 sm:w-auto sm:inline-flex sm:flex-nowrap sm:items-center sm:overflow-x-auto no-scrollbar rounded-full border border-white/10 min-w-0`}
-                  >
-                    {tabBar.map((tb) => {
-                      const isTabActive = activeTab === tb.id;
-                      return (
-                        <button
-                          key={tb.id}
-                          type="button"
-                          aria-current={isTabActive ? 'page' : undefined}
-                          aria-pressed={isTabActive}
-                          onClick={(e) => {
-                            handleNavigate(tb.id);
-                            e.currentTarget.scrollIntoView({
-                              block: 'nearest',
-                              inline: 'nearest',
-                            });
-                          }}
-                          className={`tps-nav-tab-btn tps-segmented-item min-w-0 w-full sm:w-auto min-h-[36px] sm:min-h-0 px-2.5 py-1.5 sm:px-4 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-semibold border border-transparent flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap sm:shrink-0 cursor-pointer ${isTabActive
-                            ? 'text-white'
-                            : 'text-white/75 hover:text-white'
-                            }`}
-                        >
-                          <span className="sm:hidden truncate">{tb.mobileLabel}</span>
-                          <span className="hidden sm:inline">{tb.label}</span>
-                          {tb.id === 'offers' && pendingProposalsCount > 0 && (
-                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#FF9F0A]/25 text-[#FF9F0A] shrink-0">
-                              {pendingProposalsCount}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-                {!productionMode && userRole !== 'SOFER' && DEMO_PAGES[activeTab] && (
-                  <div className="hidden sm:block shrink-0">
-                    <DemoBadge label={DEMO_PAGES[activeTab]} />
-                  </div>
-                )}
+            {tabBar.length > 1 && (
+              <div className="flex flex-nowrap items-center justify-between gap-2 mb-2.5 sm:mb-3">
+                <div
+                  role="group"
+                  aria-label="Sub-navigare secțiune"
+                  className={`tps-subtab-scroller tps-segmented-control w-full grid ${tabBar.length === 4
+                    ? 'grid-cols-4'
+                    : tabBar.length === 3
+                      ? 'grid-cols-3'
+                      : 'grid-cols-2'
+                    } gap-1 sm:w-auto sm:inline-flex sm:flex-nowrap sm:items-center sm:overflow-x-auto no-scrollbar rounded-full border border-white/10 min-w-0`}
+                >
+                  {tabBar.map((tb) => {
+                    const isTabActive = activeTab === tb.id;
+                    return (
+                      <button
+                        key={tb.id}
+                        type="button"
+                        aria-current={isTabActive ? 'page' : undefined}
+                        aria-pressed={isTabActive}
+                        onClick={(e) => {
+                          handleNavigate(tb.id);
+                          e.currentTarget.scrollIntoView({
+                            block: 'nearest',
+                            inline: 'nearest',
+                          });
+                        }}
+                        className={`tps-nav-tab-btn tps-segmented-item min-w-0 w-full sm:w-auto min-h-[36px] sm:min-h-0 px-2.5 py-1.5 sm:px-4 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-semibold border border-transparent flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap sm:shrink-0 cursor-pointer ${isTabActive
+                          ? 'text-white'
+                          : 'text-white/75 hover:text-white'
+                          }`}
+                      >
+                        <span className="sm:hidden truncate">{tb.mobileLabel}</span>
+                        <span className="hidden sm:inline">{tb.label}</span>
+                        {tb.id === 'offers' && pendingProposalsCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#FF9F0A]/25 text-[#FF9F0A] shrink-0">
+                            {pendingProposalsCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
@@ -4653,6 +4674,7 @@ export function App() {
                 proposals={proposals}
                 cards={planningCards}
                 setCards={setPlanningCards}
+                invoicedTripRefs={invoicedTripRefs}
                 initialSelectedTrailerId={selectedTrailerId}
                 tripDocs={tripDocs}
                 authToken={authToken}
@@ -4676,6 +4698,7 @@ export function App() {
                 trailers={trailers}
                 activeLoads={activeLoads}
                 setActiveLoads={setActiveLoads}
+                invoicedTripRefs={invoicedTripRefs}
                 onCreateOrder={handleCreateOrder}
                 onImportOrders={handleImportOrders}
                 onAssignOrderToTrailer={handleAssignOrderToTrailer}
@@ -4687,6 +4710,21 @@ export function App() {
                 onUploadTripDoc={handleUploadTripDoc}
                 onDeleteTripDoc={handleDeleteTripDoc}
                 onUpdateActiveLoadSync={handleUpdateActiveLoadSync}
+                onUpdatePendingOrder={(updated) =>
+                  setUnassignedOrders((prev) =>
+                    prev.map((o) => (o.id === updated.id ? updated : o))
+                  )
+                }
+                onBulkUpdatePendingOrders={(ids, updater) =>
+                  setUnassignedOrders((prev) =>
+                    prev.map((o) => (ids.includes(o.id) ? updater(o) : o))
+                  )
+                }
+                onDeletePendingOrders={(ids) =>
+                  setUnassignedOrders((prev) =>
+                    prev.filter((o) => !ids.includes(o.id))
+                  )
+                }
                 currentUserName={loggedUserName}
                 planningCards={planningCards}
                 fleetItems={fleetItems}

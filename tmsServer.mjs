@@ -64,6 +64,9 @@ import {
   buildVatAndCashFlowRadar,
   detectMissingBankDocuments,
   ensureExtendedFinanceWorkspace,
+  extractXmlStringsFromZipBuffer,
+  importSpvXmlIntoWorkspace,
+  normalizeSpvCif,
   parseBankStatementContent,
   parseExternalInvoiceContent,
 } from './financeBankAndExternalEngine.mjs'
@@ -886,7 +889,116 @@ function createEmptyWorkspace(tenantId) {
       termenePass: '',
       termeneSchemaKey: '',
       infoCuiKey: '',
+      spvClientId: '',
+      spvClientSecret: '',
+      spvRedirectUri: '',
+      spvAccessToken: '',
+      spvRefreshToken: '',
+      spvTokenExpiresAt: '',
+      spvLastSyncAt: '',
+      spvLastSyncSummary: '',
     },
+  }
+}
+
+function buildPublicSpvStatus(ws, fallbackOrigin = '') {
+  const s = ws?.integrationSecrets || {}
+  const rawCif = s.anafCompanyCif || 'RO31894510'
+  const cif = normalizeSpvCif(rawCif)
+  const accessTok = String(s.spvAccessToken || '').trim()
+  const expIso = String(s.spvTokenExpiresAt || '').trim()
+  let daysRemaining = null
+  if (expIso) {
+    const expMs = Date.parse(expIso)
+    if (Number.isFinite(expMs)) {
+      daysRemaining = Math.max(0, Math.ceil((expMs - Date.now()) / 86_400_000))
+    }
+  }
+  const clientId = String(s.spvClientId || process.env.SPV_CLIENT_ID || '').trim()
+  const clientSecret = String(s.spvClientSecret || process.env.SPV_CLIENT_SECRET || '').trim()
+  const callbackUrl =
+    String(s.spvRedirectUri || process.env.SPV_CALLBACK_URL || '').trim() ||
+    (fallbackOrigin ? `${fallbackOrigin.replace(/\/$/, '')}/api/public/spv/callback` : '')
+
+  return {
+    connected: Boolean(accessTok),
+    cif,
+    hasClientId: Boolean(clientId),
+    hasClientSecret: Boolean(clientSecret),
+    callbackUrl,
+    tokenExpiresAt: expIso || null,
+    daysRemaining,
+    maskedAccessToken: accessTok ? maskSecret(accessTok) : '',
+    maskedClientId: clientId ? maskSecret(clientId) : '',
+    lastSyncAt: String(s.spvLastSyncAt || '') || null,
+    lastSyncSummary: String(s.spvLastSyncSummary || ''),
+  }
+}
+
+function createSpvOAuthState(tenantId, secretSeed) {
+  const exp = Date.now() + 15 * 60 * 1000
+  const nonce = crypto.randomBytes(8).toString('hex')
+  const payload = `${sanitizeSafeSlug(tenantId)}:${exp}:${nonce}`
+  const hmacKey = crypto.createHash('sha256').update(String(secretSeed || '')).digest('hex')
+  const sig = crypto.createHmac('sha256', hmacKey).update(payload).digest('hex')
+  return `${payload}.${sig}`
+}
+
+function verifySpvOAuthState(stateStr, secretSeed) {
+  try {
+    const s = String(stateStr || '').trim()
+    const dotIdx = s.lastIndexOf('.')
+    if (dotIdx <= 0) return null
+    const payload = s.slice(0, dotIdx)
+    const sig = s.slice(dotIdx + 1)
+    const [tenantRaw, expRaw] = payload.split(':')
+    const exp = Number(expRaw)
+    if (!tenantRaw || !Number.isFinite(exp) || Date.now() > exp) return null
+    const hmacKey = crypto.createHash('sha256').update(String(secretSeed || '')).digest('hex')
+    const expected = crypto.createHmac('sha256', hmacKey).update(payload).digest('hex')
+    if (sig.length !== expected.length) return null
+    if (!crypto.timingSafeEqual(Buffer.from(sig, 'utf8'), Buffer.from(expected, 'utf8'))) return null
+    return sanitizeSafeSlug(tenantRaw)
+  } catch {
+    return null
+  }
+}
+
+async function refreshSpvTokenForWorkspace(ws, dataDir, tenantId) {
+  const s = ws?.integrationSecrets || {}
+  const refreshTok = String(s.spvRefreshToken || '').trim()
+  const clientId = String(s.spvClientId || process.env.SPV_CLIENT_ID || '').trim()
+  const clientSecret = String(s.spvClientSecret || process.env.SPV_CLIENT_SECRET || '').trim()
+  if (!refreshTok || !clientId || !clientSecret) return null
+  try {
+    const resp = await fetch('https://logincert.anaf.ro/anaf-oauth2/v1/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: refreshTok,
+        client_id: clientId,
+        client_secret: clientSecret,
+        token_content_type: 'jwt',
+      }).toString(),
+      signal: AbortSignal.timeout(15000),
+    })
+    if (!resp.ok) return null
+    const data = await resp.json()
+    if (!data?.access_token) return null
+    const expiresAtIso = new Date(Date.now() + (Number(data.expires_in) || 7776000) * 1000).toISOString()
+    ws.integrationSecrets = {
+      ...(ws.integrationSecrets || {}),
+      spvAccessToken: String(data.access_token),
+      spvRefreshToken: String(data.refresh_token || refreshTok),
+      spvTokenExpiresAt: expiresAtIso,
+    }
+    ws.rev = Number(ws.rev || 0) + 1
+    saveWorkspace(dataDir, ws)
+    await flushPostgresWrites().catch(() => {})
+    return String(data.access_token)
+  } catch {
+    return null
   }
 }
 
@@ -1628,6 +1740,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
   const isPublicOfferApi = reqPath.startsWith('/api/public/offer')
   const isPublicClientPortalApi = reqPath.startsWith('/api/public/client-portal')
   const isPublicAccountantPortalApi = reqPath.startsWith('/api/public/accountant-portal')
+  const isPublicSpvCallback = reqPath === '/api/public/spv/callback'
   const isPublicDriverApi = reqPath.startsWith('/api/public/driver-')
   const isPublicWeatherApi = reqPath === '/api/public/weather-europe'
   const isPublicBnrApi = reqPath === '/api/public/bnr-rates'
@@ -1636,6 +1749,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
     !isPublicOfferApi &&
     !isPublicClientPortalApi &&
     !isPublicAccountantPortalApi &&
+    !isPublicSpvCallback &&
     !isPublicDriverApi &&
     !isPublicWeatherApi &&
     !isPublicBnrApi &&
@@ -1653,6 +1767,85 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
     void fetchBnrRatesCached(dataDir, forceRefresh).then((result) => {
       sendJson(res, 200, result)
     })
+    return true
+  }
+
+  if (req.method === 'GET' && isPublicSpvCallback) {
+    void (async () => {
+      const spvError = String(queryParams.get('error') || '').trim()
+      const spvErrorDesc = String(queryParams.get('error_description') || '').trim()
+      const code = String(queryParams.get('code') || '').trim()
+      const stateStr = String(queryParams.get('state') || '').trim()
+      const stateSecret = process.env.AUTH_SECRET || process.env.TMS_SESSION_SECRET || authDbPath || dataDir
+      const redirectWithParams = (paramsObj) => {
+        const qs = new URLSearchParams(paramsObj).toString()
+        res.statusCode = 302
+        res.setHeader('Location', `/${qs ? `?${qs}` : ''}`)
+        res.setHeader('Cache-Control', 'no-store')
+        res.end('')
+      }
+      if (spvError) {
+        redirectWithParams({ spv_error: spvErrorDesc || spvError })
+        return
+      }
+      const targetTenant = verifySpvOAuthState(stateStr, stateSecret)
+      if (!code || !targetTenant) {
+        redirectWithParams({ spv_error: 'State OAuth ANAF invalid sau expirat.' })
+        return
+      }
+      const ws = loadWorkspace(dataDir, targetTenant)
+      const s = ws.integrationSecrets || {}
+      const clientId = String(s.spvClientId || process.env.SPV_CLIENT_ID || '').trim()
+      const clientSecret = String(s.spvClientSecret || process.env.SPV_CLIENT_SECRET || '').trim()
+      const hostHdr = String(req.headers.host || '').trim()
+      const proto = String(req.headers['x-forwarded-proto'] || '').includes('https') ? 'https' : 'http'
+      const defaultCb = /^[a-z0-9.-]+(:\d{1,5})?$/i.test(hostHdr)
+        ? `${proto}://${hostHdr}/api/public/spv/callback`
+        : `${String(process.env.APP_URL || '').replace(/\/$/, '')}/api/public/spv/callback`
+      const redirectUri = String(s.spvRedirectUri || process.env.SPV_CALLBACK_URL || defaultCb).trim()
+
+      if (!clientId || !clientSecret) {
+        redirectWithParams({ spv_error: 'Client ID / Client Secret ANAF OAuth lipsesc.' })
+        return
+      }
+      try {
+        const tokenResp = await fetch('https://logincert.anaf.ro/anaf-oauth2/v1/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'authorization_code',
+            code,
+            redirect_uri: redirectUri,
+            client_id: clientId,
+            client_secret: clientSecret,
+            token_content_type: 'jwt',
+          }).toString(),
+          signal: AbortSignal.timeout(15000),
+        })
+        const tokenJson = await tokenResp.json().catch(() => ({}))
+        if (!tokenResp.ok || !tokenJson?.access_token) {
+          redirectWithParams({
+            spv_error: tokenJson?.error_description || tokenJson?.error || `Eroare ANAF token (${tokenResp.status}).`,
+          })
+          return
+        }
+        const expiresAtIso = new Date(
+          Date.now() + (Number(tokenJson.expires_in) || 7776000) * 1000
+        ).toISOString()
+        ws.integrationSecrets = {
+          ...(ws.integrationSecrets || {}),
+          spvAccessToken: String(tokenJson.access_token),
+          spvRefreshToken: String(tokenJson.refresh_token || ''),
+          spvTokenExpiresAt: expiresAtIso,
+        }
+        ws.rev = Number(ws.rev || 0) + 1
+        saveWorkspace(dataDir, ws)
+        await flushPostgresWrites().catch(() => {})
+        redirectWithParams({ spv_connected: '1' })
+      } catch (err) {
+        redirectWithParams({ spv_error: err instanceof Error ? err.message : 'Eroare conectare ANAF OAuth.' })
+      }
+    })()
     return true
   }
 
@@ -4206,6 +4399,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
         accountantPortalLinks: ws.accountantPortalLinks || [],
         vatAndCashFlowRadar,
         monthEndClosing,
+        spvStatus: buildPublicSpvStatus(ws, resolveSafeOrigin()),
       }
     }
 
@@ -4586,6 +4780,442 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
       return true
     }
 
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/spv/config') {
+      if (!['ADMIN', 'FINANCIAR'].includes(session.user.role)) {
+        sendJson(res, 403, { ok: false, error: 'Doar Admin / Financiar pot configura conexiunea ANAF SPV.' })
+        return true
+      }
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+          const prev = ws.integrationSecrets || {}
+
+          if (body.action === 'disconnect') {
+            ws.integrationSecrets = {
+              ...prev,
+              spvAccessToken: '',
+              spvRefreshToken: '',
+              spvTokenExpiresAt: '',
+            }
+          } else {
+            const next = { ...prev }
+            if (body.spvClientId !== undefined && !String(body.spvClientId).startsWith('••••')) {
+              next.spvClientId = String(body.spvClientId || '').trim()
+            }
+            if (body.spvClientSecret !== undefined && String(body.spvClientSecret).trim() !== '' && !String(body.spvClientSecret).startsWith('••••')) {
+              next.spvClientSecret = String(body.spvClientSecret).trim()
+            }
+            if (body.spvRedirectUri !== undefined) {
+              next.spvRedirectUri = String(body.spvRedirectUri || '').trim()
+            }
+            if (body.spvAccessToken !== undefined && String(body.spvAccessToken).trim() !== '' && !String(body.spvAccessToken).startsWith('••••')) {
+              next.spvAccessToken = String(body.spvAccessToken).trim()
+              if (!next.spvTokenExpiresAt) {
+                next.spvTokenExpiresAt = new Date(Date.now() + 90 * 86_400_000).toISOString()
+              }
+            }
+            if (body.spvRefreshToken !== undefined && String(body.spvRefreshToken).trim() !== '' && !String(body.spvRefreshToken).startsWith('••••')) {
+              next.spvRefreshToken = String(body.spvRefreshToken).trim()
+            }
+            if (body.anafCompanyCif !== undefined && String(body.anafCompanyCif).trim()) {
+              next.anafCompanyCif = String(body.anafCompanyCif).trim().toUpperCase()
+            }
+            ws.integrationSecrets = next
+          }
+
+          ws.rev = Number(ws.rev || 0) + 1
+          ws.updatedBy = session.user.name
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          sendJson(res, 200, {
+            ok: true,
+            spvStatus: buildPublicSpvStatus(ws, resolveSafeOrigin()),
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+          })
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare salvare configurare SPV.' })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'GET' && reqPath === '/api/tms/finance/spv/auth') {
+      const tenantAccess = validateTenantAccess(dataDir, requestedTenantId, session, res)
+      if (!tenantAccess) return true
+      const ws = loadWorkspace(dataDir, requestedTenantId)
+      const s = ws.integrationSecrets || {}
+      const clientId = String(s.spvClientId || process.env.SPV_CLIENT_ID || '').trim()
+      const callbackUrl =
+        String(s.spvRedirectUri || process.env.SPV_CALLBACK_URL || '').trim() ||
+        `${resolveSafeOrigin().replace(/\/$/, '')}/api/public/spv/callback`
+      if (!clientId) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'Configurează mai întâi Client ID și Client Secret din Portalul ANAF Developer.',
+          callbackUrl,
+        })
+        return true
+      }
+      const stateSecret = process.env.AUTH_SECRET || process.env.TMS_SESSION_SECRET || authDbPath || dataDir
+      const state = createSpvOAuthState(requestedTenantId, stateSecret)
+      const authUrl = new URL('https://logincert.anaf.ro/anaf-oauth2/v1/authorize')
+      authUrl.searchParams.set('response_type', 'code')
+      authUrl.searchParams.set('client_id', clientId)
+      authUrl.searchParams.set('redirect_uri', callbackUrl)
+      authUrl.searchParams.set('token_content_type', 'jwt')
+      authUrl.searchParams.set('state', state)
+      sendJson(res, 200, { ok: true, authUrl: authUrl.toString(), callbackUrl })
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/spv/test') {
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const ws = loadWorkspace(dataDir, tenantId)
+          const status = buildPublicSpvStatus(ws, resolveSafeOrigin())
+          let token = String(ws.integrationSecrets?.spvAccessToken || '').trim()
+          if (!token) {
+            sendJson(res, 200, {
+              ok: true,
+              connected: false,
+              cif: status.cif,
+              message: 'ANAF OAuth2 nu este conectat încă (lipsește tokenul activ).',
+            })
+            return
+          }
+          const expMs = ws.integrationSecrets?.spvTokenExpiresAt ? Date.parse(ws.integrationSecrets.spvTokenExpiresAt) : NaN
+          if (Number.isFinite(expMs) && expMs - Date.now() < 600_000) {
+            const refreshed = await refreshSpvTokenForWorkspace(ws, dataDir, tenantId)
+            if (refreshed) token = refreshed
+          }
+          const t0 = Date.now()
+          const testUrl = `https://api.anaf.ro/prod/FCTEL/rest/listaMesajeFactura?zile=1&cif=${encodeURIComponent(status.cif)}`
+          let resp = await fetch(testUrl, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: AbortSignal.timeout(12000),
+          })
+          if (resp.status === 401) {
+            const refreshed = await refreshSpvTokenForWorkspace(ws, dataDir, tenantId)
+            if (refreshed) {
+              token = refreshed
+              resp = await fetch(testUrl, {
+                headers: { Authorization: `Bearer ${token}` },
+                signal: AbortSignal.timeout(12000),
+              })
+            }
+          }
+          const latencyMs = Date.now() - t0
+          const text = await resp.text()
+          const updatedStatus = buildPublicSpvStatus(ws, resolveSafeOrigin())
+          if (resp.ok) {
+            sendJson(res, 200, {
+              ok: true,
+              connected: true,
+              latencyMs,
+              cif: updatedStatus.cif,
+              daysRemaining: updatedStatus.daysRemaining,
+              message: `Conexiune ANAF SPV activă (${latencyMs} ms · CIF ${updatedStatus.cif}).`,
+            })
+          } else {
+            sendJson(res, 200, {
+              ok: true,
+              connected: false,
+              latencyMs,
+              cif: updatedStatus.cif,
+              message: `ANAF a răspuns HTTP ${resp.status}: ${text.slice(0, 180)}`,
+            })
+          }
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare test conexiune ANAF.' })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/spv/sync') {
+      void (async () => {
+        try {
+          const body = await readJsonBody(req)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+          const zileRaw = Number(body.zile || 60)
+          const zile = Number.isFinite(zileRaw) ? Math.min(60, Math.max(1, Math.round(zileRaw))) : 60
+          const cif = normalizeSpvCif(ws.integrationSecrets?.anafCompanyCif || 'RO31894510')
+          let token = String(ws.integrationSecrets?.spvAccessToken || '').trim()
+          if (!token) {
+            sendJson(res, 400, {
+              ok: false,
+              needsAuth: true,
+              error: 'Contul ANAF OAuth2 nu este conectat încă. Conectează-te cu certificatul ANAF sau încarcă XML / ZIP descărcat din SPV.',
+            })
+            return
+          }
+          const expMs = ws.integrationSecrets?.spvTokenExpiresAt ? Date.parse(ws.integrationSecrets.spvTokenExpiresAt) : NaN
+          if (Number.isFinite(expMs) && expMs - Date.now() < 600_000) {
+            const refreshed = await refreshSpvTokenForWorkspace(ws, dataDir, tenantId)
+            if (refreshed) token = refreshed
+          }
+
+          const fetchAnaf = async (url, init = {}) => {
+            let r = await fetch(url, {
+              ...init,
+              headers: { ...(init.headers || {}), Authorization: `Bearer ${token}` },
+              signal: AbortSignal.timeout(20000),
+            })
+            if (r.status === 401) {
+              const refreshed = await refreshSpvTokenForWorkspace(ws, dataDir, tenantId)
+              if (refreshed) {
+                token = refreshed
+                r = await fetch(url, {
+                  ...init,
+                  headers: { ...(init.headers || {}), Authorization: `Bearer ${token}` },
+                  signal: AbortSignal.timeout(20000),
+                })
+              }
+            }
+            return r
+          }
+
+          let messages = []
+          const directUrl = `https://api.anaf.ro/prod/FCTEL/rest/listaMesajeFactura?zile=${zile}&cif=${encodeURIComponent(cif)}`
+          const directResp = await fetchAnaf(directUrl)
+          if (!directResp.ok) {
+            const errTxt = await directResp.text().catch(() => '')
+            sendJson(res, directResp.status === 401 ? 401 : 502, {
+              ok: false,
+              needsAuth: directResp.status === 401,
+              error: `ANAF a returnat HTTP ${directResp.status}: ${errTxt.slice(0, 220)}`,
+            })
+            return
+          }
+          const directJson = await directResp.json().catch(() => ({}))
+          if (Array.isArray(directJson?.mesaje)) {
+            messages = directJson.mesaje
+          } else if (directJson?.eroare) {
+            sendJson(res, 400, { ok: false, error: `ANAF SPV: ${directJson.eroare}` })
+            return
+          }
+
+          let imported = 0
+          let skipped = 0
+          let updatedEmitted = 0
+          let limitHit = 0
+
+          for (const msg of messages) {
+            const tip = String(msg?.tip || '').toUpperCase()
+            if (!tip || (!tip.includes('FACTURA PRIMITA') && !tip.includes('FACTURA TRIMISA') && !tip.includes('ERORI FACTURA'))) {
+              continue
+            }
+            if (msg?.cif && normalizeSpvCif(msg.cif) !== cif) {
+              skipped++
+              continue
+            }
+            const downloadId = String(msg?.id_descarcare || msg?.id || '').trim()
+            if (!downloadId) continue
+
+            if (tip === 'ERORI FACTURA') {
+              const idxMatch = (ws.invoices || []).findIndex(
+                (i) => i && msg?.id_solicitare && String(i.spvIndex) === String(msg.id_solicitare)
+              )
+              if (idxMatch >= 0) {
+                ws.invoices[idxMatch].spvStatus = 'eroare'
+                ws.invoices[idxMatch].spvError = String(msg?.detalii || 'Respinsă ANAF SPV')
+              }
+              skipped++
+              continue
+            }
+
+            const alreadyDownloaded = (ws.externalInvoices || []).some(
+              (ext) => ext && ext.spvDownloadId && String(ext.spvDownloadId) === downloadId
+            )
+            if (alreadyDownloaded) {
+              skipped++
+              continue
+            }
+
+            if (tip === 'FACTURA TRIMISA' && msg?.id_solicitare) {
+              const emittedIdx = (ws.invoices || []).findIndex(
+                (i) => i && String(i.spvIndex) === String(msg.id_solicitare)
+              )
+              if (emittedIdx >= 0) {
+                ws.invoices[emittedIdx].spvStatus = 'validat'
+                ws.invoices[emittedIdx].spvSentAt = ws.invoices[emittedIdx].spvSentAt || new Date().toISOString()
+                updatedEmitted++
+                skipped++
+                continue
+              }
+            }
+
+            const dlResp = await fetchAnaf(`https://api.anaf.ro/prod/FCTEL/rest/descarcare?id=${encodeURIComponent(downloadId)}`)
+            if (!dlResp.ok) continue
+            const buf = Buffer.from(await dlResp.arrayBuffer())
+            const firstTrim = buf.subarray(0, 64).toString('utf8').trim()
+            if (firstTrim.startsWith('{')) {
+              try {
+                const errObj = JSON.parse(buf.toString('utf8'))
+                if (errObj?.eroare && /descarc/i.test(String(errObj.eroare))) limitHit++
+              } catch {}
+              continue
+            }
+
+            let xmlCandidates = []
+            if (buf.length >= 4 && buf.subarray(0, 4).toString('hex') === '504b0304') {
+              xmlCandidates = extractXmlStringsFromZipBuffer(buf)
+            } else {
+              const rawXml = buf.toString('utf8')
+              if (/<(?:[a-z0-9_-]+:)?(?:Invoice|CreditNote)\b/i.test(rawXml)) {
+                xmlCandidates = [{ entryName: `SPV_${downloadId}.xml`, xml: rawXml }]
+              }
+            }
+
+            for (const entry of xmlCandidates) {
+              const resImp = importSpvXmlIntoWorkspace(ws, {
+                xmlText: entry.xml,
+                direction: tip.includes('PRIMITA') ? 'in' : 'out',
+                tenantCif: cif,
+                downloadId,
+                spvIndex: String(msg?.id_solicitare || ''),
+                fileName: `SPV_${downloadId}.zip`,
+                createdBy: session.user.name,
+              })
+              if (resImp.imported) imported++
+              else if (resImp.updatedEmitted) updatedEmitted++
+              else skipped++
+            }
+          }
+
+          ws.integrationSecrets = {
+            ...(ws.integrationSecrets || {}),
+            spvLastSyncAt: new Date().toISOString(),
+            spvLastSyncSummary: `${imported} noi importate · ${updatedEmitted} validate · ${messages.length} mesaje scanate`,
+          }
+          ws.rev = Number(ws.rev || 0) + 1
+          ws.updatedBy = session.user.name
+          saveWorkspace(dataDir, ws)
+          await flushPostgresWrites()
+          broadcastTenantUpdate(tenantId, { type: 'finance-spv-synced', rev: ws.rev, imported })
+
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          sendJson(res, 200, {
+            ok: true,
+            imported,
+            updatedEmitted,
+            skipped,
+            limitHit,
+            totalMessages: messages.length,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : 'Eroare sincronizare ANAF SPV.' })
+        }
+      })()
+      return true
+    }
+
+    if (req.method === 'POST' && reqPath === '/api/tms/finance/spv/import-files') {
+      if (!['ADMIN', 'FINANCIAR'].includes(session.user.role)) {
+        sendJson(res, 403, { ok: false, error: 'Doar Admin / Financiar pot importa documente SPV.' })
+        return true
+      }
+      void (async () => {
+        try {
+          const body = await readJsonBody(req, 15 * 1024 * 1024)
+          const tenantId = sanitizeSafeSlug(body.tenantId || requestedTenantId)
+          const tenantAccess = validateTenantAccess(dataDir, tenantId, session, res)
+          if (!tenantAccess) return
+          const files = Array.isArray(body.files) ? body.files : []
+          if (files.length === 0) {
+            sendJson(res, 400, { ok: false, error: 'Selectați cel puțin un fișier .xml sau .zip din SPV.' })
+            return
+          }
+          const ws = loadWorkspace(dataDir, tenantId)
+          normalizeFinanceWorkspaceState(ws)
+          const cif = normalizeSpvCif(ws.integrationSecrets?.anafCompanyCif || 'RO31894510')
+
+          let importedCount = 0
+          let duplicateCount = 0
+          let updatedEmittedCount = 0
+          const importedNumbers = []
+
+          for (const f of files.slice(0, 50)) {
+            const fname = String(f?.fileName || 'spv.xml')
+            let entries = []
+            if (f?.base64 && /\.zip$/i.test(fname)) {
+              const zipBuf = Buffer.from(String(f.base64), 'base64')
+              entries = extractXmlStringsFromZipBuffer(zipBuf)
+            } else {
+              const rawXml = String(f?.rawContent || f?.extractedText || (f?.base64 ? Buffer.from(String(f.base64), 'base64').toString('utf8') : '')).trim()
+              if (rawXml) entries = [{ entryName: fname, xml: rawXml }]
+            }
+            for (const entry of entries) {
+              const resImp = importSpvXmlIntoWorkspace(ws, {
+                xmlText: entry.xml,
+                tenantCif: cif,
+                fileName: entry.entryName || fname,
+                createdBy: session.user.name,
+              })
+              if (resImp.imported) {
+                importedCount++
+                if (resImp.record?.invoiceNumber) importedNumbers.push(resImp.record.invoiceNumber)
+              } else if (resImp.updatedEmitted) {
+                updatedEmittedCount++
+              } else if (resImp.duplicate) {
+                duplicateCount++
+              }
+            }
+          }
+
+          if (importedCount > 0 || updatedEmittedCount > 0) {
+            ws.auditLog = [
+              {
+                id: `a-${Date.now()}`,
+                at: new Date().toISOString(),
+                who: session.user.name,
+                action: `Import SPV XML/ZIP: ${importedCount} facturi importate (${importedNumbers.slice(0, 3).join(', ')})`,
+              },
+              ...(ws.auditLog || []),
+            ].slice(0, 200)
+            ws.rev = Number(ws.rev || 0) + 1
+            ws.updatedBy = session.user.name
+            saveWorkspace(dataDir, ws)
+            await flushPostgresWrites()
+            broadcastTenantUpdate(tenantId, { type: 'finance-spv-imported', rev: ws.rev, importedCount })
+          }
+
+          const bnr = await fetchBnrRatesCached(dataDir, false).catch(() => null)
+          const bnrRateEur = Number(bnr?.rates?.EUR?.rate || 5.0)
+          sendJson(res, 200, {
+            ok: true,
+            importedCount,
+            duplicateCount,
+            updatedEmittedCount,
+            importedNumbers,
+            overview: buildFinanceOverviewPayload(ws, bnrRateEur),
+            workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),
+          })
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : 'Eroare import fișiere SPV.' })
+        }
+      })()
+      return true
+    }
+
     if (req.method === 'POST' && reqPath === '/api/tms/finance/invoice/send-spv') {
       if (!['ADMIN', 'FINANCIAR'].includes(session.user.role)) {
         sendJson(res, 403, { ok: false, error: 'Doar Admin / Financiar pot transmite în RO e-Factura SPV.' })
@@ -4615,12 +5245,51 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
             })
             return
           }
-          const spvIndex = ws.invoices[idx].spvIndex || `50${String(Date.now()).slice(-8)}`
+          let spvIndex = ws.invoices[idx].spvIndex || ''
+          let nextSpvStatus = 'validat'
+          const accessToken = String(ws.integrationSecrets?.spvAccessToken || '').trim()
+          if (accessToken && !spvIndex) {
+            const cleanCif = normalizeSpvCif(ws.integrationSecrets?.anafCompanyCif || 'RO31894510')
+            const xmlPayload = buildServerRoEFacturaXml(enriched, ws)
+            let tok = accessToken
+            let upResp = await fetch(`https://api.anaf.ro/prod/FCTEL/rest/upload?standard=UBL&cif=${encodeURIComponent(cleanCif)}`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/xml' },
+              body: xmlPayload,
+              signal: AbortSignal.timeout(20000),
+            })
+            if (upResp.status === 401) {
+              const refreshed = await refreshSpvTokenForWorkspace(ws, dataDir, tenantId)
+              if (refreshed) {
+                tok = refreshed
+                upResp = await fetch(`https://api.anaf.ro/prod/FCTEL/rest/upload?standard=UBL&cif=${encodeURIComponent(cleanCif)}`, {
+                  method: 'POST',
+                  headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/xml' },
+                  body: xmlPayload,
+                  signal: AbortSignal.timeout(20000),
+                })
+              }
+            }
+            const upText = await upResp.text()
+            if (!upResp.ok) {
+              sendJson(res, 502, { ok: false, error: `ANAF upload HTTP ${upResp.status}: ${upText.slice(0, 220)}` })
+              return
+            }
+            const idxM = upText.match(/index_incarcare="([^"]+)"/i) || upText.match(/<index_incarcare>([^<]+)<\/index_incarcare>/i)
+            if (!idxM?.[1]) {
+              const errM = upText.match(/errorMessage="([^"]+)"/i) || upText.match(/<eroare>([^<]+)<\/eroare>/i)
+              sendJson(res, 400, { ok: false, error: errM?.[1] || `Răspuns ANAF invalid: ${upText.slice(0, 180)}` })
+              return
+            }
+            spvIndex = String(idxM[1]).trim()
+            nextSpvStatus = 'in_procesare'
+          }
+          if (!spvIndex) spvIndex = `50${String(Date.now()).slice(-8)}`
           const spvSentAt = new Date().toISOString()
           ws.invoices[idx] = {
             ...ws.invoices[idx],
             status: /ciorn|draft/i.test(String(ws.invoices[idx].status || '')) ? 'Emisă' : ws.invoices[idx].status,
-            spvStatus: 'validat',
+            spvStatus: nextSpvStatus,
             spvIndex,
             spvSentAt,
           }
@@ -4641,7 +5310,7 @@ export function handleTmsApiRequest(req, res, rootDir, authDbPath) {
           sendJson(res, 200, {
             ok: true,
             spvIndex,
-            spvStatus: 'validat',
+            spvStatus: nextSpvStatus,
             invoice: computeInvoiceLedgerView(ws.invoices[idx], idx, ws, bnrRateEur),
             overview: buildFinanceOverviewPayload(ws, bnrRateEur),
             workspace: toClientWorkspacePayload(ws, session.user.role, session.user.driverTrailerId),

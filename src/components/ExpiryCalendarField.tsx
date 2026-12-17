@@ -470,7 +470,18 @@ export const DeliveryDateInput: React.FC<{
   onChange: (nextVal: string) => void;
   testId?: string;
   compact?: boolean;
-}> = ({ id, name = 'deliveryDeadline', value, onChange, testId, compact = false }) => {
+  ariaLabel?: string;
+  placeholder?: string;
+}> = ({
+  id,
+  name = 'deliveryDeadline',
+  value,
+  onChange,
+  testId,
+  compact = false,
+  ariaLabel = 'Alege data din calendar',
+  placeholder = '',
+}) => {
   const autoId = useId();
   const fieldId = id || autoId;
   const pickerRef = useRef<HTMLInputElement>(null);
@@ -511,11 +522,11 @@ export const DeliveryDateInput: React.FC<{
         type="text"
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        placeholder=""
+        placeholder={placeholder}
         className={
           compact
-            ? 'w-full tahoe-card-inner rounded-xl pl-2.5 pr-8 py-1.5 text-[11px] text-white font-semibold tabular-nums border border-white/15'
-            : 'w-full tahoe-card-inner rounded-full pl-3.5 pr-9 py-1.5 text-xs text-white font-semibold tabular-nums border border-white/15'
+            ? 'w-full tahoe-card-inner rounded-xl pl-2.5 pr-8 py-1.5 text-[16px] sm:text-xs text-white font-semibold border border-white/15'
+            : 'w-full tahoe-card-inner rounded-full pl-3.5 pr-9 py-1.5 text-[16px] sm:text-xs text-white font-semibold border border-white/15'
         }
       />
       <input
@@ -538,8 +549,8 @@ export const DeliveryDateInput: React.FC<{
       <button
         type="button"
         onClick={handleOpenPicker}
-        title="Alege data descărcării din calendar"
-        aria-label="Alege data descărcării din calendar"
+        title={ariaLabel}
+        aria-label={ariaLabel}
         className="absolute right-1.5 top-1/2 -translate-y-1/2 tahoe-btn-secondary w-6 h-6 rounded-full flex items-center justify-center cursor-pointer transition"
       >
         <Calendar className="w-3 h-3 shrink-0" />

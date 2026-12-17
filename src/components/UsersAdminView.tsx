@@ -864,14 +864,14 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Caută nume, email, utilizator..."
-                    className="w-full tahoe-card-inner rounded-full pl-9 pr-4 py-2 text-xs font-semibold text-white border border-white/15 focus:outline-none focus:border-[#0A84FF]"
+                    className="w-full h-9 py-0 tahoe-card-inner rounded-full pl-9 pr-4 text-base sm:text-xs leading-none font-semibold text-white border border-white/15 focus:outline-none focus:border-[#0A84FF]"
                   />
                 </div>
               </search>
               <button
                 type="button"
                 onClick={() => openInviteModal()}
-                className="sm:hidden px-3 py-2 rounded-full tahoe-btn-primary text-[11px] font-extrabold text-white flex items-center gap-1 cursor-pointer shrink-0"
+                className="sm:hidden h-9 px-3 py-0 rounded-full tahoe-btn-primary text-xs font-bold text-white flex items-center gap-1 leading-none cursor-pointer shrink-0"
               >
                 <UserPlus className="w-3.5 h-3.5 shrink-0" />
                 <span>Invită</span>
@@ -882,7 +882,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
               <div
                 role="group"
                 aria-label="Filtru rol utilizatori"
-                className="tps-segmented-control grid grid-cols-5 gap-0.5 w-full sm:w-auto sm:inline-flex sm:flex-wrap sm:items-center rounded-full border border-white/10"
+                className="tps-segmented-control sm:h-9 p-[3px] grid grid-cols-5 gap-0.5 w-full sm:w-auto sm:inline-flex sm:flex-wrap sm:items-center rounded-full border border-white/10"
               >
                 {(
                   [
@@ -900,7 +900,7 @@ export const UsersAdminView: React.FC<UsersAdminViewProps> = ({
                       type="button"
                       aria-pressed={active}
                       onClick={() => setRoleFilter(f.id)}
-                      className={`tps-segmented-item min-w-0 px-1.5 sm:px-3 py-1.5 rounded-full text-[10.5px] sm:text-xs font-semibold truncate cursor-pointer border border-transparent ${
+                      className={`tps-segmented-item min-w-0 h-7 px-1.5 sm:px-3 rounded-full text-[10.5px] sm:text-xs font-semibold leading-none inline-flex items-center justify-center truncate cursor-pointer border border-transparent ${
                         active ? 'text-white' : 'text-white/75 hover:text-white'
                       }`}
                     >

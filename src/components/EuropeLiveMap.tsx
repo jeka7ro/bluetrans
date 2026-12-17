@@ -1849,7 +1849,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
               ? 'Revino la coridorul din Europa'
               : 'Vezi unde este zi și noapte pe tot globul'
           }
-          className="tms-map-glass-btn h-6 min-[375px]:h-7 px-2 min-[375px]:px-2.5 sm:px-3 rounded-full text-[10.5px] min-[375px]:text-[11px] font-semibold inline-flex items-center justify-center gap-1 min-[375px]:gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+          className="tms-map-glass-btn w-6 h-6 min-[375px]:w-7 min-[375px]:h-7 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0"
           title={
             isGlobeOverview
               ? 'Revino la vederea pe Coridorul European'
@@ -1857,7 +1857,6 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
           }
         >
           <Globe className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-          <span>{isGlobeOverview ? 'Coridor' : 'Glob'}</span>
         </button>
 
         <button
@@ -1865,11 +1864,10 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
           onClick={() => setShowDayNight((prev) => !prev)}
           aria-pressed={showDayNight}
           aria-label="Comută umbra Zi / Noapte pe glob"
-          className="tms-map-glass-btn h-6 min-[375px]:h-7 px-2 min-[375px]:px-2.5 sm:px-3 rounded-full text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+          className="tms-map-glass-btn w-6 h-6 min-[375px]:w-7 min-[375px]:h-7 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0"
           title="Comută Umbra Zi / Noapte (Terminator Solar Live pe Glob)"
         >
           <SunMoon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-          <span className="hidden sm:inline">Zi / Noapte</span>
         </button>
 
         <button
@@ -1877,11 +1875,10 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
           onClick={() => setShowWeatherRadar((prev) => !prev)}
           aria-pressed={showWeatherRadar}
           aria-label="Comută radar meteo pe hartă"
-          className="tms-map-glass-btn h-6 min-[375px]:h-7 px-2 min-[375px]:px-2.5 sm:px-3 rounded-full text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+          className="tms-map-glass-btn w-6 h-6 min-[375px]:w-7 min-[375px]:h-7 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0"
           title="Comută Radar Vreme (Ploaie, Ninsoare & Vânt) pe Hartă"
         >
           <CloudSun className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-          <span className="hidden sm:inline">Vreme</span>
         </button>
       </div>
       )}
@@ -1895,6 +1892,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
           type="button"
           onClick={handleZoomIn}
           aria-label="Mărește harta"
+          title="Mărește harta"
           className="tms-map-glass-btn w-6 h-6 min-[375px]:w-7 min-[375px]:h-7 rounded-full flex items-center justify-center cursor-pointer shrink-0"
         >
           <Plus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1906,6 +1904,7 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
           type="button"
           onClick={handleZoomOut}
           aria-label="Micșorează harta"
+          title="Micșorează harta"
           className="tms-map-glass-btn w-6 h-6 min-[375px]:w-7 min-[375px]:h-7 rounded-full flex items-center justify-center cursor-pointer shrink-0"
         >
           <Minus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1918,10 +1917,10 @@ export const EuropeLiveMap: React.FC<EuropeLiveMapProps> = ({
               type="button"
               onClick={handleToggleFullScreen}
               aria-label="Deschide harta pe tot ecranul"
-              className="tms-map-glass-btn h-6 min-[375px]:h-7 px-2 min-[375px]:px-2.5 rounded-full flex items-center justify-center gap-1.5 text-[11px] font-semibold cursor-pointer shrink-0 whitespace-nowrap"
+              title="Deschide harta pe tot ecranul"
+              className="tms-map-glass-btn w-6 h-6 min-[375px]:w-7 min-[375px]:h-7 rounded-full flex items-center justify-center cursor-pointer shrink-0"
             >
               <Maximize2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden sm:inline">Full Screen</span>
             </button>
           </>
         )}

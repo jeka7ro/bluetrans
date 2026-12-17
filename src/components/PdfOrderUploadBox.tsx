@@ -29,6 +29,7 @@ interface PdfOrderUploadBoxProps {
     orders: ParsedPdfOrderItem[],
     meta: { fileName: string; detectedTemplate: string }
   ) => void;
+  onPdfFileReady?: (file: { fileName: string; base64: string }) => void;
   compact?: boolean;
   className?: string;
 }
@@ -36,6 +37,7 @@ interface PdfOrderUploadBoxProps {
 export const PdfOrderUploadBox: React.FC<PdfOrderUploadBoxProps> = ({
   onApplyParsedOrder,
   onImportAllOrders,
+  onPdfFileReady,
   compact = false,
   className = '',
 }) => {
@@ -53,6 +55,14 @@ export const PdfOrderUploadBox: React.FC<PdfOrderUploadBoxProps> = ({
     if (!file) return;
     setErrorMsg(null);
     setIsParsing(true);
+    if (onPdfFileReady) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const b64 = String(reader.result || '');
+        if (b64) onPdfFileReady({ fileName: file.name, base64: b64 });
+      };
+      reader.readAsDataURL(file);
+    }
     try {
       const result = await analyzeOrderPdfFile(file);
       setParsedResult(result);

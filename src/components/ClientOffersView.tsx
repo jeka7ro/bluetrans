@@ -1,19 +1,19 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  ExternalLink,
   AlertTriangle,
   Check,
   CheckCircle2,
-  XCircle,
-  MessageSquareDiff,
   Copy,
-  Send,
-  ShieldAlert,
-  X,
+  ExternalLink,
   Link2,
   MessageCircle,
+  MessageSquareDiff,
+  Plus,
+  Send,
+  X,
+  XCircle,
 } from 'lucide-react';
-import { BtsPriorityTargetIcon } from './BlueTransIcons';
 import { ClientShipmentProposal, TrailerUnit } from '../data/mockData';
 import { GoogleMapsAddressInput } from './GoogleMapsAddressInput';
 import {
@@ -32,6 +32,12 @@ import {
   type OfferLinkRecord,
   type OutboxEntry,
 } from '../data/tmsSyncClient';
+import { CountrySvgFlag } from './CountryFlagBadge';
+import { resolveStopCountryCode } from '../utils/tripGrouping';
+import { formatShortOrderDateLabel } from '../utils/orderWorkflowStatus';
+
+type OfferStatusFilter = 'ALL' | 'PENDING' | 'ACCEPTED';
+type OfferMailLang = 'ro' | 'en';
 
 function normalizeCorridorToken(raw: string): string {
   return raw
@@ -46,6 +52,62 @@ function buildFallbackClientEmail(clientName: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
   return `dispo@${slug || 'client'}.eu`;
+}
+
+function formatOfferWindowLabel(raw?: string): string {
+  const cleaned = String(raw || '')
+    .replace(/^(?:Fereastră rută|Sosire estimată):\s*/i, '')
+    .trim();
+  if (!cleaned || cleaned === '—') return '—';
+  const normalized = formatShortOrderDateLabel(cleaned);
+  return normalized && normalized !== '—' ? normalized : cleaned;
+}
+
+function formatCityDisplay(raw: string): string {
+  return raw.replace(/\s*\([^)]*\)\s*$/g, '').trim() || raw;
+}
+
+function resolveOfferStatusBadge(prop: ClientShipmentProposal): {
+  label: string;
+  className: string;
+} {
+  if (prop.status === 'Accepted') {
+    return {
+      label: 'Acceptată',
+      className: 'bg-[#30D158]/15 text-[#30D158] border border-[#30D158]/30',
+    };
+  }
+  if (prop.status === 'Declined') {
+    return {
+      label: 'Refuzată',
+      className: 'bg-rose-500/15 text-rose-400 border border-rose-500/30',
+    };
+  }
+  if (prop.status === 'Counteroffer sent') {
+    return {
+      label: `Contraofertă: ${prop.counterOfferEur ?? prop.offeredPriceEur} €`,
+      className: 'bg-[#0A84FF]/15 text-[#64D2FF] border border-[#0A84FF]/30',
+    };
+  }
+  return {
+    label: 'În așteptare',
+    className: 'bg-amber-500/15 text-amber-300 border border-amber-500/35',
+  };
+}
+
+function formatConciseConflictNote(prop: ClientShipmentProposal): string {
+  const remaining = Math.max(
+    0,
+    +(prop.availableLdmOnSegment - prop.ldmRequested).toFixed(1)
+  );
+  if (prop.ldmRequested > prop.availableLdmOnSegment + 0.05) {
+    return `Capacitate insuficientă: solicită ${prop.ldmRequested} LDM din ${prop.availableLdmOnSegment} LDM disponibili.`;
+  }
+  const competingClient = prop.conflictDetails?.match(/"([^"]+)"/)?.[1];
+  if (competingClient) {
+    return `Conflict capacitate: solicită ${prop.ldmRequested} din ${prop.availableLdmOnSegment} LDM · ofertă concurentă (${competingClient}).`;
+  }
+  return `Conflict capacitate: solicită ${prop.ldmRequested} din ${prop.availableLdmOnSegment} LDM (${remaining} LDM rămași).`;
 }
 
 interface ClientOffersViewProps {
@@ -79,9 +141,13 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
   onOfferLinkCreated,
   onNotificationSent,
 }) => {
+  const [statusFilter, setStatusFilter] = useState<OfferStatusFilter>('ALL');
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [showClientFormModal, setShowClientFormModal] = useState(false);
+  const [mailLang, setMailLang] = useState<OfferMailLang>('ro');
+
   const [selectedTrailerForEmail, setSelectedTrailerForEmail] = useState<string>('BH 67 STS');
   const [copiedEmail, setCopiedEmail] = useState(false);
-  const [showClientFormModal, setShowClientFormModal] = useState(false);
   const [recipientEmail, setRecipientEmail] = useState('dispo@danone-logistics.eu');
   const [recipientPhone, setRecipientPhone] = useState('+40 744 000 000');
   const [selectedRecommendedClientId, setSelectedRecommendedClientId] = useState<string | null>(null);
@@ -89,41 +155,40 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
   const [isCreatingLink, setIsCreatingLink] = useState(false);
   const [latestGeneratedUrl, setLatestGeneratedUrl] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (showClientFormModal) {
-      document.body.classList.add('modal-scroll-locked');
-      document.body.style.overflow = 'hidden';
-      const onKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') {
-          setShowClientFormModal(false);
-        }
-      };
-      window.addEventListener('keydown', onKeyDown);
-      return () => {
-        document.body.classList.remove('modal-scroll-locked');
-        document.body.style.overflow = '';
-        window.removeEventListener('keydown', onKeyDown);
-      };
-    }
-    document.body.classList.remove('modal-scroll-locked');
-    document.body.style.overflow = '';
-    return () => {
-      document.body.classList.remove('modal-scroll-locked');
-      document.body.style.overflow = '';
-    };
-  }, [showClientFormModal]);
   const [counterOfferId, setCounterOfferId] = useState<string | null>(null);
   const [counterOfferValue, setCounterOfferValue] = useState<number>(620);
   const [actionToast, setActionToast] = useState<string | null>(null);
-  const [mobileSection, setMobileSection] = useState<'proposals' | 'email'>('proposals');
 
-  // Client Portal Simulator State
+  // Add New Client Offer Modal State
   const [clientName, setClientName] = useState('Danone Fresh Central Europe');
   const [routeFrom, setRouteFrom] = useState('Viena');
   const [routeTo, setRouteTo] = useState('Köln');
   const [ldmReq, setLdmReq] = useState(1.2);
   const [tempReq, setTempReq] = useState(4);
   const [offeredPrice, setOfferedPrice] = useState(290);
+
+  const anyModalOpen = showClientFormModal || showShareModal;
+
+  useEffect(() => {
+    if (!anyModalOpen) {
+      document.body.classList.remove('modal-scroll-locked');
+      document.body.style.overflow = '';
+      return;
+    }
+    document.body.classList.add('modal-scroll-locked');
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (showClientFormModal) setShowClientFormModal(false);
+      else if (showShareModal) setShowShareModal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.classList.remove('modal-scroll-locked');
+      document.body.style.overflow = '';
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [anyModalOpen, showClientFormModal, showShareModal]);
 
   const resolvedClients = useMemo(
     () => (clientsList && clientsList.length > 0 ? clientsList : loadSavedClients()),
@@ -145,12 +210,12 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
     : 'Coridor Activ';
   const activeLoadingWindow =
     viennaSegment?.etaStart && viennaSegment.etaStart !== '—'
-      ? `Fereastră rută: ${viennaSegment.etaStart}`
-      : 'Disponibil astăzi 15:30 – 17:30';
+      ? formatOfferWindowLabel(viennaSegment.etaStart)
+      : 'Astăzi 15:30 – 17:30';
   const lastSeg = emailTrailer?.segments[emailTrailer.segments.length - 1];
   const activeLatestDelivery =
     lastSeg?.etaEnd && lastSeg.etaEnd !== '—'
-      ? `Sosire estimată: ${lastSeg.etaEnd} (${lastSeg.toCity})`
+      ? `${formatOfferWindowLabel(lastSeg.etaEnd)}${lastSeg.toCity ? ` (${lastSeg.toCity})` : ''}`
       : 'Livrare 24–48h coridor TEN-T';
 
   const recommendedClients = useMemo(() => {
@@ -222,33 +287,52 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
 
   const trailerIdLabel = emailTrailer?.id || selectedTrailerForEmail;
   const trailerTempVal = emailTrailer?.zone2Temp ?? 4;
+  const tempDisplay = `${trailerTempVal > 0 ? '+' : ''}${trailerTempVal}°C`;
 
-  const buildEmailProposalText = () =>
-    [
-      `Subject: Available Frigo Capacity (${commercialAvailableLdm.toFixed(1)} LDM @ ${trailerTempVal > 0 ? '+' : ''}${trailerTempVal}°C) — ${activeRouteDisplay}`,
+  const buildOfferMessageText = () => {
+    if (mailLang === 'en') {
+      return [
+        `Subject: Frigo Capacity (${commercialAvailableLdm.toFixed(1)} LDM @ ${tempDisplay}) — ${activeRouteDisplay}`,
+        '',
+        'Available refrigerated transport capacity on this corridor:',
+        `• Route: ${activeRouteDisplay}`,
+        `• Trailer: ${trailerIdLabel}`,
+        `• Available space: ${commercialAvailableLdm.toFixed(1)} LDM (${tempDisplay})`,
+        `• Loading window: ${activeLoadingWindow}`,
+        `• Estimated delivery: ${activeLatestDelivery}`,
+        '',
+        effectivePublicUrl
+          ? `Submit your shipment details & rate:\n${effectivePublicUrl}`
+          : 'Reply with loading/unloading addresses, weight, temperature and target rate.',
+        '',
+        companyName,
+      ].join('\n');
+    }
+    return [
+      `Subiect: Disponibilitate Frigo (${commercialAvailableLdm.toFixed(1)} LDM · ${tempDisplay}) — ${activeRouteDisplay}`,
       '',
-      'We would like to inform you that we expect to have refrigerated transport capacity available:',
-      `• Route: ${activeRouteDisplay}`,
-      `• Trailer: ${trailerIdLabel}`,
-      `• Available capacity: ${commercialAvailableLdm.toFixed(1)} loading metres`,
-      `• Temperature: ${trailerTempVal > 0 ? '+' : ''}${trailerTempVal}°C`,
-      `• Loading window: ${activeLoadingWindow}`,
-      `• Latest delivery: ${activeLatestDelivery}`,
+      'Avem capacitate frigorifică disponibilă pe următoarea rută:',
+      `• Rută: ${activeRouteDisplay}`,
+      `• Semiremorcă: ${trailerIdLabel}`,
+      `• Spațiu disponibil: ${commercialAvailableLdm.toFixed(1)} LDM (${tempDisplay})`,
+      `• Încărcare: ${activeLoadingWindow}`,
+      `• Livrare estimată: ${activeLatestDelivery}`,
       '',
       effectivePublicUrl
-        ? `Submit your shipment & rate directly via secure client portal:\n${effectivePublicUrl}`
-        : 'Reply with your loading/unloading details, weight, temperature and offered freight rate.',
+        ? `Trimite detalii marfă și tarif direct aici:\n${effectivePublicUrl}`
+        : 'Răspunde cu adresele de încărcare/descărcare, tonajul, temperatura și tariful propus.',
       '',
-      `Best regards,\n${companyName}`,
+      companyName,
     ].join('\n');
+  };
 
   const handleCopyEmail = async () => {
     try {
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(buildEmailProposalText());
+        await navigator.clipboard.writeText(buildOfferMessageText());
       }
       setCopiedEmail(true);
-      setActionToast('Textul comercial & link-ul au fost copiate în clipboard!');
+      setActionToast('Oferta și linkul au fost copiate în clipboard.');
       setTimeout(() => setCopiedEmail(false), 2500);
     } catch {
       setCopiedEmail(true);
@@ -258,11 +342,11 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
 
   const handleCreatePublicLink = async () => {
     if (!emailTrailer) {
-      setActionToast('Selectează o remorcă activă pentru a genera link-ul public.');
+      setActionToast('Selectează o remorcă activă pentru a genera linkul.');
       return;
     }
     if (!authToken) {
-      setActionToast('Autentifică-te pe server pentru a genera link-ul public securizat /ofertare.');
+      setActionToast('Autentifică-te pe server pentru a genera linkul public /ofertare.');
       return;
     }
     setIsCreatingLink(true);
@@ -283,7 +367,7 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
         }
         setActionToast(`Link securizat creat și copiat: ${fullUrl}`);
       } else {
-        setActionToast(resp.error || 'Nu s-a putut genera link-ul public.');
+        setActionToast(resp.error || 'Nu s-a putut genera linkul public.');
       }
     } finally {
       setIsCreatingLink(false);
@@ -291,8 +375,11 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
   };
 
   const handleSendOutbound = async (channel: 'email' | 'whatsapp') => {
-    const body = buildEmailProposalText();
-    const subject = `Capacitate Frigo ${commercialAvailableLdm.toFixed(1)} LDM · ${activeRouteDisplay}`;
+    const body = buildOfferMessageText();
+    const subject =
+      mailLang === 'en'
+        ? `Frigo Capacity ${commercialAvailableLdm.toFixed(1)} LDM · ${activeRouteDisplay}`
+        : `Disponibilitate Frigo ${commercialAvailableLdm.toFixed(1)} LDM · ${activeRouteDisplay}`;
     const to = channel === 'email' ? recipientEmail.trim() : recipientPhone.trim();
     if (!to) {
       setActionToast(`Completează destinatarul pentru ${channel === 'email' ? 'E-mail' : 'WhatsApp'}.`);
@@ -311,15 +398,21 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
           onNotificationSent?.(resp.entry);
           setActionToast(
             channel === 'email'
-              ? `E-mail transmis (${resp.entry.deliveryMode}) către ${to}!`
-              : `Mesaj WhatsApp logat (${resp.entry.deliveryMode}) către ${to}!`
+              ? `E-mail pregătit (${resp.entry.deliveryMode}) către ${to}.`
+              : `Mesaj WhatsApp pregătit (${resp.entry.deliveryMode}) către ${to}.`
           );
           if (resp.entry.deliveryMode === 'outbox-preview') {
             if (channel === 'email') {
-              window.open(`mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`, '_blank');
+              window.open(
+                `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`,
+                '_blank'
+              );
             } else {
               const digits = to.replace(/[^0-9]/g, '');
-              window.open(`https://wa.me/${digits}?text=${encodeURIComponent(body)}`, '_blank');
+              window.open(
+                `https://wa.me/${digits}?text=${encodeURIComponent(body)}`,
+                '_blank'
+              );
             }
           }
           return;
@@ -331,7 +424,7 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
     }
   };
 
-  const handleSubmitClientSimulation = (e: React.FormEvent) => {
+  const handleSubmitClientOffer = (e: React.FormEvent) => {
     e.preventDefault();
     const corridor = emailTrailer
       ? evaluateCorridorAlignment(emailTrailer, routeFrom, routeTo)
@@ -343,7 +436,7 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
 
     onCreateNewProposal({
       trailerId: trailerIdLabel,
-      segmentLabel: `${routeFrom} → ${routeTo} (Disponibil: ${commercialAvailableLdm.toFixed(1)} LDM @ +${tempReq}°C)`,
+      segmentLabel: `${routeFrom} → ${routeTo} (${commercialAvailableLdm.toFixed(1)} LDM @ +${tempReq}°C)`,
       clientName,
       clientContact: recipientEmail || 'logistics@client-portal.eu',
       routeFrom,
@@ -359,42 +452,108 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
       loadingWindow: activeLoadingWindow,
       latestDelivery: activeLatestDelivery,
       status: 'Pending review',
-      submittedAt: 'Chiar acum (din Portal Client)',
+      submittedAt: 'Adăugată acum',
       hasConflictWarning: ldmReq > commercialAvailableLdm,
       conflictDetails:
         ldmReq > commercialAvailableLdm
-          ? `ATENȚIE: Clientul solicită ${ldmReq} LDM, dar au mai rămas doar ${commercialAvailableLdm.toFixed(1)} LDM disponibili pe segment!`
+          ? `Solicită ${ldmReq} LDM, dar au mai rămas doar ${commercialAvailableLdm.toFixed(1)} LDM disponibili pe segment.`
           : undefined,
     });
 
     setShowClientFormModal(false);
-    setMobileSection('proposals');
+    setStatusFilter('ALL');
     setActionToast(
-      `Propunerea nouă de la "${clientName}" (${ldmReq} LDM, ${offeredPrice} €, ocol ${detourKm} km) a intrat în lista dispecerului în regim Soft-Lock!`
+      `Oferta "${clientName}" (${ldmReq} LDM · ${offeredPrice} €) a fost adăugată în listă.`
     );
   };
 
-  return (
-    <div className="space-y-3 sm:space-y-6">
-      {/* Header — single compact row on mobile, unchanged on desktop */}
-      <div className="tahoe-glass rounded-[22px] sm:rounded-[26px] p-3 sm:p-6 flex flex-row items-center justify-between gap-2 sm:gap-4">
-        <h1 className="text-base sm:text-xl font-bold text-white tracking-tight whitespace-nowrap">
-          Oferte clienți
-        </h1>
+  const pendingCount = useMemo(
+    () =>
+      proposals.filter(
+        (p) => p.status === 'Pending review' || p.status === 'Counteroffer sent'
+      ).length,
+    [proposals]
+  );
+  const acceptedCount = useMemo(
+    () => proposals.filter((p) => p.status === 'Accepted').length,
+    [proposals]
+  );
 
-        <button
-          onClick={() => setShowClientFormModal(true)}
-          className="tahoe-btn-primary px-3 sm:px-4 py-2 sm:py-2.5 rounded-full text-[11px] sm:text-xs flex items-center justify-center gap-1.5 sm:gap-2 shrink-0 cursor-pointer"
-        >
-          <BtsPriorityTargetIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-          <span className="sm:hidden">+ Ofertă</span>
-          <span className="hidden sm:inline">+ Ofertă client</span>
-        </button>
+  const visibleProposals = useMemo(() => {
+    if (statusFilter === 'PENDING') {
+      return proposals.filter(
+        (p) => p.status === 'Pending review' || p.status === 'Counteroffer sent'
+      );
+    }
+    if (statusFilter === 'ACCEPTED') {
+      return proposals.filter((p) => p.status === 'Accepted');
+    }
+    return proposals;
+  }, [proposals, statusFilter]);
+
+  return (
+    <div className="space-y-4">
+      {/* Compact Header Bar */}
+      <div className="tahoe-glass rounded-[22px] sm:rounded-[26px] p-3.5 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-base sm:text-xl font-bold text-white tracking-tight whitespace-nowrap">
+            Oferte clienți
+          </h1>
+
+          <div
+            role="group"
+            aria-label="Filtru oferte clienți"
+            className="tps-segmented-control h-9 p-[3px] flex items-center gap-0.5 rounded-full border border-white/10"
+          >
+            {[
+              { id: 'ALL' as const, label: `Toate (${proposals.length})` },
+              { id: 'PENDING' as const, label: `În așteptare (${pendingCount})` },
+              { id: 'ACCEPTED' as const, label: `Acceptate (${acceptedCount})` },
+            ].map((tab) => {
+              const active = statusFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`tps-segmented-item h-7 px-3 rounded-full text-xs font-semibold flex items-center justify-center whitespace-nowrap border border-transparent cursor-pointer ${
+                    active ? 'text-white' : 'text-white/70 hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            data-testid="offers-share-link-btn"
+            onClick={() => setShowShareModal(true)}
+            className="tahoe-btn-secondary h-9 px-3.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Link2 className="w-3.5 h-3.5 text-[#64D2FF]" />
+            <span>Link / Email ofertă</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="offers-new-btn"
+            onClick={() => setShowClientFormModal(true)}
+            className="tahoe-btn-primary h-9 px-3.5 sm:px-4 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5 shrink-0" />
+            <span>Ofertă client</span>
+          </button>
+        </div>
       </div>
 
       {actionToast && (
         <div
-          className={`tahoe-glass-elevated text-white px-4 py-3 rounded-full text-xs sm:text-sm flex items-center justify-between gap-3 ${
+          className={`tahoe-glass-elevated text-white px-4 py-2.5 rounded-full text-xs sm:text-sm flex items-center justify-between gap-3 ${
             actionToast.startsWith('Nu mai există')
               ? 'border-[#FF9F0A]/55'
               : 'border-[#30D158]/40'
@@ -402,6 +561,7 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
         >
           <span>{actionToast}</span>
           <button
+            type="button"
             onClick={() => setActionToast(null)}
             className="px-3 py-1 rounded-full bg-white/10 text-xs text-[#64D2FF] font-semibold shrink-0 cursor-pointer"
           >
@@ -410,168 +570,177 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
         </div>
       )}
 
-      {/* Mobile Segmented Control (iOS / macOS Tahoe Pill Switcher) */}
-      <div
-        role="group"
-        aria-label="Secțiuni oferte clienți"
-        className="tps-segmented-control xl:hidden flex rounded-full border border-white/10"
-      >
-        <button
-          type="button"
-          aria-pressed={mobileSection === 'proposals'}
-          onClick={() => setMobileSection('proposals')}
-          className={`tps-segmented-item flex-1 py-2 rounded-full text-xs font-semibold border border-transparent cursor-pointer ${
-            mobileSection === 'proposals' ? 'text-white' : 'text-white/60 hover:text-white'
-          }`}
-        >
-          Ce primește dispecerul ({proposals.length})
-        </button>
-        <button
-          type="button"
-          aria-pressed={mobileSection === 'email'}
-          onClick={() => setMobileSection('email')}
-          className={`tps-segmented-item flex-1 py-2 rounded-full text-xs font-semibold border border-transparent cursor-pointer ${
-            mobileSection === 'email' ? 'text-white' : 'text-white/60 hover:text-white'
-          }`}
-        >
-          E-mail & Link Client
-        </button>
-      </div>
-
-      {/* Main Responsive Split Grid */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        {/* RIGHT/FIRST ON MOBILE: "Ce primește dispecerul" (Image 1 exact design) */}
-        <div
-          className={`tps-uw-match-cards-grid xl:col-span-7 xl:order-2 space-y-4 ${
-            mobileSection === 'email' ? 'hidden xl:block' : 'block'
-          }`}
-        >
-          {proposals.map((prop) => {
+      {/* Clean Full-Width Proposals Grid */}
+      {visibleProposals.length === 0 ? (
+        <div className="tahoe-glass rounded-[24px] p-10 text-center text-sm text-white/60">
+          Nicio ofertă în categoria selectată.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {visibleProposals.map((prop) => {
             const isPending = prop.status === 'Pending review';
+            const badge = resolveOfferStatusBadge(prop);
+            const fromCity = formatCityDisplay(prop.routeFrom);
+            const toCity = formatCityDisplay(prop.routeTo);
+            const fromCc = resolveStopCountryCode(fromCity, prop.routeFrom);
+            const toCc = resolveStopCountryCode(toCity, prop.routeTo);
+            const incWindow = formatOfferWindowLabel(prop.loadingWindow);
+            const descWindow = formatOfferWindowLabel(prop.latestDelivery);
 
             return (
               <div
                 key={prop.id}
-                className={`tahoe-glass rounded-[28px] p-5 sm:p-6 transition ${
+                data-testid={`client-offer-card-${prop.id}`}
+                className={`tahoe-glass rounded-[24px] p-4 sm:p-5 flex flex-col justify-between gap-3.5 transition ${
                   prop.status === 'Accepted'
                     ? 'ring-1 ring-[#30D158]/50'
                     : prop.status === 'Declined'
-                    ? 'opacity-60'
-                    : ''
+                      ? 'opacity-65'
+                      : ''
                 }`}
               >
-                {/* Top Header matching Image 1 */}
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-base sm:text-lg font-bold text-white tracking-tight">
-                        New shipment proposal
-                      </h2>
-                      <span className="px-2 py-0.5 rounded-lg bg-white/[0.08] text-white/80 tabular-nums text-[11px] font-semibold">
-                        {prop.trailerId}
-                      </span>
+                <div className="space-y-3">
+                  {/* Card Header: Client Name + Trailer + Romanian Status */}
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-sm sm:text-base font-bold text-white tracking-tight truncate">
+                          {prop.clientName}
+                        </h2>
+                        <span className="px-2 py-0.5 rounded-full tahoe-card-inner text-white/80 tabular-nums text-[11px] font-semibold border border-white/10">
+                          {prop.trailerId}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-white/75 mt-1.5">
+                        <span className="inline-flex items-center gap-1 font-semibold text-white">
+                          {fromCc && (
+                            <CountrySvgFlag
+                              code={fromCc}
+                              className="w-3.5 h-[10px] rounded-[2px] shrink-0"
+                            />
+                          )}
+                          <span>{fromCity}</span>
+                        </span>
+                        <span className="text-white/40">→</span>
+                        <span className="inline-flex items-center gap-1 font-semibold text-white">
+                          {toCc && (
+                            <CountrySvgFlag
+                              code={toCc}
+                              className="w-3.5 h-[10px] rounded-[2px] shrink-0"
+                            />
+                          )}
+                          <span>{toCity}</span>
+                        </span>
+                        <span className="text-white/35">·</span>
+                        <span className="font-semibold text-emerald-400">
+                          {prop.ldmRequested} LDM
+                        </span>
+                        <span className="text-white/35">·</span>
+                        <span>{prop.weightTons}t</span>
+                        <span className="text-white/35">·</span>
+                        <span className="font-semibold text-cyan-300">
+                          {prop.tempRequired > 0 ? `+${prop.tempRequired}` : prop.tempRequired}°C
+                        </span>
+                      </div>
+
+                      <div className="text-[11px] text-white/55 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                        <span>Înc: {incWindow}</span>
+                        <span>Desc: {descWindow}</span>
+                      </div>
                     </div>
-                    <div className="text-xs sm:text-sm text-white/65 mt-1">
-                      {prop.clientName}: {prop.routeFrom} → {prop.routeTo} · {prop.ldmRequested} LDM · +{prop.tempRequired}°C
+
+                    <span
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0 whitespace-nowrap ${badge.className}`}
+                    >
+                      {badge.label}
+                    </span>
+                  </div>
+
+                  {/* 3 Clean Financials */}
+                  <div className="grid grid-cols-3 gap-2 py-2.5 px-3.5 rounded-2xl tahoe-card-inner border border-white/10">
+                    <div>
+                      <div className="text-[10.5px] text-white/55">Preț oferit</div>
+                      <div className="text-lg font-bold text-white mt-0.5 whitespace-nowrap">
+                        {prop.offeredPriceEur}&#160;€
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10.5px] text-white/55">
+                        Cost (+{prop.detourKm} km)
+                      </div>
+                      <div className="text-lg font-bold text-white mt-0.5 whitespace-nowrap">
+                        {prop.incrementalCostEur}&#160;€
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10.5px] text-white/55">Profit estimat</div>
+                      <div
+                        className={`text-lg font-bold mt-0.5 whitespace-nowrap ${
+                          prop.estimatedContributionEur >= 0
+                            ? 'text-[#30D158]'
+                            : 'text-rose-400'
+                        }`}
+                      >
+                        {prop.estimatedContributionEur >= 0 ? '+' : ''}
+                        {prop.estimatedContributionEur}&#160;€
+                      </div>
                     </div>
                   </div>
 
-                  <span
-                    className={`px-3 py-1 rounded-full text-[11px] font-semibold shrink-0 ${
-                      prop.status === 'Pending review'
-                        ? 'bg-[#FF9F0A]/15 text-[#FF9F0A] border border-[#FF9F0A]/30'
-                        : prop.status === 'Accepted'
-                        ? 'bg-[#30D158]/15 text-[#30D158] border border-[#30D158]/30'
-                        : prop.status === 'Counteroffer sent'
-                        ? 'bg-[#0A84FF]/15 text-[#64D2FF] border border-[#0A84FF]/30'
-                        : 'bg-[#FF453A]/15 text-[#FF453A] border border-[#FF453A]/30'
-                    }`}
-                  >
-                    {prop.status === 'Counteroffer sent'
-                      ? `Counteroffer: ${prop.counterOfferEur} €`
-                      : prop.status}
-                  </span>
+                  {/* Concise 1-line capacity conflict badge if applicable */}
+                  {prop.hasConflictWarning && (
+                    <div className="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/35 text-xs text-amber-300 flex items-center gap-2 font-medium">
+                      <AlertTriangle className="w-3.5 h-3.5 text-[#FF9F0A] shrink-0" />
+                      <span className="leading-snug">{formatConciseConflictNote(prop)}</span>
+                    </div>
+                  )}
+
+                  {/* Counteroffer inline input */}
+                  {counterOfferId === prop.id && (
+                    <div className="p-3 rounded-2xl bg-[#0A84FF]/12 border border-[#0A84FF]/30 flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2 text-xs text-white/90">
+                        <span>Contraofertă (EUR):</span>
+                        <input
+                          type="number"
+                          value={counterOfferValue}
+                          onChange={(e) => setCounterOfferValue(Number(e.target.value))}
+                          className="w-24 tahoe-card-inner border border-[#0A84FF] rounded-xl px-2.5 py-1.5 text-base sm:text-xs font-bold text-white"
+                        />
+                        <span className="text-[#30D158] font-semibold">
+                          (+{counterOfferValue - prop.incrementalCostEur} € net)
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onCounterOfferProposal(prop.id, counterOfferValue);
+                            setCounterOfferId(null);
+                            setActionToast(
+                              `Contraoferta de ${counterOfferValue} € a fost trimisă către ${prop.clientName}.`
+                            );
+                          }}
+                          className="tahoe-btn-primary h-8 px-3.5 rounded-full text-xs cursor-pointer"
+                        >
+                          Trimite
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCounterOfferId(null)}
+                          className="tahoe-btn-secondary h-8 px-3 rounded-full text-xs text-white/75 cursor-pointer"
+                        >
+                          Anulează
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                {/* 3 Metrics Row — Exact Image 1 Layout */}
-                <div className="grid grid-cols-3 gap-2 sm:gap-4 my-4 py-3.5 px-3.5 sm:px-5 rounded-2xl bg-black/30 border border-white/[0.07]">
-                  <div>
-                    <div className="text-[11px] sm:text-xs text-white/55">Preț oferit</div>
-                    <div className="text-xl sm:text-2xl font-bold text-white tracking-tight mt-0.5 whitespace-nowrap">
-                      {prop.offeredPriceEur}&#160;€
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] sm:text-xs text-white/55">
-                      Cost suplimentar
-                    </div>
-                    <div className="text-xl sm:text-2xl font-bold text-white tracking-tight mt-0.5 whitespace-nowrap">
-                      {prop.incrementalCostEur}&#160;€
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] sm:text-xs text-white/55">
-                      Contribuție estimată
-                    </div>
-                    <div className="text-xl sm:text-2xl font-bold text-[#30D158] tracking-tight mt-0.5 whitespace-nowrap">
-                      {prop.estimatedContributionEur}&#160;€
-                    </div>
-                  </div>
-                </div>
-
-                <p className="text-[11px] sm:text-xs text-white/50 mb-4 leading-relaxed">
-                  Calculul include kilometrii suplimentari (+{prop.detourKm} km), taxele de drum, timpul de rampă și costurile incrementale.
-                </p>
-
-                {/* Soft-Lock Warning if Conflict */}
-                {prop.hasConflictWarning && prop.conflictDetails && (
-                  <div className="mb-4 p-3.5 rounded-2xl bg-[#FF9F0A]/12 border border-[#FF9F0A]/30 text-xs text-[#FFD60A] flex items-start gap-2.5">
-                    <AlertTriangle className="w-4 h-4 text-[#FF9F0A] shrink-0 mt-0.5" />
-                    <span>{prop.conflictDetails}</span>
-                  </div>
-                )}
-
-                {/* Counteroffer Input Drawer */}
-                {counterOfferId === prop.id && (
-                  <div className="mb-4 p-3.5 rounded-2xl bg-[#0A84FF]/12 border border-[#0A84FF]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 text-xs text-white/90">
-                      <span>Contraofertă (EUR):</span>
-                      <input
-                        type="number"
-                        value={counterOfferValue}
-                        onChange={(e) => setCounterOfferValue(Number(e.target.value))}
-                        className="w-24 bg-black/50 border border-[#0A84FF] rounded-xl px-2.5 py-1.5 text-sm tabular-nums font-bold text-white"
-                      />
-                      <span className="text-[#30D158] tabular-nums text-xs">
-                        (+{counterOfferValue - prop.incrementalCostEur} € net)
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => {
-                          onCounterOfferProposal(prop.id, counterOfferValue);
-                          setCounterOfferId(null);
-                          setActionToast(
-                            `Contraoferta de ${counterOfferValue} € a fost trimisă către ${prop.clientName}. Spațiul rămâne în regim Soft-Lock.`
-                          );
-                        }}
-                        className="tahoe-btn-primary px-4 py-1.5 rounded-full text-xs cursor-pointer"
-                      >
-                        Trimite
-                      </button>
-                      <button
-                        onClick={() => setCounterOfferId(null)}
-                        className="tahoe-btn-secondary px-3.5 py-1.5 rounded-full text-xs text-white/70 cursor-pointer"
-                      >
-                        Anulează
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* 3 Pill Action Buttons matching Image 1: Acceptă | Contraofertă | Refuză */}
-                <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+                {/* 3 Uniform Action Buttons */}
+                <div className="grid grid-cols-3 gap-2 pt-1">
                   <button
+                    type="button"
                     disabled={!isPending && prop.status !== 'Counteroffer sent'}
                     onClick={() => {
                       const liveTr = trailers.find((t) => t.id === prop.trailerId);
@@ -583,399 +752,372 @@ export const ClientOffersView: React.FC<ClientOffersViewProps> = ({
                       }
                       onAcceptProposal(prop.id);
                       setActionToast(
-                        `Propunerea ${prop.clientName} (${prop.ldmRequested} LDM, +${prop.estimatedContributionEur} €) a fost ACCEPTATĂ! Spațiul pe ${prop.trailerId} s-a recalculat automat în Planning.`
+                        `Propunerea ${prop.clientName} (${prop.ldmRequested} LDM · +${prop.estimatedContributionEur} €) a fost acceptată.`
                       );
                     }}
-                    className="py-2.5 px-3 rounded-full border border-[#30D158]/60 bg-[#30D158]/10 hover:bg-[#30D158]/20 disabled:opacity-35 text-[#30D158] font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    className="h-9 px-3 rounded-full border border-[#30D158]/55 bg-[#30D158]/10 hover:bg-[#30D158]/20 disabled:opacity-35 text-[#30D158] font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
                   >
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                     <span>Acceptă</span>
                   </button>
 
                   <button
+                    type="button"
                     disabled={!isPending}
                     onClick={() => {
                       setCounterOfferId(prop.id);
                       setCounterOfferValue(prop.offeredPriceEur + 70);
                     }}
-                    className="py-2.5 px-3 rounded-full border border-white/20 bg-white/[0.04] hover:bg-white/[0.1] disabled:opacity-35 text-white font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    className="tahoe-btn-secondary h-9 px-3 rounded-full disabled:opacity-35 font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
                   >
-                    <MessageSquareDiff className="w-4 h-4 shrink-0 hidden sm:inline" />
+                    <MessageSquareDiff className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
                     <span>Contraofertă</span>
                   </button>
 
                   <button
+                    type="button"
                     disabled={!isPending && prop.status !== 'Counteroffer sent'}
                     onClick={() => {
                       onDeclineProposal(prop.id);
                       setActionToast(
-                        `Propunerea de la ${prop.clientName} a fost refuzată. Spațiul de ${prop.availableLdmOnSegment} LDM rămâne disponibil.`
+                        `Propunerea de la ${prop.clientName} a fost refuzată.`
                       );
                     }}
-                    className="py-2.5 px-3 rounded-full border border-white/20 bg-white/[0.04] hover:border-[#FF453A]/50 hover:text-[#FF453A] disabled:opacity-35 text-white/80 font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    className="tahoe-btn-secondary h-9 px-3 rounded-full hover:border-rose-500/50 hover:text-rose-400 disabled:opacity-35 font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
                   >
-                    <XCircle className="w-4 h-4 shrink-0 hidden sm:inline" />
+                    <XCircle className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
                     <span>Refuză</span>
                   </button>
                 </div>
               </div>
             );
           })}
-
-          {/* Mandatory Soft-Lock Rule Card from Image 1 */}
-          <div className="tahoe-card-inner rounded-[24px] p-4 sm:p-5 flex items-start gap-3">
-            <ShieldAlert className="w-5 h-5 text-[#FF9F0A] shrink-0 mt-0.5" />
-            <div className="text-xs sm:text-sm text-white/80 space-y-1.5 leading-relaxed">
-              <div className="font-bold text-white">
-                Regulă obligatorie (Soft-Lock 3 LDM din 4,2 LDM)
-              </div>
-              <p className="text-white/65">
-                Dacă un client trimite o ofertă pentru <strong>3 LDM din cei 4,2 disponibili</strong>, TMS-ul nu blochează definitiv spațiul până la acceptare, dar avertizează dacă între timp apare o altă comandă incompatibilă. După acceptare, comanda intră automat în Planning, iar spațiul disponibil se recalculează pe fiecare segment.
-              </p>
-            </div>
-          </div>
         </div>
+      )}
 
-        {/* LEFT COLUMN ON DESKTOP: E-mailul Comercial cu Formularul pentru Client (Image 2) */}
-        <div
-          className={`xl:col-span-5 xl:order-1 tahoe-glass rounded-[28px] p-5 sm:p-6 flex flex-col justify-between space-y-5 ${
-            mobileSection === 'proposals' ? 'hidden xl:flex' : 'flex'
-          }`}
-        >
-          <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/[0.08]">
-              <div>
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#64D2FF]">
-                  E-mail Comercial Automat
-                </span>
-                <h2 className="text-base font-bold text-white mt-0.5">
-                  Template & Link de Ofertare Client
-                </h2>
-              </div>
-              <select
-                value={selectedTrailerForEmail}
-                onChange={(e) => setSelectedTrailerForEmail(e.target.value)}
-                className="bg-black/40 border border-white/15 rounded-full px-3 py-1.5 text-xs tabular-nums text-white"
-              >
-                {trailers.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.id}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Compact Recommended Clients on Corridor (1-Click) */}
-            <div className="rounded-2xl bg-black/25 border border-white/[0.08] p-3 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold text-[#64D2FF]">
-                  Clienți Recomandați pe Coridor (1-Click)
-                </span>
-                <span className="text-[10.5px] text-white/50 tabular-nums">
-                  Regim {trailerTempVal > 0 ? '+' : ''}{trailerTempVal}°C (±6°C)
-                </span>
-              </div>
-              {recommendedClients.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5">
-                  {recommendedClients.map((client) => {
-                    const isPicked = selectedRecommendedClient?.id === client.id;
-                    return (
-                      <button
-                        key={client.id}
-                        type="button"
-                        onClick={() => handleSelectRecommendedClient(client)}
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer border ${
-                          isPicked
-                            ? 'bg-[#0A84FF]/25 border-[#0A84FF]/60 text-white'
-                            : 'bg-white/[0.05] hover:bg-white/[0.1] border-white/12 text-white/85'
-                        }`}
-                      >
-                        {client.name} · {client.defaultFromCity} → {client.defaultToCity} ({client.defaultTemp > 0 ? '+' : ''}{client.defaultTemp}°C)
-                      </button>
-                    );
-                  })}
+      {/* MODAL 1: Link / Email Ofertare Client */}
+      {showShareModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            onClick={() => setShowShareModal(false)}
+            className="modal-backdrop-lock fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Trimite ofertă & link client"
+              data-testid="offers-share-modal"
+              onClick={(e) => e.stopPropagation()}
+              className="tahoe-glass-elevated rounded-[26px] border border-white/15 max-w-xl w-full p-5 sm:p-6 space-y-4 my-auto max-h-[92vh] overflow-y-auto overscroll-contain shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-white/15 pb-3">
+                <div className="min-w-0">
+                  <h2 className="text-base sm:text-lg font-bold text-white">
+                    Trimite ofertă &amp; link client
+                  </h2>
+                  <div className="text-xs text-white/60 mt-0.5">
+                    {activeRouteDisplay} · {commercialAvailableLdm.toFixed(1)} LDM disponibili ({tempDisplay})
+                  </div>
                 </div>
-              ) : (
-                <div className="text-[11px] text-white/50">
-                  Niciun client salvat compatibil automat pe coridorul curent.
+                <button
+                  type="button"
+                  onClick={() => setShowShareModal(false)}
+                  aria-label="Închide fereastra"
+                  className="w-9 h-9 rounded-full tahoe-btn-secondary flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="block text-white/70 font-semibold mb-1">
+                    Semiremorcă
+                  </label>
+                  <select
+                    value={selectedTrailerForEmail}
+                    onChange={(e) => setSelectedTrailerForEmail(e.target.value)}
+                    className="w-full h-9 tahoe-card-inner border border-white/15 rounded-xl px-3 text-base sm:text-xs text-white"
+                  >
+                    {trailers.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.id} ({t.freeLdm.toFixed(1)} LDM liberi)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-white/70 font-semibold mb-1">
+                    Limbă mesaj ofertă
+                  </label>
+                  <div className="tps-segmented-control h-9 p-[3px] flex items-center gap-0.5 rounded-full border border-white/10">
+                    {[
+                      { id: 'ro' as const, label: 'Română' },
+                      { id: 'en' as const, label: 'English' },
+                    ].map((lng) => {
+                      const active = mailLang === lng.id;
+                      return (
+                        <button
+                          key={lng.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setMailLang(lng.id)}
+                          className={`tps-segmented-item flex-1 h-7 rounded-full text-xs font-semibold border border-transparent cursor-pointer ${
+                            active ? 'text-white' : 'text-white/70 hover:text-white'
+                          }`}
+                        >
+                          {lng.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {recommendedClients.length > 0 && (
+                <div className="rounded-2xl tahoe-card-inner border border-white/10 p-3 space-y-2">
+                  <div className="text-[11px] font-bold text-[#64D2FF]">
+                    Clienți compatibili pe coridor ({trailerTempVal > 0 ? '+' : ''}{trailerTempVal}°C)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {recommendedClients.map((client) => {
+                      const isPicked = selectedRecommendedClient?.id === client.id;
+                      return (
+                        <button
+                          key={client.id}
+                          type="button"
+                          onClick={() => handleSelectRecommendedClient(client)}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer border ${
+                            isPicked
+                              ? 'bg-[#0A84FF] border-[#0A84FF] text-white'
+                              : 'tahoe-btn-secondary border-white/15'
+                          }`}
+                        >
+                          {client.name} · {client.defaultFromCity} → {client.defaultToCity}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
-              {selectedRecommendedClient && (
-                <div className="text-[11px] text-[#30D158] font-medium">
-                  Contact încărcat pentru {selectedRecommendedClient.name} ({recipientEmail})
-                </div>
-              )}
-            </div>
 
-            {/* Email Preview matching Image 2 */}
-            <div className="bg-black/35 border border-white/[0.08] rounded-[22px] p-4 sm:p-5 text-xs sm:text-sm text-white/85 space-y-3.5 leading-relaxed">
-              <p className="text-white/75">
-                We would like to inform you that we expect to have refrigerated transport capacity available on the following route:
-              </p>
-
-              <div className="space-y-1 text-white">
-                <div>
-                  <strong>Route:</strong> {activeRouteDisplay}
-                </div>
-                <div>
-                  <strong>Available capacity:</strong>{' '}
-                  <span className="text-[#30D158] font-bold">
-                    {commercialAvailableLdm.toFixed(1)} loading metres
-                  </span>
-                </div>
-                <div>
-                  <strong>Temperature:</strong> {trailerTempVal > 0 ? '+' : ''}{trailerTempVal}°C
-                </div>
-                <div>
-                  <strong>Loading window:</strong> {activeLoadingWindow}
-                </div>
-                <div>
-                  <strong>Latest delivery:</strong> {activeLatestDelivery}
-                </div>
-              </div>
-
-              <p className="text-white/75">
-                If you have any compatible shipments along this route,{' '}
-                <span className="text-[#64D2FF]">we invite you to submit</span> your transport request using the link below:
-              </p>
-
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={handleCreatePublicLink}
                   disabled={isCreatingLink}
-                  className="flex-1 py-2.5 px-3.5 rounded-full bg-[#0A84FF]/20 hover:bg-[#0A84FF]/30 border border-[#0A84FF]/45 text-[#64D2FF] font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                  className="flex-1 h-9 px-3.5 rounded-full bg-[#0A84FF]/15 hover:bg-[#0A84FF]/25 border border-[#0A84FF]/40 text-[#64D2FF] font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
-                  <Link2 className="w-4 h-4 shrink-0" />
-                  <span>{isCreatingLink ? 'Se generează...' : 'Generează link'}</span>
+                  <Link2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isCreatingLink ? 'Se generează...' : 'Generează link portal'}</span>
                 </button>
                 {effectivePublicUrl && (
                   <a
                     href={effectivePublicUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="py-2.5 px-3.5 rounded-full bg-[#30D158]/20 border border-[#30D158]/40 text-[#30D158] font-bold text-xs flex items-center gap-1.5 hover:bg-[#30D158]/30 transition"
+                    className="h-9 px-3.5 rounded-full bg-[#30D158]/15 border border-[#30D158]/40 text-[#30D158] font-semibold text-xs inline-flex items-center gap-1.5 hover:bg-[#30D158]/25 transition"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Portal Client Live</span>
+                    <span>Deschide link</span>
                   </a>
                 )}
               </div>
 
-              {effectivePublicUrl && (
-                <div className="px-3 py-2 rounded-xl bg-black/50 border border-white/10 text-[11px] text-[#64D2FF] break-all">
-                  {effectivePublicUrl}
-                </div>
-              )}
+              <pre className="tahoe-card-inner border border-white/10 rounded-2xl p-3.5 text-xs text-white/85 whitespace-pre-wrap font-sans leading-relaxed">
+                {buildOfferMessageText()}
+              </pre>
 
-              <button
-                type="button"
-                onClick={() => setShowClientFormModal(true)}
-                className="w-full py-2.5 px-4 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-white/90 font-semibold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
-              >
-                <BtsPriorityTargetIcon className="w-3.5 h-3.5 text-[#FF9F0A]" />
-                <span>Simulează formular</span>
-              </button>
-
-              <p className="text-[#64D2FF]/90 text-xs">
-                Through this link, you can provide your loading and delivery details, cargo specifications, temperature requirements, and your offered freight rate.
-              </p>
-
-              <p className="text-[#64D2FF]/90 text-xs">
-                Our planning team will review your proposal and respond with confirmation, a counteroffer, or a polite decline.
-              </p>
-
-              <div className="pt-2 border-t border-white/[0.08] text-xs">
-                <div className="text-white/60">Best regards,</div>
-                <div className="font-bold text-[#64D2FF] tracking-wide mt-0.5">
-                  {companyName}
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <input
+                  type="email"
+                  value={recipientEmail}
+                  onChange={(e) => setRecipientEmail(e.target.value)}
+                  placeholder="Email destinatar..."
+                  className="h-9 tahoe-card-inner border border-white/15 rounded-full px-3.5 text-base sm:text-xs text-white placeholder-white/40"
+                />
+                <input
+                  type="text"
+                  value={recipientPhone}
+                  onChange={(e) => setRecipientPhone(e.target.value)}
+                  placeholder="WhatsApp (+40 / +49...)"
+                  className="h-9 tahoe-card-inner border border-white/15 rounded-full px-3.5 text-base sm:text-xs text-white placeholder-white/40"
+                />
               </div>
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-              <input
-                type="email"
-                value={recipientEmail}
-                onChange={(e) => setRecipientEmail(e.target.value)}
-                placeholder="Email client destinatar..."
-                className="bg-black/40 border border-white/15 rounded-full px-3.5 py-2 text-white placeholder-white/40"
-              />
-              <input
-                type="text"
-                value={recipientPhone}
-                onChange={(e) => setRecipientPhone(e.target.value)}
-                placeholder="WhatsApp (+40 / +49...)"
-                className="bg-black/40 border border-white/15 rounded-full px-3.5 py-2 text-white placeholder-white/40"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleCopyEmail}
-              className="flex-1 min-w-[140px] py-2.5 px-4 rounded-full bg-white text-black font-semibold text-xs flex items-center justify-center gap-1.5 transition hover:bg-white/90 cursor-pointer"
-            >
-              {copiedEmail ? (
-                <>
-                  <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>Copiat</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>Copiază Ofertă + Link</span>
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              disabled={isSendingNotify}
-              onClick={() => void handleSendOutbound('email')}
-              className="tahoe-btn-primary py-2.5 px-4 rounded-full text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>E-mail</span>
-            </button>
-            <button
-              type="button"
-              disabled={isSendingNotify}
-              onClick={() => void handleSendOutbound('whatsapp')}
-              className="py-2.5 px-4 rounded-full bg-[#30D158]/20 border border-[#30D158]/40 text-[#30D158] hover:bg-[#30D158]/30 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              <MessageCircle className="w-3.5 h-3.5" />
-              <span>WhatsApp</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Modal: Client Portal Form Simulator */}
-      {showClientFormModal && (
-        <div
-          onClick={() => setShowClientFormModal(false)}
-          className="modal-backdrop-lock fixed inset-0 z-50 bg-black/70 backdrop-blur-xl flex items-center justify-center p-4 overscroll-contain overflow-y-auto"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="client-offer-form-modal-title"
-            className="tahoe-glass-elevated rounded-[28px] max-w-lg w-full p-6 space-y-4 max-h-[92vh] overflow-y-auto overscroll-contain"
-          >
-            <div className="flex flex-nowrap items-start justify-between gap-3 border-b border-white/10 pb-3">
-              <div className="min-w-0 flex-1">
-                <span className="text-[11px] font-semibold text-[#64D2FF] uppercase tracking-wider">
-                  Portal Client · Blue Trans Spedition
-                </span>
-                <h3
-                  id="client-offer-form-modal-title"
-                  className="text-lg font-bold text-white truncate"
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleCopyEmail}
+                  className="tahoe-btn-secondary flex-1 min-w-[140px] h-9 px-4 rounded-full font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  Submit Your Shipment & Offer Your Rate
-                </h3>
+                  {copiedEmail ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 shrink-0" />
+                      <span>Copiat</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5 shrink-0" />
+                      <span>Copiază ofertă</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={isSendingNotify}
+                  onClick={() => void handleSendOutbound('email')}
+                  className="tahoe-btn-primary h-9 px-4 rounded-full text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>E-mail</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isSendingNotify}
+                  onClick={() => void handleSendOutbound('whatsapp')}
+                  className="h-9 px-4 rounded-full bg-[#30D158]/15 border border-[#30D158]/40 text-[#30D158] hover:bg-[#30D158]/25 font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>WhatsApp</span>
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowClientFormModal(false)}
-                aria-label="Închide fereastra"
-                className="w-9 h-9 rounded-full tahoe-card-inner border border-white/15 hover:bg-white/15 text-white flex items-center justify-center cursor-pointer shrink-0 transition"
-              >
-                <X className="w-4 h-4" />
-              </button>
             </div>
+          </div>,
+          document.body
+        )}
 
-            <form onSubmit={handleSubmitClientSimulation} className="space-y-3.5 text-xs">
-              <ClientDropdownSelect
-                label="Companie Client (din Baza de Clienți)"
-                value={clientName}
-                onChange={setClientName}
-                onSelectClientRecord={(client) => {
-                  setRouteFrom(client.defaultFromCity);
-                  setRouteTo(client.defaultToCity);
-                  setTempReq(client.defaultTemp);
-                }}
-              />
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <GoogleMapsAddressInput
-                  label="Încărcare"
-                  required
-                  value={routeFrom}
-                  onChange={setRouteFrom}
-                  placeholder=""
-                />
-                <GoogleMapsAddressInput
-                  label="Descărcare"
-                  required
-                  value={routeTo}
-                  onChange={setRouteTo}
-                  placeholder=""
-                />
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-white/70 font-medium mb-1">
-                    LDM (Max {commercialAvailableLdm.toFixed(1)})
-                  </label>
-                  <input
-                    type="number"
-                    step="0.2"
-                    min="0.4"
-                    max="13.6"
-                    required
-                    value={ldmReq}
-                    onChange={(e) => setLdmReq(Number(e.target.value))}
-                    className="w-full bg-black/40 border border-white/15 rounded-xl px-3 py-2.5 text-white tabular-nums"
-                  />
+      {/* MODAL 2: Ofertă nouă client */}
+      {showClientFormModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            onClick={() => setShowClientFormModal(false)}
+            className="modal-backdrop-lock fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4 overscroll-contain overflow-y-auto"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="client-offer-form-modal-title"
+              data-testid="offers-new-modal"
+              className="tahoe-glass-elevated rounded-[28px] border border-white/15 max-w-lg w-full p-6 space-y-4 max-h-[92vh] overflow-y-auto overscroll-contain shadow-2xl"
+            >
+              <div className="flex flex-nowrap items-start justify-between gap-3 border-b border-white/15 pb-3">
+                <div className="min-w-0 flex-1">
+                  <h3
+                    id="client-offer-form-modal-title"
+                    className="text-lg font-bold text-white truncate"
+                  >
+                    Ofertă nouă client
+                  </h3>
+                  <div className="text-xs text-white/60 mt-0.5">
+                    Propunere marfă pe {trailerIdLabel} ({commercialAvailableLdm.toFixed(1)} LDM disponibili)
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-white/70 font-medium mb-1">
-                    Temp (°C)
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    value={tempReq}
-                    onChange={(e) => setTempReq(Number(e.target.value))}
-                    className="w-full bg-black/40 border border-white/15 rounded-xl px-3 py-2.5 text-white tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-white/70 font-medium mb-1">
-                    Preț Oferit (€)
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    value={offeredPrice}
-                    onChange={(e) => setOfferedPrice(Number(e.target.value))}
-                    className="w-full bg-black/40 border border-[#30D158]/50 rounded-xl px-3 py-2.5 text-[#30D158] tabular-nums font-bold"
-                  />
-                </div>
-              </div>
-
-              <div className="pt-2 flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setShowClientFormModal(false)}
-                  className="tahoe-btn-secondary px-4 py-2.5 rounded-full text-white/80 font-semibold cursor-pointer"
+                  aria-label="Închide fereastra"
+                  className="w-9 h-9 rounded-full tahoe-btn-secondary flex items-center justify-center cursor-pointer shrink-0 transition"
                 >
-                  Anulează
-                </button>
-                <button
-                  type="submit"
-                  className="tahoe-btn-primary px-5 py-2.5 rounded-full font-semibold cursor-pointer"
-                >
-                  Trimite Propunerea
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            </form>
-          </div>
-        </div>
-      )}
+
+              <form onSubmit={handleSubmitClientOffer} className="space-y-3.5 text-xs">
+                <ClientDropdownSelect
+                  label="Client"
+                  value={clientName}
+                  onChange={setClientName}
+                  onSelectClientRecord={(client) => {
+                    setRouteFrom(client.defaultFromCity);
+                    setRouteTo(client.defaultToCity);
+                    setTempReq(client.defaultTemp);
+                  }}
+                />
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <GoogleMapsAddressInput
+                    label="Încărcare"
+                    required
+                    value={routeFrom}
+                    onChange={setRouteFrom}
+                    placeholder=""
+                  />
+                  <GoogleMapsAddressInput
+                    label="Descărcare"
+                    required
+                    value={routeTo}
+                    onChange={setRouteTo}
+                    placeholder=""
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-white/70 font-medium mb-1">
+                      LDM (Max {commercialAvailableLdm.toFixed(1)})
+                    </label>
+                    <input
+                      type="number"
+                      step="0.2"
+                      min="0.4"
+                      max="13.6"
+                      required
+                      value={ldmReq}
+                      onChange={(e) => setLdmReq(Number(e.target.value))}
+                      className="w-full tahoe-card-inner border border-white/15 rounded-xl px-3 py-2.5 text-base sm:text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-white/70 font-medium mb-1">
+                      Temp (°C)
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      value={tempReq}
+                      onChange={(e) => setTempReq(Number(e.target.value))}
+                      className="w-full tahoe-card-inner border border-white/15 rounded-xl px-3 py-2.5 text-base sm:text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-white/70 font-medium mb-1">
+                      Preț oferit (€)
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      value={offeredPrice}
+                      onChange={(e) => setOfferedPrice(Number(e.target.value))}
+                      className="w-full tahoe-card-inner border border-[#30D158]/50 rounded-xl px-3 py-2.5 text-base sm:text-xs text-[#30D158] font-bold"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-2 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowClientFormModal(false)}
+                    className="tahoe-btn-secondary h-9 px-4 rounded-full font-semibold cursor-pointer"
+                  >
+                    Anulează
+                  </button>
+                  <button
+                    type="submit"
+                    className="tahoe-btn-primary h-9 px-5 rounded-full font-semibold cursor-pointer"
+                  >
+                    Adaugă ofertă
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };
